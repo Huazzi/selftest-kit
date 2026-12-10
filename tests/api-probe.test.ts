@@ -1,0 +1,352 @@
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerResponse,
+} from "node:http";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { apiRequestCommand } from "../src/commands/api.js";
+import {
+  runMetricsCommand,
+  runStartCommand,
+} from "../src/commands/run.js";
+import { loadRunFile } from "../src/core/run-store.js";
+import { sanitizeScan } from "../src/core/sanitizer.js";
+
+const tempDirs: string[] = [];
+let server: Server;
+let baseUrl = "";
+let lastReceivedCookie = "";
+let lastReceivedOrigin = "";
+let lastReceivedBody = "";
+
+function readReqBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (c: Buffer) => chunks.push(c));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+  });
+}
+
+beforeAll(async () => {
+  server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    lastReceivedCookie = req.headers.cookie ?? "";
+    lastReceivedOrigin = req.headers.origin ?? "";
+    lastReceivedBody = await readReqBody(req);
+
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+
+    // Add both diagnostic and noisy headers to verify lean evidence filtering
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.setHeader("X-Trace-Id", "trace-abc-999");
+    res.setHeader("Server", "nginx/1.25.0");
+    res.setHeader("X-Powered-By", "Express");
+    res.setHeader("Vary", "Accept-Encoding");
+    res.setHeader("ETag", '"abc123"');
+
+    if (url.pathname === "/api/v1/folder/create" && req.method === "POST") {
+      const body = JSON.parse(lastReceivedBody || "{}") as {
+        displayName?: string;
+      };
+      res.statusCode = 200;
+      res.end(
+        JSON.stringify({
+          code: 200,
+          success: true,
+          msg: "ok",
+          data: {
+            nodeId: 590,
+            displayName: body.displayName,
+            versionToken: "vt-optimistic-lock-001",
+            accessToken: "super-secret-access-token-xyz",
+            password: "raw-password-should-redact",
+          },
+        }),
+      );
+      return;
+    }
+
+    if (url.pathname === "/api/v1/folder/rename" && req.method === "PUT") {
+      const body = JSON.parse(lastReceivedBody || "{}") as {
+        nodeId?: string;
+        versionToken?: string;
+      };
+      res.statusCode = 200;
+      res.end(
+        JSON.stringify({
+          code: 400,
+          success: false,
+          msg: `无权限操作节点 ${body.nodeId} (ver=${body.versionToken})`,
+        }),
+      );
+      return;
+    }
+
+    if (url.pathname === "/api/v1/folder/list" && req.method === "GET") {
+      const items = Array.from({ length: 45 }, (_, i) => ({
+        nodeId: 100 + i,
+        displayName: i === 3 || i === 18 ? `261210demo_item_${i}` : `old_item_${i}`,
+      }));
+      res.statusCode = 200;
+      res.end(JSON.stringify({ code: 200, success: true, data: { nodes: items } }));
+      return;
+    }
+
+    if (url.pathname === "/api/v1/protected/expired") {
+      res.statusCode = 302;
+      res.setHeader("Location", "https://login.example.com/sso?next=/api");
+      res.end();
+      return;
+    }
+
+    if (url.pathname === "/api/v1/error500") {
+      res.statusCode = 500;
+      res.end(
+        JSON.stringify({
+          code: 500,
+          msg: "NullPointerException at OrderService.java:42",
+          detail: "orderId must not be null",
+        }),
+      );
+      return;
+    }
+
+    res.statusCode = 404;
+    res.end(JSON.stringify({ code: 404, msg: "not found" }));
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const addr = server.address();
+      if (addr && typeof addr === "object") {
+        baseUrl = `http://127.0.0.1:${addr.port}`;
+      }
+      resolve();
+    });
+  });
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+function setupTempProject(): string {
+  const dir = mkdtempSync(join(tmpdir(), "selftest-api-probe-"));
+  tempDirs.push(dir);
+  mkdirSync(join(dir, "selftest", "auth"), { recursive: true });
+  mkdirSync(join(dir, "selftest", "runs"), { recursive: true });
+
+  // browser.enabled is FALSE — proves API probe works with zero browser dependency!
+  writeFileSync(
+    join(dir, "selftest", "config.yaml"),
+    `project:
+  name: api-demo
+env:
+  frontend_base_url: ${baseUrl}
+  api_base_url: ${baseUrl}/api/v1
+browser:
+  enabled: false
+  roles:
+    teacher_a:
+      state_file: ./selftest/auth/teacher_a.json
+      expired_indicator: login.example.com
+`,
+    "utf8",
+  );
+
+  // Storage state with valid, expired, wrong-domain, wrong-path, and secure-only cookies
+  const futureSec = Math.floor(Date.now() / 1000) + 3600;
+  const pastSec = Math.floor(Date.now() / 1000) - 60;
+  writeFileSync(
+    join(dir, "selftest", "auth", "teacher_a.json"),
+    JSON.stringify({
+      cookies: [
+        { name: "SID", value: "secret_sid_val_123456", domain: "127.0.0.1", path: "/", expires: futureSec },
+        { name: "API_CK", value: "secret_api_cookie", domain: "127.0.0.1", path: "/api", expires: -1 },
+        { name: "EXPIRED_CK", value: "old", domain: "127.0.0.1", path: "/", expires: pastSec },
+        { name: "OTHER_HOST", value: "nope", domain: "other.example.com", path: "/", expires: futureSec },
+        { name: "WRONG_PATH", value: "nope", domain: "127.0.0.1", path: "/admin", expires: futureSec },
+        { name: "HTTPS_ONLY", value: "nope", domain: "127.0.0.1", path: "/", secure: true, expires: futureSec },
+      ],
+      origins: [],
+    }),
+    "utf8",
+  );
+
+  return dir;
+}
+
+describe("selftest api request (direct HTTP probe)", () => {
+  it("runs without browser, filters RFC 6265 cookies in memory, auto-records, captures vars, produces lean precision-redacted evidence, and keeps API metrics separate from UI", async () => {
+    const repo = setupTempProject();
+    const started = runStartCommand({ cwd: repo, slug: "share-api" });
+
+    // 1. POST create + dual assertions + auto-record + variable capture
+    const r1 = await apiRequestCommand({
+      cwd: repo,
+      runId: started.runId,
+      round: "R1",
+      testCase: "API-01",
+      label: "API-01_create",
+      role: "teacher_a",
+      method: "POST",
+      pathOrUrl: "/folder/create",
+      body: `{"displayName":"${started.runId}_A"}`,
+      expectHttp: 200,
+      expectJson: ["code=200", "success=true", "data.nodeId!=null"],
+      recordTable: "material_node",
+      recordIdPath: "data.nodeId",
+      recordMarker: `${started.runId}_A`,
+      capture: ["folderA=data.nodeId", "verTok=data.versionToken"],
+    });
+
+    expect(r1.ok).toBe(true);
+    expect(r1.httpStatus).toBe(200);
+    expect(r1.ledger).toEqual({
+      registered: true,
+      table: "material_node",
+      id: "590",
+    });
+    expect(r1.capturedKeys).toEqual(["folderA", "verTok"]);
+
+    // Verify RFC 6265 filtering: ONLY SID & API_CK sent
+    expect(lastReceivedCookie).toContain("SID=secret_sid_val_123456");
+    expect(lastReceivedCookie).toContain("API_CK=secret_api_cookie");
+    expect(lastReceivedCookie).not.toContain("EXPIRED_CK");
+    expect(lastReceivedCookie).not.toContain("OTHER_HOST");
+    expect(lastReceivedCookie).not.toContain("WRONG_PATH");
+    expect(lastReceivedCookie).not.toContain("HTTPS_ONLY");
+    expect(lastReceivedOrigin).toBe(baseUrl);
+
+    // Verify evidence JSON is lean, preserves business/debug fields (versionToken, trace-id), and redacts true secrets
+    expect(r1.evidencePath).toBeTruthy();
+    const evText = readFileSync(r1.evidencePath!, "utf8");
+    const evJson = JSON.parse(evText);
+    expect(evText).not.toContain("secret_sid_val_123456");
+    expect(evText).not.toContain("super-secret-access-token-xyz");
+    expect(evText).not.toContain("raw-password-should-redact");
+    expect(evJson.response.headers).toEqual({
+      "content-type": "application/json; charset=utf-8",
+      "x-trace-id": "trace-abc-999",
+    });
+    // Noisy Nginx/ETag/Vary headers excluded
+    expect(evJson.response.headers.server).toBeUndefined();
+    expect(evJson.response.headers.etag).toBeUndefined();
+    // Business field versionToken preserved (NOT over-redacted!)
+    expect(evJson.response.body.data.versionToken).toBe("vt-optimistic-lock-001");
+    expect(evJson.response.body.data.accessToken).toBe("[REDACTED]");
+    expect(evJson.response.body.data.password).toBe("[REDACTED]");
+    // Variables stored outside runs/ in <workspaceRoot>/.vars/
+    expect(
+      existsSync(join(repo, "selftest", ".vars", `${started.runId}-R1.json`)),
+    ).toBe(true);
+
+    // 2. PUT rename using {{var:folderA}} and {{var:verTok}} + Spring Boot business-error assertion
+    const r2 = await apiRequestCommand({
+      cwd: repo,
+      runId: started.runId,
+      round: "R1",
+      testCase: "API-03",
+      label: "API-03_denied",
+      role: "teacher_a",
+      method: "PUT",
+      pathOrUrl: "/folder/rename",
+      body: '{"nodeId":"{{var:folderA}}","versionToken":"{{var:verTok}}"}',
+      expectHttp: 200,
+      expectJson: ["code=400", "success=false", "msg~无权限操作节点 590"],
+    });
+    expect(r2.ok).toBe(true);
+    expect(JSON.parse(lastReceivedBody)).toEqual({
+      nodeId: "590",
+      versionToken: "vt-optimistic-lock-001",
+    });
+
+    // 3. List endpoint with --filter-text compacts 45 items down to only 2 matching items
+    const r3 = await apiRequestCommand({
+      cwd: repo,
+      runId: started.runId,
+      round: "R1",
+      testCase: "API-04",
+      label: "API-04_list",
+      role: "teacher_a",
+      method: "GET",
+      pathOrUrl: "/folder/list",
+      filterText: "261210demo",
+      expectHttp: 200,
+    });
+    expect(r3.ok).toBe(true);
+    const listEv = JSON.parse(readFileSync(r3.evidencePath!, "utf8"));
+    expect(listEv.response.body.data.nodes._totalCount).toBe(45);
+    expect(listEv.response.body.data.nodes._matchedCount).toBe(2);
+    expect(listEv.response.body.data.nodes.items).toHaveLength(2);
+
+    // 4. Verify run.json ledger has auto-registered record & metrics separate API from UI
+    const runFile = loadRunFile(started.runDir);
+    expect(runFile.records).toHaveLength(1);
+    expect(runFile.records[0]?.id).toBe("590");
+
+    const metricsRes = runMetricsCommand({
+      cwd: repo,
+      runId: started.runId,
+      round: "R1",
+      fromLog: true,
+    });
+    expect(metricsRes.metrics.uiStepsTotal).toBe(0);
+    expect(metricsRes.metrics.apiStepsTotal).toBe(3);
+    expect(metricsRes.metrics.apiStepsFailed).toBe(0);
+
+    // 5. Entire runDir passes strict sanitize scan with 0 leaks!
+    expect(sanitizeScan(started.runDir).clean).toBe(true);
+  });
+
+  it("detects 302 SSO session expiry and preserves full error body on HTTP 500 failure even when --pick is set", async () => {
+    const repo = setupTempProject();
+    const started = runStartCommand({ cwd: repo, slug: "err-check" });
+
+    // 302 redirect to login -> sessionExpired: true, ok: false
+    const expired = await apiRequestCommand({
+      cwd: repo,
+      runId: started.runId,
+      round: "R1",
+      label: "AUTH_expired",
+      role: "teacher_a",
+      method: "GET",
+      pathOrUrl: "/protected/expired",
+    });
+    expect(expired.ok).toBe(false);
+    expect(expired.sessionExpired).toBe(true);
+    expect(expired.httpStatus).toBe(302);
+
+    // HTTP 500 with --pick -> preserves full error payload for debugging
+    const err500 = await apiRequestCommand({
+      cwd: repo,
+      runId: started.runId,
+      round: "R1",
+      label: "ERR_500",
+      method: "GET",
+      pathOrUrl: "/error500",
+      expectHttp: 200,
+      pick: ["code"],
+    });
+    expect(err500.ok).toBe(false);
+    const errEv = JSON.parse(readFileSync(err500.evidencePath!, "utf8"));
+    expect(errEv.response.body.msg).toContain("NullPointerException");
+    expect(errEv.response.body.detail).toBe("orderId must not be null");
+  });
+});
