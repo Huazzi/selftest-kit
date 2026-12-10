@@ -1,0 +1,37 @@
+{
+  "name": "selftest-kit",
+  "version": "0.1.0",
+  "description": "Reusable AI local self-testing toolkit for Codex (Skill kit + deterministic TypeScript CLI + dual browser drivers)",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "selftest": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "templates",
+    "adapters",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "commander": "^13.1.0",
+    "minimatch": "^10.0.1",
+    "yaml": "^2.7.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "tsup": "^8.4.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.8"
+  }
+}
