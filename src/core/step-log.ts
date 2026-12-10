@@ -69,8 +69,20 @@ export function summarizeStepLog(entries: StepLogEntry[]): RoundMetrics {
   };
 
   let detectedDriver: BrowserDriver | undefined;
+  let apiStepsTotal = 0;
+  let apiStepsFailed = 0;
+  let apiMs = 0;
 
   for (const e of entries) {
+    if (e.kind === "api") {
+      if (e.phase !== "prep") {
+        apiStepsTotal += 1;
+        if (!e.ok) apiStepsFailed += 1;
+        apiMs += e.durationMs;
+      }
+      continue;
+    }
+
     const bucket = breakdown[e.phase];
     bucket.steps += 1;
     if (!e.ok) bucket.failed += 1;
@@ -107,6 +119,13 @@ export function summarizeStepLog(entries: StepLogEntry[]): RoundMetrics {
     uiStepsTotal,
     uiStepsFailed,
     uiStepsRetries,
+    ...(apiStepsTotal > 0
+      ? {
+          apiStepsTotal,
+          apiStepsFailed,
+          apiDurationSec: Number((apiMs / 1000).toFixed(1)),
+        }
+      : {}),
     phaseBreakdown: breakdown,
   };
 }

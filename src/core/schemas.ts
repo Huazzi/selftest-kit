@@ -27,6 +27,9 @@ export const RoleConfigSchema = z.object({
   ego_profile_id: z.string().optional(),
   verify_url: z.string().optional(),
   expired_indicator: z.string().optional(),
+  token_storage_key: z.string().min(1).optional(),
+  token_header: z.string().min(1).optional(),
+  token_prefix: z.string().optional(),
 });
 
 export const RepoTargetSchema = z.object({
@@ -135,10 +138,14 @@ export type RoundStatus = z.infer<typeof RoundStatusSchema>;
 export const StepPhaseSchema = z.enum(["prep", "exec", "evidence", "recover"]);
 export type StepPhase = z.infer<typeof StepPhaseSchema>;
 
+export const StepKindSchema = z.enum(["ui", "api", "cmd"]);
+export type StepKind = z.infer<typeof StepKindSchema>;
+
 export const StepLogEntrySchema = z.object({
   ts: z.string().min(1),
   round: z.string().regex(/^R[1-9]\d*$/),
   phase: StepPhaseSchema,
+  kind: StepKindSchema.optional(),
   driver: BrowserDriverSchema.optional(),
   action: z.string().min(1),
   ok: z.boolean(),
@@ -164,6 +171,9 @@ export const RoundMetricsSchema = z.object({
   uiStepsTotal: z.number().int().nonnegative().optional(),
   uiStepsFailed: z.number().int().nonnegative().optional(),
   uiStepsRetries: z.number().int().nonnegative().optional(),
+  apiStepsTotal: z.number().int().nonnegative().optional(),
+  apiStepsFailed: z.number().int().nonnegative().optional(),
+  apiDurationSec: z.number().nonnegative().optional(),
   phaseBreakdown: z
     .object({
       prep: PhaseMetricBucketSchema.optional(),
