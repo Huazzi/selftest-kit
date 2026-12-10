@@ -1,0 +1,943 @@
+import { resolve } from "node:path";
+import { Command } from "commander";
+import {
+  cleanupGenCommand,
+  cleanupMarkCleanedCommand,
+} from "./commands/cleanup.js";
+import { setEgoProfileCommand } from "./commands/config.js";
+import { runDispatchAnalyze } from "./commands/dispatch.js";
+import { evidenceSanitizeCommand } from "./commands/evidence.js";
+import { runExecCommand } from "./commands/exec.js";
+import {
+  expectCheckCommand,
+  expectConfirmCommand,
+  expectListCommand,
+  expectProposeCommand,
+  expectRetireCommand,
+} from "./commands/expect.js";
+import { installSkill, runInit } from "./commands/init.js";
+import { renderCodexMcpConfig } from "./commands/mcp.js";
+import { runPreflight } from "./commands/preflight.js";
+import {
+  recordAddCommand,
+  recordListCommand,
+  recordUnregisteredCommand,
+} from "./commands/record.js";
+import {
+  runAmendCommand,
+  runCompareCommand,
+  runLogStepCommand,
+  runMetricsCommand,
+  runNextRoundCommand,
+  runStartCommand,
+  runStatusCommand,
+} from "./commands/run.js";
+import { CliError, emitError, emitResult } from "./utils/output.js";
+
+interface GlobalOpts {
+  json?: boolean;
+  cwd?: string;
+  config?: string;
+  workspace?: string;
+}
+
+function getGlobalOpts(cmd: Command): {
+  json: boolean;
+  cwd: string;
+  configPath?: string;
+  workspaceRoot?: string;
+} {
+  const raw = cmd.optsWithGlobals() as GlobalOpts;
+  return {
+    json: Boolean(raw.json),
+    cwd: raw.cwd ? resolve(raw.cwd) : process.cwd(),
+    configPath: raw.config,
+    workspaceRoot: raw.workspace,
+  };
+}
+
+function parseIntOpt(value: string, name: string): number {
+  const n = Number.parseInt(value, 10);
+  if (Number.isNaN(n) || n < 0) {
+    throw new CliError(`Option ${name} must be a non-negative integer.`, 2);
+  }
+  return n;
+}
+
+export function buildProgram(): Command {
+  const program = new Command();
+
+  program
+    .name("selftest")
+    .description(
+      "Deterministic CLI for AI local self-testing (selftest-kit for Codex)",
+    )
+    .version("0.1.0")
+    .option("--json", "Output machine-readable JSON")
+    .option("--cwd <dir>", "Working directory of the target repository")
+    .option("--config <path>", "Explicit path to selftest config.yaml")
+    .option("--workspace <path>", "Explicit path to selftest workspace root");
+
+  // --- init ---
+  program
+    .command("init")
+    .description("Initialize local selftest workspace (supports single-repo or split backend+frontend parent dir)")
+    .option("--name <projectName>", "Project name for config.yaml")
+    .option("--workspace-root <path>", "Workspace directory (default: ./selftest)")
+    .option("--backend-repo <path>", "Optional backend git repo path (multi-repo mode)")
+    .option("--frontend-repo <path>", "Optional frontend git repo path (multi-repo mode)")
+    .option(
+      "--local-skill",
+      "Install Codex skill into ./.agents/skills/selftest/ as well",
+    )
+    .option("--force", "Overwrite existing template files")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = runInit({
+        cwd: g.cwd,
+        projectName: opts.name,
+        workspaceRoot: opts.workspaceRoot ?? g.workspaceRoot,
+        backendRepo: opts.backendRepo,
+        frontendRepo: opts.frontendRepo,
+        localSkill: Boolean(opts.localSkill),
+        force: Boolean(opts.force),
+      });
+      emitResult(
+        res,
+        (r) =>
+          [
+            `Initialized selftest workspace at ${r.workspaceRoot}`,
+            `Created: ${r.createdFiles.length} file(s); Skipped: ${r.skippedFiles.length} file(s)`,
+            r.gitExclude.excludePath
+              ? `.git/info/exclude: ${
+                  r.gitExclude.updated
+                    ? `added [${r.gitExclude.added.join(", ")}]`
+                    : "already configured"
+                }`
+              : ".git/info/exclude: skipped (not a git repo)",
+            r.skillInstalled
+              ? `Codex skill installed (${r.skillInstalled.scope}): ${r.skillInstalled.destination}`
+              : `Tip: run "selftest install-skill --global" to expose the skill to Codex in all repos.`,
+            `Environment: node=${r.environmentCheck.nodeVersion}, agent-browser=${
+              r.environmentCheck.hasAgentBrowser ? "found" : "missing"
+            }, ego-browser=${
+              r.environmentCheck.hasEgoBrowser ? "found" : "missing"
+            }, npx=${r.environmentCheck.hasNpx ? "found" : "missing"}`,
+          ].join("\n"),
+        g.json,
+      );
+    });
+
+  // --- install-skill ---
+  program
+    .command("install-skill")
+    .description("Install selftest Codex skill globally (~/.agents/skills) or locally")
+    .option("--global", "Install into ~/.agents/skills/selftest", true)
+    .option("--local", "Install into ./.agents/skills/selftest")
+    .option("--target <dir>", "Custom installation directory")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = installSkill({
+        cwd: g.cwd,
+        global: !opts.local,
+        targetDir: opts.target,
+      });
+      emitResult(
+        res,
+        (r) => `Installed Codex skill (${r.scope}) to ${r.destination}`,
+        g.json,
+      );
+    });
+
+  // --- config ---
+  const configCmd = program
+    .command("config")
+    .description("Safe helpers to update selftest/config.yaml while preserving comments");
+  configCmd
+    .command("set-ego-profile")
+    .description("Set browser.ego.profile_id (or role ego_profile_id) in selftest/config.yaml")
+    .requiredOption("--profile <profileId>", "Ego Lite profile ID to use")
+    .option("--role <roleName>", "Optional role name under browser.roles")
+    .option("--set-driver", "Also set browser.enabled=true and browser.driver=ego-browser")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = setEgoProfileCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        profileId: opts.profile,
+        role: opts.role,
+        setDriver: Boolean(opts.setDriver),
+      });
+      emitResult(
+        res,
+        (r) =>
+          `Updated ${
+            r.role
+              ? `browser.roles.${r.role}.ego_profile_id`
+              : "browser.ego.profile_id"
+          } = "${r.profileId}" in ${r.configPath}${
+            r.driverUpdated ? " (browser.driver set to ego-browser)" : ""
+          }`,
+        g.json,
+      );
+    });
+
+  // --- mcp render ---
+  const mcpCmd = program.command("mcp").description("Codex MCP configuration helpers");
+  mcpCmd
+    .command("render")
+    .description("Render Codex .codex/config.toml MCP blocks (DBHub / Playwright)")
+    .option("--db", "Include DBHub stdio readonly MCP server")
+    .option("--playwright", "Include Playwright MCP server (defaults to --headless --isolated)")
+    .option("--headless", "Force headless mode for Playwright MCP (no window popup)")
+    .option("--headed", "Force headed mode for Playwright MCP (interactive debugging)")
+    .option("--no-isolated", "Disable --isolated flag for Playwright MCP")
+    .option("--browser <engine>", "Playwright browser engine (chromium | chrome | msedge | firefox | webkit)")
+    .option("--viewport <WxH>", "Playwright viewport size (e.g. 1280x800)")
+    .option("--storage-state <path>", "Playwright --storage-state JSON path (resolved to absolute path)")
+    .option("--output-dir <path>", "Playwright --output-dir path (resolved to absolute path)")
+    .option("--write <path>", "Append rendered blocks into target TOML file")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      if (opts.headless && opts.headed) {
+        throw new CliError("Cannot pass both --headless and --headed.", 2);
+      }
+      const headlessOverride = opts.headed
+        ? false
+        : opts.headless
+          ? true
+          : undefined;
+      const isolatedOverride = opts.isolated === false ? false : undefined;
+
+      const res = renderCodexMcpConfig({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        includeDb: opts.db,
+        includePlaywright: opts.playwright,
+        headless: headlessOverride,
+        isolated: isolatedOverride,
+        browserEngine: opts.browser,
+        viewportSize: opts.viewport,
+        storageState: opts.storageState,
+        outputDir: opts.outputDir,
+        writeTarget: opts.write,
+      });
+      emitResult(
+        res,
+        (r) =>
+          r.writtenTo
+            ? `Appended MCP servers [${r.includedServers.join(", ")}] to ${r.writtenTo}\n\n${r.toml}`
+            : r.toml,
+        g.json,
+      );
+    });
+
+  // --- preflight ---
+  program
+    .command("preflight")
+    .description("Stage 0 capability preflight (only checks requested capabilities)")
+    .option(
+      "--capabilities <list>",
+      "Comma-separated capabilities: api,db,ui",
+      "api",
+    )
+    .option("--roles <list>", "Comma-separated browser role names to validate")
+    .option("--driver <driver>", "Override browser driver (agent-browser | playwright-mcp | ego-browser)")
+    .option("--ego-profile <profileId>", "Override ego-browser profile ID for this check")
+    .option("--skip-http", "Skip live HTTP health check probe")
+    .action(async (opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const capabilities = String(opts.capabilities || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const roles = opts.roles
+        ? String(opts.roles)
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : [];
+
+      const res = await runPreflight({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        capabilities,
+        roles,
+        driverOverride: opts.driver,
+        egoProfileOverride: opts.egoProfile,
+        skipHttp: Boolean(opts.skipHttp),
+      });
+
+      emitResult(
+        res,
+        (r) =>
+          [
+            `Preflight: ${r.ok ? "PASS" : "FAIL"} (capabilities: ${r.capabilities.join(", ")})`,
+            ...r.checks.map(
+              (c) =>
+                `  [${!c.ok ? "FAIL" : c.warning ? "WARN" : "OK"}] ${c.name}: ${c.detail}`,
+            ),
+          ].join("\n"),
+        g.json,
+      );
+
+      if (!res.ok) {
+        process.exitCode = 1;
+      }
+    });
+
+  // --- dispatch analyze ---
+  const dispatchCmd = program
+    .command("dispatch")
+    .description("Stage 1 diff analysis and conservative escalation helper");
+  dispatchCmd
+    .command("analyze")
+    .description("Analyze git diff and recommend test dispatch & escalation")
+    .option("--base <ref>", "Git base ref to diff against (default from config.yaml)")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = runDispatchAnalyze({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        baseRef: opts.base,
+      });
+      emitResult(
+        res,
+        (r) =>
+          [
+            `Branch: ${r.branch} (${r.commit}) vs ${r.baseRef}`,
+            ...(r.repos.length > 1
+              ? r.repos.map(
+                  (repo) =>
+                    `  - [${repo.role}] ${repo.path} (${repo.branch}@${repo.commit}, ${repo.changedCount} changed)`,
+                )
+              : []),
+            `Change Type: ${r.analysis.changeType}`,
+            `Conservative Escalation: ${r.analysis.conservativeEscalation ? "YES" : "NO"}`,
+            ...(r.analysis.escalationMatchedFiles.length > 0
+              ? [
+                  `Escalation Matched Files: ${r.analysis.escalationMatchedFiles.join(", ")}`,
+                ]
+              : []),
+            `Default Entry: ${r.analysis.defaultEntry}`,
+            `Recommended Capabilities: api=${r.analysis.recommendedCapabilities.api}, db=${r.analysis.recommendedCapabilities.db}, ui=${r.analysis.recommendedCapabilities.ui}`,
+            `Changed Files (${r.analysis.summary.totalFiles}): backend=${r.analysis.summary.backendFiles.length}, frontend=${r.analysis.summary.frontendFiles.length}, test=${r.analysis.summary.testFiles.length}, other=${r.analysis.summary.otherFiles.length}`,
+          ].join("\n"),
+        g.json,
+      );
+    });
+
+  // --- run ---
+  const runCmd = program
+    .command("run")
+    .description("Manage requirement run directories, rounds, metrics, and A/B comparisons");
+
+  runCmd
+    .command("start")
+    .description("Create a new requirement run directory (<runId>-<slug>) with R1")
+    .requiredOption("--slug <slug>", "Short English feature slug (e.g. order-submit)")
+    .option("--title <title>", "Human-readable requirement title for charter.md")
+    .option("--branch <branch>", "Override detected git branch")
+    .option("--driver <driver>", "Browser driver for R1 (agent-browser | playwright-mcp | ego-browser)")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = runStartCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        slug: opts.slug,
+        title: opts.title,
+        branch: opts.branch,
+        driver: opts.driver,
+      });
+      emitResult(
+        res,
+        (r) =>
+          `Started run ${r.runId}\nDirectory: ${r.runDir}\nCharter: ${r.runDir}/charter.md`,
+        g.json,
+      );
+    });
+
+  runCmd
+    .command("next-round")
+    .description("Open next round (R2, R3...) under an existing runId")
+    .requiredOption("--run <runId>", "Existing runId")
+    .option("--driver <driver>", "Browser driver for this round (useful for A/B bake-off)")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = runNextRoundCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        driver: opts.driver,
+      });
+      emitResult(
+        res,
+        (r) => `Opened ${r.round} in ${r.runDir}`,
+        g.json,
+      );
+    });
+
+  runCmd
+    .command("status")
+    .description("Show run.json status summary for a runId")
+    .requiredOption("--run <runId>", "Target runId")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = runStatusCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+      });
+      emitResult(
+        res,
+        (r) =>
+          [
+            `runId: ${r.runFile.runId} | branch: ${r.runFile.branch} | env: ${r.runFile.env}`,
+            `Rounds: ${r.runFile.rounds
+              .map((rd) => `${rd.round}(${rd.status}${rd.browserDriver ? `, ${rd.browserDriver}` : ""})`)
+              .join(", ")}`,
+            `Registered records: ${r.runFile.records.length} | Unregistered: ${r.runFile.unregistered.length}`,
+          ].join("\n"),
+        g.json,
+      );
+    });
+
+  runCmd
+    .command("metrics")
+    .description("Record execution metrics for a round (supports --from-log auto aggregation)")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .option("--from-log", "Auto-aggregate duration, steps, failures, retries & phase breakdown from step-log-R<n>.jsonl")
+    .option("--driver <driver>", "Browser driver used")
+    .option("--duration-sec <n>", "Total execution duration in seconds")
+    .option("--auth-failures <n>", "Count of login/session failures")
+    .option("--steps-total <n>", "Total UI steps attempted")
+    .option("--steps-failed <n>", "Failed UI steps count")
+    .option("--steps-retries <n>", "Retried UI steps count")
+    .option("--notes <text>", "Notes on stability or anomalies")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = runMetricsCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        fromLog: Boolean(opts.fromLog),
+        driver: opts.driver,
+        durationSec:
+          opts.durationSec !== undefined
+            ? parseIntOpt(opts.durationSec, "--duration-sec")
+            : undefined,
+        authFailures:
+          opts.authFailures !== undefined
+            ? parseIntOpt(opts.authFailures, "--auth-failures")
+            : undefined,
+        uiStepsTotal:
+          opts.stepsTotal !== undefined
+            ? parseIntOpt(opts.stepsTotal, "--steps-total")
+            : undefined,
+        uiStepsFailed:
+          opts.stepsFailed !== undefined
+            ? parseIntOpt(opts.stepsFailed, "--steps-failed")
+            : undefined,
+        uiStepsRetries:
+          opts.stepsRetries !== undefined
+            ? parseIntOpt(opts.stepsRetries, "--steps-retries")
+            : undefined,
+        notes: opts.notes,
+      });
+      emitResult(
+        res,
+        (r) =>
+          `Updated metrics for ${opts.run} ${r.round}${
+            opts.fromLog
+              ? ` (from step-log: total=${r.metrics.uiStepsTotal ?? 0}, failed=${
+                  r.metrics.uiStepsFailed ?? 0
+                }, retries=${r.metrics.uiStepsRetries ?? 0}, execDurationSec=${
+                  r.metrics.durationSec ?? 0
+                })`
+              : ""
+          }`,
+        g.json,
+      );
+    });
+
+  runCmd
+    .command("log-step")
+    .description("Append a structured step entry to step-log-R<n>.jsonl (for MCP tools like playwright-mcp)")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .option("--phase <phase>", "Step phase: prep | exec | evidence | recover", "exec")
+    .requiredOption("--action <summary>", "Short action summary")
+    .option("--ok <bool>", "Whether the step succeeded (true|false)", "true")
+    .option("--duration-ms <n>", "Duration in milliseconds", "0")
+    .option("--driver <driver>", "Browser driver (agent-browser | playwright-mcp | ego-browser)")
+    .option("--retry", "Mark step as a retry")
+    .option("--note <text>", "Optional note")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const okBool = String(opts.ok).toLowerCase() !== "false";
+      const res = runLogStepCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        phase: opts.phase,
+        action: opts.action,
+        ok: okBool,
+        durationMs: parseIntOpt(opts.durationMs, "--duration-ms"),
+        driver: opts.driver,
+        retry: Boolean(opts.retry),
+        note: opts.note,
+      });
+      emitResult(
+        res,
+        (r) =>
+          `Logged [${r.entry.phase}] ${r.entry.ok ? "OK" : "FAIL"} (${r.entry.durationMs}ms) -> ${r.filePath}`,
+        g.json,
+      );
+    });
+
+  runCmd
+    .command("amend")
+    .description("Record a same-round addendum/correction and auto-refresh report-R<n>.md top status block")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .requiredOption("--conclusion <text>", "Updated conclusion (e.g. 可提测 | 有风险提测 | 不建议提测)")
+    .requiredOption("--note <text>", "Summary of the correction or re-verification")
+    .option("--resolve <ids>", "Comma-separated resolved blocker/defect IDs (e.g. ENV-01)")
+    .option("--remaining-risk <list>", "Comma-separated remaining risks")
+    .option("--ref <file>", "Relative link to addendum document (e.g. report-R1-unit-addendum.md)")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const splitCsv = (val?: string) =>
+        val
+          ? String(val)
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [];
+      const res = runAmendCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        conclusion: opts.conclusion,
+        resolvedItems: splitCsv(opts.resolve),
+        remainingRisks: splitCsv(opts.remainingRisk),
+        note: opts.note,
+        ref: opts.ref,
+      });
+      emitResult(
+        res,
+        (r) =>
+          `Recorded ${r.amendment.id} (${r.amendment.conclusion}) for ${opts.run} ${opts.round}${
+            r.reportUpdated
+              ? `\nAuto-refreshed status block in ${r.reportPath}`
+              : `\n(report file not created yet at ${r.reportPath})`
+          }`,
+        g.json,
+      );
+    });
+
+  // --- exec ---
+  program
+    .command("exec")
+    .description("Run a CLI command (e.g. agent-browser) transparently while auto-logging step metrics")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .option("--phase <phase>", "Step phase: prep | exec | evidence | recover", "exec")
+    .option("--driver <driver>", "Browser driver (agent-browser | playwright-mcp | ego-browser)")
+    .option("--retry", "Mark this command as a retry")
+    .option("--note <text>", "Optional note for step-log")
+    .argument("<cmd...>", "Command and arguments to execute (place after --)")
+    .action((cmdArgs: string[], opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = runExecCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        phase: opts.phase,
+        driver: opts.driver,
+        retry: Boolean(opts.retry),
+        note: opts.note,
+        commandArgs: cmdArgs,
+      });
+      if (g.json) {
+        process.stderr.write(`${JSON.stringify(res, null, 2)}\n`);
+      }
+      if (res.exitCode !== 0) {
+        process.exitCode = res.exitCode;
+      }
+    });
+
+  runCmd
+    .command("compare")
+    .description("Compare rounds (e.g. Week 1 agent-browser vs playwright-mcp vs ego-browser bake-off)")
+    .requiredOption("--run <runId>", "Target runId")
+    .option("--rounds <list>", "Comma-separated rounds (default: all rounds)")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const rounds = opts.rounds
+        ? String(opts.rounds)
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
+      const res = runCompareCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        rounds,
+      });
+      emitResult(res, (r) => r.markdown, g.json);
+    });
+
+  // --- record ---
+  const recordCmd = program
+    .command("record")
+    .description("Atomically register write-operation record IDs in run.json");
+
+  recordCmd
+    .command("add")
+    .description("Register an actual created record ID (including child/cascade records)")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .requiredOption("--table <table>", "Database table name")
+    .requiredOption("--record-id <id>", "Actual primary key value")
+    .requiredOption("--case <caseId>", "Test case ID (e.g. TC-01)")
+    .requiredOption("--created-by <source>", "Origin (e.g. api:POST /orders or cascade)")
+    .option("--parent <table:id>", "Parent record pointer (e.g. orders:10086)")
+    .option("--marker <text>", "Marker note (e.g. 'name contains runId')")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = recordAddCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        table: opts.table,
+        recordId: opts.recordId,
+        testCase: opts.case,
+        createdBy: opts.createdBy,
+        parent: opts.parent,
+        marker: opts.marker,
+      });
+      emitResult(
+        res,
+        (r) =>
+          `Registered ${r.record.table}:${r.record.id} (${r.record.round}, total in round: ${r.totalRoundRecords})`,
+        g.json,
+      );
+    });
+
+  recordCmd
+    .command("unregistered")
+    .description("Record a write operation whose ID could not be retrieved")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round")
+    .requiredOption("--table <table>", "Database table name")
+    .requiredOption("--case <caseId>", "Test case ID")
+    .requiredOption("--created-by <source>", "Origin API or action")
+    .requiredOption("--reason <reason>", "Why the ID could not be retrieved")
+    .option("--hint <hint>", "Optional lookup hint (business key / runId marker)")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = recordUnregisteredCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        table: opts.table,
+        testCase: opts.case,
+        createdBy: opts.createdBy,
+        reason: opts.reason,
+        hint: opts.hint,
+      });
+      emitResult(
+        res,
+        (r) =>
+          `Logged unregistered write for ${r.entry.table} (total unregistered: ${r.totalUnregistered})`,
+        g.json,
+      );
+    });
+
+  recordCmd
+    .command("list")
+    .description("List registered and unregistered write records")
+    .requiredOption("--run <runId>", "Target runId")
+    .option("--round <round>", "Filter by round")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = recordListCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+      });
+      emitResult(
+        res,
+        (r) =>
+          [
+            `runId=${r.runId} round=${r.round}: ${r.records.length} registered, ${r.unregistered.length} unregistered`,
+            ...r.records.map(
+              (rec) =>
+                `  [${rec.round}] ${rec.table}:${rec.id} (${rec.case}, ${rec.createdBy}${
+                  rec.parent ? `, parent=${rec.parent}` : ""
+                })`,
+            ),
+          ].join("\n"),
+        g.json,
+      );
+    });
+
+  // --- expect ---
+  const expectCmd = program
+    .command("expect")
+    .description("Manage local confirmed expectations library (expectations/*.yaml)");
+
+  expectCmd
+    .command("check")
+    .description("Check confirmed expectations against git diff invalidation rules")
+    .option("--base <ref>", "Git base ref (default from config.yaml)")
+    .option("--req-version <ver>", "Current requirement version to compare against")
+    .option("--dry-run", "Do not persist needs_review transitions")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = expectCheckCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        baseRef: opts.base,
+        requirementVersion: opts.reqVersion,
+        dryRun: Boolean(opts.dryRun),
+      });
+      emitResult(
+        res,
+        (r) =>
+          [
+            `Expectations scanned: ${r.total}`,
+            `  Reusable confirmed: ${r.reusableConfirmed.length}`,
+            `  Newly invalidated (-> needs_review): ${r.newlyInvalidated.length}`,
+            ...r.newlyInvalidated.map(
+              (i) => `    - ${i.id} (${i.title}): ${i.reasons.join("; ")}`,
+            ),
+            `  Already needs_review: ${r.alreadyNeedsReview.length}`,
+            `  Pending proposed: ${r.proposedPending.length}`,
+          ].join("\n"),
+        g.json,
+      );
+    });
+
+  expectCmd
+    .command("propose")
+    .description("Add Agent-proposed expectations (forcibly saved as status=proposed)")
+    .requiredOption("--feature <feature>", "Feature file name (writes expectations/<feature>.yaml)")
+    .requiredOption("--file <yamlPath>", "YAML file containing proposed expectation(s)")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = expectProposeCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        feature: opts.feature,
+        filePath: opts.file,
+      });
+      emitResult(
+        res,
+        (r) =>
+          `Saved proposed expectations to ${r.filePath} (added: ${r.addedIds.length}, updated: ${r.updatedIds.length})`,
+        g.json,
+      );
+    });
+
+  expectCmd
+    .command("confirm")
+    .description("[HUMAN ONLY] Confirm a proposed or needs_review expectation")
+    .requiredOption("--id <expId>", "Expectation ID (e.g. EXP-order-submit-001)")
+    .requiredOption("--by <reviewer>", "Human reviewer name")
+    .option("--source <source>", "Requirement or confirmation source")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = expectConfirmCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        id: opts.id,
+        confirmedBy: opts.by,
+        source: opts.source,
+      });
+      emitResult(
+        res,
+        (r) =>
+          `Confirmed ${r.item.id} by ${r.item.confirmed_by} on ${r.item.confirmed_at} (${r.filePath})`,
+        g.json,
+      );
+    });
+
+  expectCmd
+    .command("retire")
+    .description("[HUMAN ONLY] Retire an obsolete expectation")
+    .requiredOption("--id <expId>", "Expectation ID")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = expectRetireCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        id: opts.id,
+      });
+      emitResult(
+        res,
+        (r) => `Retired ${r.item.id} (${r.filePath})`,
+        g.json,
+      );
+    });
+
+  expectCmd
+    .command("list")
+    .description("List expectations in local library")
+    .option("--status <status>", "Filter by status (proposed|confirmed|needs_review|retired)")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = expectListCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        status: opts.status,
+      });
+      emitResult(
+        res,
+        (rows) =>
+          rows.length === 0
+            ? "No expectations found."
+            : rows
+                .map(
+                  (r) =>
+                    `[${r.status}] ${r.id} (${r.feature}) - ${r.title} [layers: ${r.layers.join(",")}]`,
+                )
+                .join("\n"),
+        g.json,
+      );
+    });
+
+  // --- cleanup ---
+  const cleanupCmd = program
+    .command("cleanup")
+    .description("Generate child-first WHERE id IN cleanup SQL and track cleanup status");
+
+  cleanupCmd
+    .command("gen")
+    .description("Generate cleanup-R<n>.sql strictly from registered IDs for a round")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = cleanupGenCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+      });
+      emitResult(
+        res,
+        (r) =>
+          [
+            `Generated ${r.sqlFilePath} (${r.plan.totalRows} total registered row(s))`,
+            ...r.plan.groups.map((grp) => `  - ${grp.table}: ${grp.ids.length} row(s)`),
+            ...(r.plan.unregistered.length > 0
+              ? [
+                  `WARNING: ${r.plan.unregistered.length} unregistered write(s) need manual verification!`,
+                ]
+              : []),
+            `Review row counts carefully before executing manually against the test DB.`,
+          ].join("\n"),
+        g.json,
+      );
+    });
+
+  cleanupCmd
+    .command("mark-cleaned")
+    .description("Mark a round as cleaned in run.json after manual SQL execution")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = cleanupMarkCleanedCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+      });
+      emitResult(
+        res,
+        (r) => `Marked ${r.runId} ${r.round} as cleaned at ${r.executedAt}`,
+        g.json,
+      );
+    });
+
+  // --- evidence ---
+  const evidenceCmd = program
+    .command("evidence")
+    .description("Evidence hygiene and secret redaction checks");
+
+  evidenceCmd
+    .command("sanitize")
+    .description("Scan reports/evidence for leaked credentials, tokens, or DSN passwords")
+    .requiredOption("--path <fileOrDir>", "File or directory to scan")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = evidenceSanitizeCommand({
+        cwd: g.cwd,
+        targetPath: opts.path,
+      });
+      emitResult(
+        res,
+        (r) =>
+          r.clean
+            ? `Sanitize scan PASS: ${r.scannedFiles} file(s) scanned, 0 secret leaks detected.`
+            : [
+                `Sanitize scan FAIL: ${r.findings.length} potential secret leak(s) in ${r.scannedFiles} file(s):`,
+                ...r.findings.map(
+                  (f) => `  - ${f.file}:${f.line} [${f.rule}] ${f.snippet}`,
+                ),
+              ].join("\n"),
+        g.json,
+      );
+      if (!res.clean) {
+        process.exitCode = 1;
+      }
+    });
+
+  return program;
+}
+
+async function main(): Promise<void> {
+  const program = buildProgram();
+  try {
+    await program.parseAsync(process.argv);
+  } catch (err) {
+    const jsonMode = process.argv.includes("--json");
+    process.exitCode = emitError(err, jsonMode);
+  }
+}
+
+void main();
