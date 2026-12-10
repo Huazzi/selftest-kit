@@ -30,7 +30,7 @@
    - **若驱动为 `playwright-mcp`**：关注 `[WARN] ui.driver.playwright-mcp.headless` 提示——若提示 Codex 配置缺少 `--headless`，提醒研发可用 `selftest mcp render --playwright` 重新生成无头配置，避免测试期间频繁弹窗抢焦点。
    - **若驱动为 `ego-browser`**：若 `selftest/config.yaml` 尚未填写 `browser.ego.profile_id`，而用户在启动 prompt 中已经说明了要使用的 Profile，先帮用户执行 `selftest config set-ego-profile --profile "<profileId>" [--role <role>] [--set-driver]` 再重跑 `preflight`；进入执行前按 [drivers/ego-browser.md](../drivers/ego-browser.md) 执行 `ego-browser skill` 加载本机官方指南。
    - **驱动就绪后的真实能力核验（不可跳过）**：CLI 的 `ui.auth.<role>` 仅证明配置或 JSON 语法合法，**不代表登录态仍然有效**。阶段 0 必须对本次用到的每个角色：
-     1. 用浏览器加载登录态打开 `verify_url`，核实未跳转 `expired_indicator`（如登录页）；
+     1. 若启用 UI：用浏览器加载登录态打开 `verify_url`，核实未跳转 `expired_indicator`（如登录页）；若仅测纯后端接口（`browser.enabled: false`），直接用 `selftest api request --role <role> --path <身份/探活接口> --json` 毫秒级校验 `sessionExpired` 为 `false` 即可，无需启动浏览器；
      2. 核实页面/身份接口返回的实际角色身份与预期角色一致（防串号或错误权限）；
      3. 将脱敏后的核验摘要写入 `<runDir>/auth-preflight-summary.json`；若任一角色登录过期或身份不符，立即停止请研发刷新登录态。
 

@@ -109,6 +109,7 @@ selftest preflight --capabilities api,db,ui [--roles admin] [--driver agent-brow
 selftest dispatch analyze [--base origin/main]
 selftest run start --slug order-submit [--title "订单提交"]
 selftest run next-round --run <runId> [--driver playwright-mcp|ego-browser]
+selftest api request --run <runId> --round R1 --case API-01 --label API-01_create --role admin --method POST --path /orders --body '{"name":"<runId>_A"}' --expect-http 200 --expect-json "code=200" --record-table orders --record-id-path data.id --capture orderId=data.id --json
 selftest exec --run <runId> --round R1 --phase exec --driver agent-browser -- agent-browser snapshot -i
 selftest exec --run <runId> --round R3 --phase exec --driver ego-browser -- ego-browser nodejs -e '...'
 selftest run log-step --run <runId> --round R2 --phase exec --driver playwright-mcp --action "click submit" --ok true --duration-ms 420

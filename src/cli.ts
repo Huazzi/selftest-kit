@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { Command } from "commander";
+import { apiRequestCommand } from "./commands/api.js";
 import {
   cleanupGenCommand,
   cleanupMarkCleanedCommand,
@@ -66,6 +67,10 @@ function parseIntOpt(value: string, name: string): number {
     throw new CliError(`Option ${name} must be a non-negative integer.`, 2);
   }
   return n;
+}
+
+function collectOption(value: string, previous: string[]): string[] {
+  return [...previous, value];
 }
 
 export function buildProgram(): Command {
@@ -896,6 +901,117 @@ export function buildProgram(): Command {
         (r) => `Marked ${r.runId} ${r.round} as cleaned at ${r.executedAt}`,
         g.json,
       );
+    });
+
+  // --- api ---
+  const apiCmd = program
+    .command("api")
+    .description("Direct HTTP API probe (no browser required; in-memory auth, assertions, lean evidence, auto-record)");
+
+  apiCmd
+    .command("request")
+    .description("Send a direct HTTP API request with in-memory role auth, dual-layer assertions, lean redacted evidence, and optional auto-record")
+    .requiredOption("--path <pathOrUrl>", "Relative API path (joined to env.api_base_url) or full URL")
+    .option("--method <method>", "HTTP method (GET|POST|PUT|DELETE|PATCH)", "GET")
+    .option("--query <query>", "Query string (e.g. page=1&size=10)")
+    .option("--role <role>", "Role name to load auth state from selftest/auth/<role>.json (omit for anonymous)")
+    .option("--bearer-env <envVar>", "Read Bearer token from the named environment variable")
+    .option("--header <k:v>", "Additional HTTP header (repeatable)", collectOption, [])
+    .option("--body <text>", "Inline JSON or text request body (supports {{var:name}})")
+    .option("--body-file <file>", "Read request body from file (supports {{var:name}})")
+    .option("--form", "Send body as application/x-www-form-urlencoded")
+    .option("--timeout-ms <n>", "Request timeout in milliseconds", "15000")
+    .option("--expect-http <code>", "Assert exact HTTP status code")
+    .option("--expect-json <expr>", "Assert JSON path (path=val | path!=val | path~substr; repeatable)", collectOption, [])
+    .option("--run <runId>", "Target runId (enables evidence saving, step-log, --capture, and --record-table)")
+    .option("--round <round>", "Target round (e.g. R1)")
+    .option("--phase <phase>", "Step-log phase: prep | exec | evidence | recover", "exec")
+    .option("--case <caseId>", "Test case ID (e.g. API-01)")
+    .option("--label <label>", "Evidence filename stem (writes evidence/<round>/<label>.json)")
+    .option("--save <path>", "Explicit evidence JSON output path")
+    .option("--record-table <table>", "Auto-register created record ID into run.json table")
+    .option("--record-id-path <jsonPath>", "JSON dot-path to created PK (e.g. data.nodeId)")
+    .option("--record-parent <table:id>", "Parent record pointer (supports {{var:name}})")
+    .option("--record-marker <text>", "Marker note for registered record")
+    .option("--capture <var=jsonPath>", "Capture JSON path into private round variable store (repeatable)", collectOption, [])
+    .option("--pick <paths>", "Comma-separated JSON paths to keep in lean evidence on success")
+    .option("--filter-run-id", "Filter object arrays in evidence body to entries matching runId")
+    .option("--filter-text <text>", "Filter object arrays in evidence body to entries matching text")
+    .option("--max-items <n>", "Max array items kept in lean evidence body on success", "20")
+    .action(async (opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const pick = opts.pick
+        ? String(opts.pick)
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
+
+      const res = await apiRequestCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        phase: opts.phase,
+        testCase: opts.case,
+        label: opts.label,
+        role: opts.role,
+        bearerEnv: opts.bearerEnv,
+        method: opts.method,
+        pathOrUrl: opts.path,
+        query: opts.query,
+        headers: opts.header,
+        body: opts.body,
+        bodyFile: opts.bodyFile,
+        form: Boolean(opts.form),
+        timeoutMs: parseIntOpt(opts.timeoutMs, "--timeout-ms"),
+        expectHttp:
+          opts.expectHttp !== undefined
+            ? parseIntOpt(opts.expectHttp, "--expect-http")
+            : undefined,
+        expectJson: opts.expectJson,
+        recordTable: opts.recordTable,
+        recordIdPath: opts.recordIdPath,
+        recordParent: opts.recordParent,
+        recordMarker: opts.recordMarker,
+        capture: opts.capture,
+        pick,
+        filterRunId: Boolean(opts.filterRunId),
+        filterText: opts.filterText,
+        maxItems: parseIntOpt(opts.maxItems, "--max-items"),
+        savePath: opts.save,
+      });
+
+      emitResult(
+        res,
+        (r) =>
+          [
+            `API ${r.ok ? "PASS" : "FAIL"}: HTTP ${r.httpStatus} (${r.durationMs}ms)${
+              r.sessionExpired ? " [SESSION EXPIRED]" : ""
+            }`,
+            ...r.assertions.map(
+              (a) =>
+                `  [${a.passed ? "OK" : "FAIL"}] ${a.expression} (expected=${a.expected}, actual=${a.actual})`,
+            ),
+            ...(r.ledger
+              ? [
+                  r.ledger.registered
+                    ? `  [LEDGER] Registered ${r.ledger.table}:${r.ledger.id}`
+                    : `  [WARN] Ledger: ${r.ledger.warning}`,
+                ]
+              : []),
+            ...(r.capturedKeys.length > 0
+              ? [`  [VARS] Captured: ${r.capturedKeys.join(", ")}`]
+              : []),
+            ...(r.evidencePath ? [`  [EVIDENCE] ${r.evidencePath}`] : []),
+          ].join("\n"),
+        g.json,
+      );
+
+      if (!res.ok) {
+        process.exitCode = 1;
+      }
     });
 
   // --- doctor ---
