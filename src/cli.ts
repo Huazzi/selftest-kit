@@ -6,7 +6,11 @@ import {
 } from "./commands/cleanup.js";
 import { setEgoProfileCommand } from "./commands/config.js";
 import { runDispatchAnalyze } from "./commands/dispatch.js";
-import { evidenceSanitizeCommand } from "./commands/evidence.js";
+import { runDoctor } from "./commands/doctor.js";
+import {
+  evidenceSanitizeCommand,
+  evidenceVerifyCommand,
+} from "./commands/evidence.js";
 import { runExecCommand } from "./commands/exec.js";
 import {
   expectCheckCommand,
@@ -894,10 +898,34 @@ export function buildProgram(): Command {
       );
     });
 
+  // --- doctor ---
+  program
+    .command("doctor")
+    .description("Check local selftest-kit toolchain readiness (no project config.yaml required)")
+    .action((_opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = runDoctor();
+      emitResult(
+        res,
+        (r) =>
+          [
+            `selftest-kit doctor (v${r.packageVersion}): ${r.ok ? "PASS" : "FAIL"}`,
+            ...r.checks.map(
+              (c) =>
+                `  [${!c.ok ? "FAIL" : c.warning ? "WARN" : "OK"}] ${c.name}: ${c.detail}`,
+            ),
+          ].join("\n"),
+        g.json,
+      );
+      if (!res.ok) {
+        process.exitCode = 1;
+      }
+    });
+
   // --- evidence ---
   const evidenceCmd = program
     .command("evidence")
-    .description("Evidence hygiene and secret redaction checks");
+    .description("Evidence hygiene, link verification, and secret redaction checks");
 
   evidenceCmd
     .command("sanitize")
@@ -923,6 +951,47 @@ export function buildProgram(): Command {
         g.json,
       );
       if (!res.clean) {
+        process.exitCode = 1;
+      }
+    });
+
+  evidenceCmd
+    .command("verify")
+    .description("Verify all local evidence links in report-R<n>.md exist, are non-empty, stay inside runDir, and pass sanitize scan")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .option("--report <file>", "Optional report filename inside runDir (default: report-<round>.md)")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = evidenceVerifyCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        reportFile: opts.report,
+      });
+      emitResult(
+        res,
+        (r) =>
+          [
+            `Evidence verify: ${r.ok ? "PASS" : "FAIL"} (${r.reportPath})`,
+            `  Local links checked: ${r.totalLocalLinks} (valid: ${r.validLinks.length}, missing: ${r.missingLinks.length}, empty: ${r.emptyFiles.length}, escaped: ${r.escapedPaths.length})`,
+            ...r.missingLinks.map(
+              (m) => `  [MISSING] L${m.line} ${m.target}: ${m.reason}`,
+            ),
+            ...r.emptyFiles.map(
+              (e) => `  [EMPTY] L${e.line} ${e.target}: ${e.reason}`,
+            ),
+            ...r.escapedPaths.map(
+              (p) => `  [ESCAPED] L${p.line} ${p.target}: ${p.reason}`,
+            ),
+            `  Sanitize: ${r.sanitize.clean ? "PASS" : `FAIL (${r.sanitize.findings.length} finding(s))`} (${r.sanitize.scannedFiles} file(s) scanned)`,
+            ...r.warnings.map((w) => `  [WARN] ${w}`),
+          ].join("\n"),
+        g.json,
+      );
+      if (!res.ok) {
         process.exitCode = 1;
       }
     });
