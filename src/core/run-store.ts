@@ -1,0 +1,476 @@
+import { randomInt } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { atomicWriteFile, ensureDir, findPackageRoot } from "../utils/fs.js";
+import { CliError } from "../utils/output.js";
+import { syncReportStatusBlock } from "./report-status.js";
+import {
+  type BrowserDriver,
+  type RepoSnapshot,
+  type RoundAmendment,
+  type RoundMetrics,
+  type RunFile,
+  RunFileSchema,
+  type RunRecord,
+  RunRecordSchema,
+  type UnregisteredRecord,
+  UnregisteredRecordSchema,
+} from "./schemas.js";
+
+const LOWER_ALPHA = "abcdefghijklmnopqrstuvwxyz";
+
+export function formatYyMmDd(date: Date): string {
+  const yy = String(date.getFullYear()).slice(-2);
+  const mm = String(date.getMonth() + 1).padStart(2, "0");
+  const dd = String(date.getDate()).padStart(2, "0");
+  return `${yy}${mm}${dd}`;
+}
+
+export function slugify(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  if (!cleaned) {
+    throw new CliError(
+      `Invalid slug "${raw}": must contain at least one alphanumeric character.`,
+      2,
+    );
+  }
+  return cleaned;
+}
+
+export function generateRunId(runsDir: string, now = new Date()): string {
+  const prefix = formatYyMmDd(now);
+  const existing = existsSync(runsDir) ? readdirSync(runsDir) : [];
+
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    let suffix = "";
+    for (let i = 0; i < 4; i += 1) {
+      suffix += LOWER_ALPHA[randomInt(0, LOWER_ALPHA.length)];
+    }
+    const candidate = `${prefix}${suffix}`;
+    const collides = existing.some((name) => name.startsWith(candidate));
+    if (!collides) {
+      return candidate;
+    }
+  }
+  throw new CliError("Failed to generate unique runId after 100 attempts.", 1);
+}
+
+export function findRunDir(runsDir: string, runId: string): string {
+  if (!existsSync(runsDir)) {
+    throw new CliError(`Runs directory does not exist: ${runsDir}`, 1);
+  }
+  const matches = readdirSync(runsDir).filter(
+    (name) => name === runId || name.startsWith(`${runId}-`),
+  );
+  if (matches.length === 0) {
+    throw new CliError(`No run directory found for runId "${runId}" in ${runsDir}`, 1);
+  }
+  if (matches.length > 1) {
+    throw new CliError(
+      `Ambiguous runId "${runId}": matched multiple directories (${matches.join(", ")})`,
+      1,
+    );
+  }
+  return join(runsDir, matches[0]!);
+}
+
+export function loadRunFile(runDir: string): RunFile {
+  const runJsonPath = join(runDir, "run.json");
+  if (!existsSync(runJsonPath)) {
+    throw new CliError(`run.json not found in ${runDir}`, 1);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(runJsonPath, "utf8"));
+  } catch (err) {
+    throw new CliError(
+      `Failed to parse ${runJsonPath}: ${err instanceof Error ? err.message : String(err)}`,
+      2,
+    );
+  }
+  const parsed = RunFileSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new CliError(
+      `Invalid run.json at ${runJsonPath}:\n${parsed.error.issues
+        .map((i) => `  - ${i.path.join(".")}: ${i.message}`)
+        .join("\n")}`,
+      2,
+      parsed.error.issues,
+    );
+  }
+  return parsed.data;
+}
+
+export function saveRunFile(runDir: string, data: RunFile): void {
+  const validated = RunFileSchema.parse(data);
+  const runJsonPath = join(runDir, "run.json");
+  atomicWriteFile(runJsonPath, `${JSON.stringify(validated, null, 2)}\n`);
+}
+
+function renderCharterTemplate(params: {
+  title: string;
+  runId: string;
+  dirName: string;
+  branch: string;
+  env: string;
+  commit: string;
+  date: string;
+}): string {
+  try {
+    const tmplPath = join(findPackageRoot(), "templates", "charter.md.tmpl");
+    if (existsSync(tmplPath)) {
+      return readFileSync(tmplPath, "utf8")
+        .replaceAll("{{TITLE}}", params.title)
+        .replaceAll("{{RUN_ID}}", params.runId)
+        .replaceAll("{{DIR_NAME}}", params.dirName)
+        .replaceAll("{{BRANCH}}", params.branch)
+        .replaceAll("{{ENV}}", params.env)
+        .replaceAll("{{COMMIT}}", params.commit)
+        .replaceAll("{{DATE}}", params.date);
+    }
+  } catch {
+    // fallback inline template below
+  }
+
+  return `# 自测清单：${params.title}
+- runId：${params.runId}  目录：${params.dirName}  分支：${params.branch}  环境：${params.env}
+
+## 调度
+- 改动类型：待填写（纯后端 / 接口变更 / 纯前端 / 全栈）
+- 判定依据：<diff 触及的关键文件>
+- 保守升档：是 / 否（原因：<>）
+- 默认起点：已有单测 / 接口用例 / 浏览器
+- 按需能力：DBHub [ ]  浏览器 [ ]（驱动：<>）  角色登录态 [ ]（角色：<>）  视觉项 [ ]（页面：<>）  IDEA MCP [ ]
+
+## 用例
+| 用例 | 层级 | 步骤要点 | 预期 | 预期来源 | 涉及能力 | 写操作 |
+| --- | --- | --- | --- | --- | --- | --- |
+
+## 需复核（needs_review）
+- 无
+
+## 待确认
+- 无
+
+## 轮次记录
+- R1（${params.date}，commit ${params.commit}）：待执行
+`;
+}
+
+export function startRun(params: {
+  runsDir: string;
+  slug: string;
+  title?: string;
+  branch: string;
+  commit: string;
+  repos?: RepoSnapshot[];
+  repoCommits?: Record<string, string>;
+  env: string;
+  browserDriver?: BrowserDriver;
+  now?: Date;
+}): { runId: string; runDir: string; dirName: string; runFile: RunFile } {
+  const now = params.now ?? new Date();
+  ensureDir(params.runsDir);
+
+  const normalizedSlug = slugify(params.slug);
+  const runId = generateRunId(params.runsDir, now);
+  const dirName = `${runId}-${normalizedSlug}`;
+  const runDir = join(params.runsDir, dirName);
+
+  ensureDir(runDir);
+  ensureDir(join(runDir, "evidence", "R1"));
+
+  const runFile: RunFile = {
+    runId,
+    slug: normalizedSlug,
+    branch: params.branch,
+    ...(params.repos && params.repos.length > 0 ? { repos: params.repos } : {}),
+    env: params.env,
+    rounds: [
+      {
+        round: "R1",
+        commit: params.commit,
+        ...(params.repoCommits ? { repoCommits: params.repoCommits } : {}),
+        startedAt: now.toISOString(),
+        ...(params.browserDriver ? { browserDriver: params.browserDriver } : {}),
+        status: "open",
+        cleanup: { sqlFile: null, executedAt: null },
+        amendments: [],
+      },
+    ],
+    records: [],
+    unregistered: [],
+  };
+
+  saveRunFile(runDir, runFile);
+
+  const charterContent = renderCharterTemplate({
+    title: params.title || normalizedSlug,
+    runId,
+    dirName,
+    branch: params.branch,
+    env: params.env,
+    commit: params.commit,
+    date: now.toISOString().slice(0, 10),
+  });
+  atomicWriteFile(join(runDir, "charter.md"), charterContent);
+
+  return { runId, runDir, dirName, runFile };
+}
+
+export function nextRound(params: {
+  runsDir: string;
+  runId: string;
+  commit: string;
+  repoCommits?: Record<string, string>;
+  browserDriver?: BrowserDriver;
+  now?: Date;
+}): { runDir: string; round: string; runFile: RunFile } {
+  const now = params.now ?? new Date();
+  const runDir = findRunDir(params.runsDir, params.runId);
+  const runFile = loadRunFile(runDir);
+
+  // Close previous open rounds
+  for (const r of runFile.rounds) {
+    if (r.status === "open") {
+      r.status = "closed";
+    }
+  }
+
+  const maxNum = runFile.rounds.reduce((acc, r) => {
+    const n = Number.parseInt(r.round.slice(1), 10);
+    return Number.isNaN(n) ? acc : Math.max(acc, n);
+  }, 0);
+  const newRoundName = `R${maxNum + 1}`;
+
+  runFile.rounds.push({
+    round: newRoundName,
+    commit: params.commit,
+    ...(params.repoCommits ? { repoCommits: params.repoCommits } : {}),
+    startedAt: now.toISOString(),
+    ...(params.browserDriver ? { browserDriver: params.browserDriver } : {}),
+    status: "open",
+    cleanup: { sqlFile: null, executedAt: null },
+    amendments: [],
+  });
+
+  ensureDir(join(runDir, "evidence", newRoundName));
+  saveRunFile(runDir, runFile);
+
+  return { runDir, round: newRoundName, runFile };
+}
+
+export function addRecord(
+  runsDir: string,
+  runId: string,
+  recordInput: RunRecord,
+): { runDir: string; record: RunRecord; totalRoundRecords: number } {
+  const record = RunRecordSchema.parse(recordInput);
+  const runDir = findRunDir(runsDir, runId);
+  const runFile = loadRunFile(runDir);
+
+  const roundExists = runFile.rounds.some((r) => r.round === record.round);
+  if (!roundExists) {
+    throw new CliError(
+      `Round "${record.round}" not found in run ${runId}. Available rounds: ${runFile.rounds
+        .map((r) => r.round)
+        .join(", ")}`,
+      2,
+    );
+  }
+
+  // Deduplicate exact (round, table, id)
+  const duplicate = runFile.records.find(
+    (r) =>
+      r.round === record.round &&
+      r.table === record.table &&
+      r.id === record.id,
+  );
+  if (!duplicate) {
+    runFile.records.push(record);
+    saveRunFile(runDir, runFile);
+  }
+
+  const totalRoundRecords = runFile.records.filter(
+    (r) => r.round === record.round,
+  ).length;
+  return { runDir, record: duplicate ?? record, totalRoundRecords };
+}
+
+export function addUnregistered(
+  runsDir: string,
+  runId: string,
+  entryInput: UnregisteredRecord,
+): { runDir: string; entry: UnregisteredRecord; totalUnregistered: number } {
+  const entry = UnregisteredRecordSchema.parse(entryInput);
+  const runDir = findRunDir(runsDir, runId);
+  const runFile = loadRunFile(runDir);
+
+  if (!runFile.rounds.some((r) => r.round === entry.round)) {
+    throw new CliError(`Round "${entry.round}" not found in run ${runId}.`, 2);
+  }
+
+  runFile.unregistered.push(entry);
+  saveRunFile(runDir, runFile);
+
+  return {
+    runDir,
+    entry,
+    totalUnregistered: runFile.unregistered.length,
+  };
+}
+
+export function updateRoundMetrics(
+  runsDir: string,
+  runId: string,
+  roundName: string,
+  metrics: RoundMetrics,
+): { runDir: string; round: string; metrics: RoundMetrics } {
+  const runDir = findRunDir(runsDir, runId);
+  const runFile = loadRunFile(runDir);
+  const target = runFile.rounds.find((r) => r.round === roundName);
+  if (!target) {
+    throw new CliError(`Round "${roundName}" not found in run ${runId}.`, 2);
+  }
+
+  target.metrics = {
+    ...(target.metrics ?? {}),
+    ...metrics,
+    browserDriver: metrics.browserDriver ?? target.metrics?.browserDriver ?? target.browserDriver,
+  };
+  saveRunFile(runDir, runFile);
+  return { runDir, round: roundName, metrics: target.metrics };
+}
+
+export function addRoundAmendment(params: {
+  runsDir: string;
+  runId: string;
+  round: string;
+  conclusion: string;
+  resolvedItems?: string[];
+  remainingRisks?: string[];
+  note: string;
+  ref?: string;
+  now?: Date;
+}): {
+  runDir: string;
+  amendment: RoundAmendment;
+  reportUpdated: boolean;
+  reportPath: string;
+} {
+  const runDir = findRunDir(params.runsDir, params.runId);
+  const runFile = loadRunFile(runDir);
+  const target = runFile.rounds.find((r) => r.round === params.round);
+  if (!target) {
+    throw new CliError(
+      `Round "${params.round}" not found in run ${params.runId}.`,
+      2,
+    );
+  }
+
+  target.amendments = target.amendments ?? [];
+  const nextIndex = target.amendments.length + 1;
+  const id = `AMD-${String(nextIndex).padStart(2, "0")}`;
+  const amendment: RoundAmendment = {
+    id,
+    timestamp: (params.now ?? new Date()).toISOString(),
+    conclusion: params.conclusion,
+    resolvedItems: params.resolvedItems ?? [],
+    remainingRisks: params.remainingRisks ?? [],
+    note: params.note,
+    ...(params.ref ? { ref: params.ref } : {}),
+  };
+
+  target.amendments.push(amendment);
+  saveRunFile(runDir, runFile);
+
+  const synced = syncReportStatusBlock(runDir, target);
+  return {
+    runDir,
+    amendment,
+    reportUpdated: synced.updated,
+    reportPath: synced.reportPath,
+  };
+}
+
+export interface RoundComparisonRow {
+  round: string;
+  driver: string;
+  commit: string;
+  status: string;
+  durationSec: number | null;
+  prepDurationSec: number | null;
+  uiStepsTotal: number | null;
+  uiStepsFailed: number | null;
+  uiStepsRetries: number | null;
+  stepSuccessRate: string;
+  authFailures: number | null;
+  recordsCount: number;
+  unregisteredCount: number;
+  notes: string;
+}
+
+export function compareRounds(
+  runFile: RunFile,
+  roundFilter?: string[],
+): { rows: RoundComparisonRow[]; markdown: string } {
+  const selected =
+    roundFilter && roundFilter.length > 0
+      ? runFile.rounds.filter((r) => roundFilter.includes(r.round))
+      : runFile.rounds;
+
+  if (selected.length === 0) {
+    throw new CliError("No matching rounds found to compare.", 2);
+  }
+
+  const rows: RoundComparisonRow[] = selected.map((r) => {
+    const total = r.metrics?.uiStepsTotal ?? null;
+    const failed = r.metrics?.uiStepsFailed ?? null;
+    let rate = "-";
+    if (total !== null && total > 0 && failed !== null) {
+      const pct = (((total - failed) / total) * 100).toFixed(1);
+      rate = `${pct}% (${total - failed}/${total})`;
+    }
+    return {
+      round: r.round,
+      driver: r.metrics?.browserDriver ?? r.browserDriver ?? "-",
+      commit: r.commit,
+      status: r.status,
+      durationSec: r.metrics?.durationSec ?? null,
+      prepDurationSec: r.metrics?.phaseBreakdown?.prep?.durationSec ?? null,
+      uiStepsTotal: total,
+      uiStepsFailed: failed,
+      uiStepsRetries: r.metrics?.uiStepsRetries ?? null,
+      stepSuccessRate: rate,
+      authFailures: r.metrics?.authFailures ?? null,
+      recordsCount: runFile.records.filter((rec) => rec.round === r.round).length,
+      unregisteredCount: runFile.unregistered.filter((u) => u.round === r.round)
+        .length,
+      notes: r.metrics?.notes ?? "",
+    };
+  });
+
+  const header = [
+    `# 轮次对比（runId: ${runFile.runId}）`,
+    "",
+    "| 轮次 | 浏览器驱动 | Commit | 状态 | 执行耗时(s) | 准备耗时(s) | UI 步骤通过率 | 重试 | 登录失败 | 登记记录 | 未登记 | 备注 |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+  ];
+  const body = rows.map(
+    (row) =>
+      `| ${row.round} | ${row.driver} | ${row.commit} | ${row.status} | ${
+        row.durationSec ?? "-"
+      } | ${row.prepDurationSec ?? "-"} | ${row.stepSuccessRate} | ${
+        row.uiStepsRetries ?? "-"
+      } | ${row.authFailures ?? "-"} | ${row.recordsCount} | ${
+        row.unregisteredCount
+      } | ${row.notes.replaceAll("|", "\\|") || "-"} |`,
+  );
+
+  return { rows, markdown: [...header, ...body].join("\n") };
+}

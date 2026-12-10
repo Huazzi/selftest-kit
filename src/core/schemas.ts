@@ -1,0 +1,305 @@
+import { z } from "zod";
+
+export const BrowserDriverSchema = z.enum([
+  "agent-browser",
+  "playwright-mcp",
+  "ego-browser",
+]);
+export type BrowserDriver = z.infer<typeof BrowserDriverSchema>;
+
+export const PlaywrightBrowserEngineSchema = z.enum([
+  "chromium",
+  "chrome",
+  "msedge",
+  "firefox",
+  "webkit",
+]);
+export type PlaywrightBrowserEngine = z.infer<
+  typeof PlaywrightBrowserEngineSchema
+>;
+
+export const ViewportSizeSchema = z
+  .string()
+  .regex(/^\d+x\d+$/, "viewport_size must match <width>x<height>, e.g. 1280x800");
+
+export const RoleConfigSchema = z.object({
+  state_file: z.string().min(1).optional(),
+  ego_profile_id: z.string().optional(),
+  verify_url: z.string().optional(),
+  expired_indicator: z.string().optional(),
+});
+
+export const RepoTargetSchema = z.object({
+  path: z.string().min(1),
+  base_branch: z.string().min(1).optional(),
+});
+export type RepoTarget = z.infer<typeof RepoTargetSchema>;
+
+export const ConfigSchema = z.object({
+  project: z.object({
+    name: z.string().min(1),
+    workspace_root: z.string().min(1).default("./selftest"),
+    base_branch: z.string().min(1).default("origin/main"),
+    repos: z
+      .object({
+        backend: RepoTargetSchema.optional(),
+        frontend: RepoTargetSchema.optional(),
+      })
+      .optional(),
+  }),
+  env: z
+    .object({
+      frontend_base_url: z.string().url().optional(),
+      api_base_url: z.string().url().optional(),
+      health_check_url: z.string().url().optional(),
+    })
+    .default({}),
+  backend: z
+    .object({
+      test_cmd: z.string().optional(),
+      test_output_dir: z.string().default("src/test/java"),
+      openapi_url: z.string().url().optional(),
+      backend_globs: z
+        .array(z.string().min(1))
+        .default(["**/*.java", "**/pom.xml", "**/build.gradle*", "src/main/**"]),
+      frontend_globs: z
+        .array(z.string().min(1))
+        .default([
+          "**/*.tsx",
+          "**/*.jsx",
+          "**/*.vue",
+          "**/*.ts",
+          "**/*.js",
+          "**/*.css",
+          "**/*.scss",
+          "**/*.html",
+        ]),
+      escalation_globs: z
+        .array(z.string().min(1))
+        .default([
+          "**/dto/**",
+          "**/vo/**",
+          "**/enums/**",
+          "**/*DTO*.java",
+          "**/*VO*.java",
+          "**/*Enum*.java",
+          "**/*Controller.java",
+          "**/*Permission*.java",
+          "**/security/**",
+        ]),
+    })
+    .default({}),
+  database: z
+    .object({
+      enabled: z.boolean().default(false),
+      mcp_server: z.string().min(1).default("dbhub"),
+      source_id: z.string().optional(),
+      dbhub_config: z.string().optional(),
+      cleanup_table_order: z.array(z.string().min(1)).default([]),
+    })
+    .default({}),
+  browser: z
+    .object({
+      enabled: z.boolean().default(false),
+      driver: BrowserDriverSchema.default("agent-browser"),
+      mcp_server: z.string().min(1).default("playwright"),
+      auth_dir: z.string().default("./selftest/auth"),
+      e2e_output_dir: z.string().default("./selftest/e2e"),
+      loading_mask_selectors: z.array(z.string().min(1)).default([]),
+      playwright_mcp: z
+        .object({
+          headless: z.boolean().default(true),
+          isolated: z.boolean().default(true),
+          browser: PlaywrightBrowserEngineSchema.default("chromium"),
+          viewport_size: ViewportSizeSchema.default("1280x800"),
+          storage_state: z.string().min(1).optional(),
+          output_dir: z.string().min(1).optional(),
+        })
+        .default({}),
+      ego: z
+        .object({
+          profile_id: z.string().default(""),
+          server_name: z.string().optional(),
+        })
+        .default({}),
+      roles: z.record(z.string(), RoleConfigSchema).default({}),
+    })
+    .default({}),
+});
+
+export type SelftestConfig = z.infer<typeof ConfigSchema>;
+
+export const RoundStatusSchema = z.enum(["open", "closed", "cleaned"]);
+export type RoundStatus = z.infer<typeof RoundStatusSchema>;
+
+export const StepPhaseSchema = z.enum(["prep", "exec", "evidence", "recover"]);
+export type StepPhase = z.infer<typeof StepPhaseSchema>;
+
+export const StepLogEntrySchema = z.object({
+  ts: z.string().min(1),
+  round: z.string().regex(/^R[1-9]\d*$/),
+  phase: StepPhaseSchema,
+  driver: BrowserDriverSchema.optional(),
+  action: z.string().min(1),
+  ok: z.boolean(),
+  exitCode: z.number().int().optional(),
+  durationMs: z.number().nonnegative(),
+  retry: z.boolean().default(false),
+  note: z.string().optional(),
+});
+export type StepLogEntry = z.infer<typeof StepLogEntrySchema>;
+
+export const PhaseMetricBucketSchema = z.object({
+  steps: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  retries: z.number().int().nonnegative(),
+  durationSec: z.number().nonnegative(),
+});
+export type PhaseMetricBucket = z.infer<typeof PhaseMetricBucketSchema>;
+
+export const RoundMetricsSchema = z.object({
+  browserDriver: BrowserDriverSchema.optional(),
+  durationSec: z.number().nonnegative().optional(),
+  authFailures: z.number().int().nonnegative().optional(),
+  uiStepsTotal: z.number().int().nonnegative().optional(),
+  uiStepsFailed: z.number().int().nonnegative().optional(),
+  uiStepsRetries: z.number().int().nonnegative().optional(),
+  phaseBreakdown: z
+    .object({
+      prep: PhaseMetricBucketSchema.optional(),
+      exec: PhaseMetricBucketSchema.optional(),
+      evidence: PhaseMetricBucketSchema.optional(),
+      recover: PhaseMetricBucketSchema.optional(),
+    })
+    .optional(),
+  notes: z.string().optional(),
+});
+export type RoundMetrics = z.infer<typeof RoundMetricsSchema>;
+
+export const RoundAmendmentSchema = z.object({
+  id: z.string().min(1),
+  timestamp: z.string().min(1),
+  conclusion: z.string().min(1),
+  resolvedItems: z.array(z.string().min(1)).default([]),
+  remainingRisks: z.array(z.string().min(1)).default([]),
+  note: z.string().min(1),
+  ref: z.string().optional(),
+});
+export type RoundAmendment = z.infer<typeof RoundAmendmentSchema>;
+
+export const RepoSnapshotSchema = z.object({
+  role: z.enum(["backend", "frontend"]),
+  path: z.string().min(1),
+  branch: z.string().min(1),
+  commit: z.string().min(1),
+});
+export type RepoSnapshot = z.infer<typeof RepoSnapshotSchema>;
+
+export const RunRoundSchema = z.object({
+  round: z.string().regex(/^R[1-9]\d*$/, "Round must match R1, R2, ..."),
+  commit: z.string().default("unknown"),
+  repoCommits: z.record(z.string(), z.string()).optional(),
+  startedAt: z.string().min(1),
+  browserDriver: BrowserDriverSchema.optional(),
+  status: RoundStatusSchema.default("open"),
+  cleanup: z
+    .object({
+      sqlFile: z.string().nullable().default(null),
+      executedAt: z.string().nullable().default(null),
+    })
+    .default({ sqlFile: null, executedAt: null }),
+  metrics: RoundMetricsSchema.optional(),
+  amendments: z.array(RoundAmendmentSchema).default([]),
+});
+export type RunRound = z.infer<typeof RunRoundSchema>;
+
+export const RunRecordSchema = z.object({
+  round: z.string().regex(/^R[1-9]\d*$/),
+  table: z.string().min(1),
+  id: z.string().min(1),
+  case: z.string().min(1),
+  createdBy: z.string().min(1),
+  parent: z.string().nullable().default(null),
+  marker: z.string().nullable().default(null),
+});
+export type RunRecord = z.infer<typeof RunRecordSchema>;
+
+export const UnregisteredRecordSchema = z.object({
+  round: z.string().regex(/^R[1-9]\d*$/),
+  table: z.string().min(1),
+  case: z.string().min(1),
+  createdBy: z.string().min(1),
+  reason: z.string().min(1),
+  hint: z.string().optional(),
+});
+export type UnregisteredRecord = z.infer<typeof UnregisteredRecordSchema>;
+
+export const RunFileSchema = z.object({
+  runId: z.string().regex(/^\d{6}[a-z]{4}$/, "runId must match <yyMMdd><4 lowercase letters>"),
+  slug: z.string().min(1).optional(),
+  branch: z.string().min(1),
+  repos: z.array(RepoSnapshotSchema).optional(),
+  env: z.string().min(1),
+  rounds: z.array(RunRoundSchema).min(1),
+  records: z.array(RunRecordSchema).default([]),
+  unregistered: z.array(UnregisteredRecordSchema).default([]),
+});
+export type RunFile = z.infer<typeof RunFileSchema>;
+
+export const ExpectationStatusSchema = z.enum([
+  "proposed",
+  "confirmed",
+  "needs_review",
+  "retired",
+]);
+export type ExpectationStatus = z.infer<typeof ExpectationStatusSchema>;
+
+export const ExpectationItemSchema = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  status: ExpectationStatusSchema,
+  source: z.string().min(1),
+  confirmed_by: z.string().nullable().optional(),
+  confirmed_at: z.string().nullable().optional(),
+  scope: z.object({
+    layers: z.array(z.enum(["api", "db", "ui"])).min(1),
+    api: z.string().optional(),
+    page: z.string().optional(),
+    roles: z.array(z.string()).default([]),
+  }),
+  precondition: z.string().optional(),
+  snapshot_before: z
+    .array(
+      z.object({
+        table: z.string().min(1),
+        fields: z.array(z.string().min(1)).min(1),
+      }),
+    )
+    .optional(),
+  assertions: z
+    .array(
+      z.object({
+        layer: z.enum(["api", "db", "ui"]),
+        expect: z.string().min(1),
+      }),
+    )
+    .min(1),
+  agent_explore: z.array(z.string()).optional(),
+  invalidate_on: z
+    .object({
+      paths: z.array(z.string().min(1)).default([]),
+      requirement_version: z.string().optional(),
+    })
+    .default({ paths: [] }),
+  last_verified: z
+    .object({
+      run: z.string().min(1),
+      round: z.string().min(1),
+      result: z.enum(["pass", "fail", "deviated"]),
+    })
+    .optional(),
+});
+
+export type ExpectationItem = z.infer<typeof ExpectationItemSchema>;
+
+export const ExpectationFileSchema = z.array(ExpectationItemSchema);
