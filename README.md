@@ -19,6 +19,9 @@ npm link
 
 # 全局安装 Codex Skill 到 ~/.agents/skills/selftest/（所有项目通用）
 selftest install-skill --global
+
+# 一键体检本机工具链（不依赖具体项目 config.yaml）
+selftest doctor
 ```
 
 > **关于 DBHub（推荐用户级一次配好）**：
@@ -97,6 +100,7 @@ selftest run compare --run <runId> --rounds R1,R2,R3
 ## 5. CLI 命令速查
 
 ```bash
+selftest doctor
 selftest init [--backend-repo <path>] [--frontend-repo <path>] [--workspace-root <path>] [--local-skill]
 selftest install-skill [--global | --local]
 selftest config set-ego-profile --profile <profileId> [--role <role>] [--set-driver]
@@ -118,5 +122,6 @@ selftest expect propose --feature order-submit --file ./tmp.yaml
 selftest expect confirm --id EXP-order-submit-001 --by zhangsan --source "PRD-123 §4.2"
 selftest cleanup gen --run <runId> --round R1
 selftest cleanup mark-cleaned --run <runId> --round R1
+selftest evidence verify --run <runId> --round R1
 selftest evidence sanitize --path selftest/runs/<runId>-order-submit
 ```
