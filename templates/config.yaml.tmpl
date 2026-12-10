@@ -1,0 +1,48 @@
+project:
+  name: "{{PROJECT_NAME}}"
+  workspace_root: "{{WORKSPACE_ROOT}}"
+  base_branch: origin/main
+{{REPOS_BLOCK}}
+
+# 【必填】测试目标环境地址（严禁填写生产地址）
+env:
+  frontend_base_url: http://localhost:3000
+  api_base_url: http://localhost:8080
+  # 可选：阶段 0 探活地址（留空则自动探测 api_base_url 或 frontend_base_url）
+  # health_check_url: http://localhost:8080/actuator/health
+
+# 【按需】数据库只读对账（复用 Codex 用户级 DBHub MCP）
+database:
+  enabled: false
+  # source_id: test_database           # 推荐填写，锁定用户级 dbhub.toml 中的测试库
+  # mcp_server: dbhub                  # 若 DBHub 使用自定义 MCP 别名（如 chaoxing_db）时填写
+  # cleanup_table_order: []            # 【选填】兜底删表顺序（默认按 parent 关系自动推导）
+
+# 【按需】浏览器 UI 测试
+browser:
+  enabled: false                       # 默认关闭
+  driver: agent-browser                # UI 测试驱动（agent-browser | playwright-mcp | ego-browser）
+  auth_dir: ./selftest/auth            # 身份认证信息保存的位置
+  e2e_output_dir: "{{E2E_OUTPUT_DIR}}"
+  # loading_mask_selectors: [".arco-spin-mask", ".arco-modal-mask"]
+  # mcp_server: playwright             # playwright-mcp 使用自定义别名时填写
+  # playwright_mcp:                    # 默认开启 headless + isolated
+  #   headless: true
+  #   isolated: true
+  #   browser: chromium
+  #   viewport_size: 1280x800
+  # ego:                               # 使用 ego-browser 时填 profile_id（或启动时告诉 Agent 写入）
+  #   profile_id: ""
+  roles: {}
+    # admin:
+    #   state_file: ./selftest/auth/admin.json
+    #   ego_profile_id: ""
+    #   verify_url: /dashboard
+    #   expired_indicator: /login
+
+# 【按需】后端单测与保守升档规则（通常保持默认即可）
+backend:
+  test_cmd: mvn test
+  # test_output_dir: src/test/java
+  # openapi_url: http://localhost:8080/v3/api-docs
+  # escalation_globs: ["**/dto/**", "**/vo/**", "**/enums/**", "**/*Controller.java", "**/security/**"]

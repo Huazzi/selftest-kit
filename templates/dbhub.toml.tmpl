@@ -1,0 +1,18 @@
+# 用户级 DBHub 配置参考模板（建议放于 ~/.config/dbhub/dbhub.toml，切勿提交到任何代码仓库）
+# 建议使用测试库专用的 SELECT-only 只读账号，并在 tools 中开启 readonly = true。
+# 具体键名以 DBHub 官方文档为准：https://github.com/bytebase/dbhub
+
+[[sources]]
+id = "{{PROJECT_NAME}}_test_ro"
+dsn = "mysql://readonly_user:CHANGE_ME@127.0.0.1:3306/test_db"
+
+[[tools]]
+name = "execute_sql"
+source = "{{PROJECT_NAME}}_test_ro"
+readonly = true
+max_rows = 200
+timeout = 10
+
+[[tools]]
+name = "search_objects"
+source = "{{PROJECT_NAME}}_test_ro"

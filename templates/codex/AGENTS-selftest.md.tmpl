@@ -1,0 +1,12 @@
+## 自测规则（selftest-kit）
+
+- 提测前自测使用独立 Codex 会话并加载 `selftest` Skill，不继承编码对话上下文。
+- 业务测试请求只发往 `selftest/config.yaml` 中配置的 `env.frontend_base_url` 与 `env.api_base_url`；严禁以任何生产地址为测试目标（允许测试环境正常的 SSO 登录跳转与页面静态资源加载）。
+- 按自测清单的调度拉起能力，没用到的能力不配置、不调用；所有状态管理一律调用 `selftest` CLI（加 `--json`）。
+- 每个需求只有一个 `runId`（`<yyMMdd><4 位小写字母>`）和一个目录 `selftest/runs/<runId>-<英文简称>/`；创建后不改名，跨轮次沿用。
+- 数据库只读；创建的数据在名称、备注类字段尽量带上 `runId`；每次写操作成功后立即运行 `selftest record add` 登记实际记录 ID（含子表、级联记录）。
+- 不修改、不删除不在登记范围内的记录；清理 SQL 由 `selftest cleanup gen` 生成，经人工核对条数后手工执行。
+- 预期只来自需求或 `status=confirmed` 的已确认预期；Agent 只能通过 `selftest expect propose` 提议 `proposed`，不得自行确认或修改已确认预期。
+- 阶段 0–4 不得为了让测试通过而修改业务代码、已有单测或断言；发现缺陷只记录并附证据。
+- 每条结论必须附证据（截图路径、接口响应、SQL 及结果）；不输出、不记录账号、密码、Token，报告产出前必跑 `selftest evidence sanitize`。
+- 页面操作后检查 `console`、`errors` 及 4xx/5xx 请求；视觉项页面保留标注截图。

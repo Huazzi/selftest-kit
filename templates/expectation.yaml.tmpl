@@ -1,0 +1,29 @@
+- id: EXP-example-001
+  title: 普通用户提交订单应被拒绝，且记录状态不变
+  status: proposed             # Agent 只能提议 proposed；人工运行 selftest expect confirm 后才变为 confirmed
+  source: 需求 PRD-123 §4.2
+  confirmed_by: null
+  confirmed_at: null
+  scope:
+    layers: [api, db, ui]
+    api: POST /orders/{id}/submit
+    page: /orders/detail
+    roles: [normal_user]
+  precondition: 订单处于 DRAFT 状态，且属于该用户
+  snapshot_before:
+    - table: orders
+      fields: [status]
+  assertions:
+    - layer: api
+      expect: http_status=403, error_code=NO_PERMISSION
+    - layer: db
+      expect: orders.status 与 snapshot_before 一致
+    - layer: ui
+      expect: 提交按钮不可见，或点击后提示“无权限”
+  agent_explore:
+    - 页面布局、遮挡、临时异常
+  invalidate_on:
+    paths:
+      - src/main/java/**/OrderController.java
+      - src/main/java/**/OrderPermission*.java
+    requirement_version: PRD-123 v3
