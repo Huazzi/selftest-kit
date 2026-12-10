@@ -455,6 +455,9 @@ export function compareRounds(
     };
   });
 
+  const escapeCell = (val: string) =>
+    val.replaceAll("|", "\\|").replace(/\r?\n/g, " ").trim() || "-";
+
   const header = [
     `# 轮次对比（runId: ${runFile.runId}）`,
     "",
@@ -463,13 +466,15 @@ export function compareRounds(
   ];
   const body = rows.map(
     (row) =>
-      `| ${row.round} | ${row.driver} | ${row.commit} | ${row.status} | ${
-        row.durationSec ?? "-"
-      } | ${row.prepDurationSec ?? "-"} | ${row.stepSuccessRate} | ${
-        row.uiStepsRetries ?? "-"
-      } | ${row.authFailures ?? "-"} | ${row.recordsCount} | ${
-        row.unregisteredCount
-      } | ${row.notes.replaceAll("|", "\\|") || "-"} |`,
+      `| ${escapeCell(row.round)} | ${escapeCell(row.driver)} | ${escapeCell(
+        row.commit,
+      )} | ${escapeCell(row.status)} | ${row.durationSec ?? "-"} | ${
+        row.prepDurationSec ?? "-"
+      } | ${escapeCell(row.stepSuccessRate)} | ${row.uiStepsRetries ?? "-"} | ${
+        row.authFailures ?? "-"
+      } | ${row.recordsCount} | ${row.unregisteredCount} | ${escapeCell(
+        row.notes,
+      )} |`,
   );
 
   return { rows, markdown: [...header, ...body].join("\n") };

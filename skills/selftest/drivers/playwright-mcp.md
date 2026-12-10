@@ -5,7 +5,10 @@
 ## 前置条件
 
 1. 确保 Codex 已在 `.codex/config.toml`（或 `~/.codex/config.toml`）中注册 Playwright MCP（默认 `[mcp_servers.playwright]`，如用了别名则在 `selftest/config.yaml` 配 `browser.mcp_server`）。
-2. **防弹窗抢焦点（强烈推荐）**：使用 `selftest mcp render --playwright` 生成配置，**默认已包含 `--headless --isolated --viewport-size=1280x800`**，后台静默运行，彻底避免 macOS 弹窗置顶打断当前工作。仅在需要手工过验证码或交互调试时，才临时用 `selftest mcp render --playwright --headed` 生成有头配置；修改 `config.toml` 后重启 Codex 会话生效。
+2. **无头配置一致性（默认硬阻断）**：`selftest/config.yaml` 默认 `playwright_mcp.headless: true`（后台静默、不弹窗抢焦点）。阶段 0 `preflight` 会校验实际生效的 Codex `config.toml` 是否与之匹配，**不一致会直接阻断 UI 启动**：
+   - 如缺少 `--headless`，按 `preflight` 给出的配置文件路径手动在 `args` 中补上 `"--headless"`（或确认后让 Agent 帮你改，保留原有的 `--browser` 等参数），新配也可直接参考 `selftest mcp render --playwright`。
+   - **修改 `config.toml` 后必须重启 Codex 或新开会话重载 Playwright MCP**，切勿在旧会话中继续运行。
+   - 仅当明确需要验证码或人工调试并经研发批准时，才允许设 `headless: false` 或传 `--allow-headed-mismatch` 例外运行。
 
 ## 稳定性与防错铁律
 

@@ -14,10 +14,10 @@ description: Use when a developer asks to run pre-QA local self-testing on the c
 3. **禁止修改业务与单测**：阶段 0–4 严禁修改任何业务源码、`src/test/` 已有单测或断言；发现缺陷只记录并附证据，绝不擅自修复。
 4. **数据库只读 + 写操作必登记**：只读查询测试库；所有通过接口/UI 触发的写操作，名称/备注类字段尽量带上 `runId`，并在写入成功后**立即**调用 `selftest record add` 登记实际记录 ID（含通过 DBHub 顺外键查到的子表/级联记录）；不在登记范围内的记录严禁改删。
 5. **预期防污染**：判定预期只能来自“需求”或 `status=confirmed` 的已确认预期；无依据的标“待确认”；Agent 只能用 `selftest expect propose` 提议 `proposed`，严禁私自改写为 `confirmed`；偏离已确认预期只报告“偏离 EXP-xxx”，绝不自动修改预期。
-6. **证据优先 + 脱敏**：每条“通过/失败/偏离”结论必须附证据（接口响应摘要、SQL 及结果、截图/HAR 相对链接）；禁止输出账号密码/Token/Cookie，出报告前必跑 `selftest evidence verify --run <runId> --round <R1>`（自动核查证据文件存在、非空、未越界并同步脱敏扫描）。
+6. **证据优先 + 脱敏**：每条“通过/失败/偏离”结论必须附语义化命名的相对证据链接（禁用 `[1][2]`）；禁止输出账号密码/Token/Cookie，出报告前必跑 `selftest evidence verify --run <runId> --round <R1>`（自动递归核查主报告及 `details-R<n>.md` 等引用明细中的所有证据存在、非空、未越界并同步脱敏扫描）。
 7. **不可跳过两道人工闸门**：
    - **闸门 1（阶段 1 完成后）**：输出 `charter.md` 并**暂停**，等待研发确认调度、补边界、处理“需复核”和“待确认”后再继续。
-   - **闸门 2（阶段 4 完成后）**：输出 `report-R<n>.md` 与 `cleanup-R<n>.sql` 并**暂停**，等待研发审报告、手工执行 `selftest expect confirm` 和清理 SQL。
+   - **闸门 2（阶段 4 完成后）**：输出简短主报告 `report-R<n>.md`（重路径附 `details-R<n>.md`）与 `cleanup-R<n>.sql` 并**暂停**，等待研发审报告、手工执行 `selftest expect confirm` 和清理 SQL。
 
 ## 阶段路由（按需读取对应阶段文档）
 

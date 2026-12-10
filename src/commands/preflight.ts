@@ -239,6 +239,7 @@ export async function runPreflight(params: {
   roles?: string[];
   driverOverride?: string;
   egoProfileOverride?: string;
+  allowHeadedMismatch?: boolean;
   skipHttp?: boolean;
   /** Optional override for testing Codex config.toml discovery */
   codexConfigPaths?: string[];
@@ -519,18 +520,40 @@ export async function runPreflight(params: {
           : `Missing [mcp_servers.${pwAlias}] in .codex/config.toml or ~/.codex/config.toml. Set browser.mcp_server if using an alias, or run 'selftest mcp render --playwright'.`,
       });
 
-      if (pwMatchedSection !== null && config.browser.playwright_mcp.headless) {
+      if (pwMatchedSection !== null) {
+        const expectedHeadless = config.browser.playwright_mcp.headless;
         const hasHeadless =
           /--headless\b/.test(pwMatchedSection) ||
-          /PLAYWRIGHT_MCP_HEADLESS/.test(pwMatchedSection);
-        checks.push({
-          name: "ui.driver.playwright-mcp.headless",
-          ok: true,
-          ...(!hasHeadless ? { warning: true } : {}),
-          detail: hasHeadless
-            ? "Playwright MCP is configured with --headless (no window popup / focus stealing)"
-            : `config.yaml sets playwright_mcp.headless=true, but [mcp_servers.${pwMatchedName}] in ${pwMatchedConfig} lacks --headless (window popups may interrupt your active apps). Re-run 'selftest mcp render --playwright' and update Codex config.toml.`,
-        });
+          /PLAYWRIGHT_MCP_HEADLESS\s*=\s*["']?(?:true|1)["']?/i.test(
+            pwMatchedSection,
+          );
+        const matches = expectedHeadless === hasHeadless;
+
+        if (matches) {
+          checks.push({
+            name: "ui.driver.playwright-mcp.headless",
+            ok: true,
+            detail: expectedHeadless
+              ? `Playwright MCP in ${pwMatchedConfig} ([mcp_servers.${pwMatchedName}]) has --headless enabled (matches config.yaml headless=true)`
+              : `Playwright MCP in ${pwMatchedConfig} ([mcp_servers.${pwMatchedName}]) is headed (matches config.yaml headless=false)`,
+          });
+        } else if (params.allowHeadedMismatch) {
+          checks.push({
+            name: "ui.driver.playwright-mcp.headless",
+            ok: true,
+            warning: true,
+            detail: `Headless mismatch explicitly bypassed via --allow-headed-mismatch (config.yaml headless=${expectedHeadless}, but [mcp_servers.${pwMatchedName}] in ${pwMatchedConfig} has headless=${hasHeadless}).`,
+          });
+        } else {
+          const actionHint = expectedHeadless
+            ? `在 args 中添加 "--headless"（保留你原有的 --browser 等参数）`
+            : `从 args 中移除 "--headless"`;
+          checks.push({
+            name: "ui.driver.playwright-mcp.headless",
+            ok: false,
+            detail: `配置不一致已阻断：selftest/config.yaml 设定 playwright_mcp.headless=${expectedHeadless}，但当前生效的 Codex MCP 配置 ${pwMatchedConfig} ([mcp_servers.${pwMatchedName}]) 实际为 headless=${hasHeadless}。请${actionHint}（或确认后由 Agent 帮你修改），改完后必须重启 Codex 或新开会话重载 Playwright MCP 再继续。如本轮确因验证码/人工调试需临时例外，经确认后可传 --allow-headed-mismatch。`,
+          });
+        }
       }
     } else if (driver === "ego-browser") {
       const binOk =

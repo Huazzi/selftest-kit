@@ -106,6 +106,52 @@ describe("verifyRunEvidence", () => {
     ]);
     expect(res.sanitize.clean).toBe(false);
   });
+
+  it("recursively verifies links inside referenced details-R<n>.md and skips charter.md recursion", () => {
+    const runDir = makeTempDir();
+    mkdirSync(join(runDir, "evidence", "R2"), { recursive: true });
+    writeFileSync(join(runDir, "evidence", "R2", "wire.json"), '{"id":"1"}\n');
+    writeFileSync(join(runDir, "evidence", "R2", "empty-shot.png"), "");
+    // charter.md is a plan input; should be verified as existing, but not recursively crawled
+    writeFileSync(
+      join(runDir, "charter.md"),
+      "# Charter\n- [ignored-plan-link](../expectations/foo.yaml)\n",
+      "utf8",
+    );
+
+    // details-R2.md links back to report-R2.md (cycle-safe!) plus one valid, one missing, one empty
+    writeFileSync(
+      join(runDir, "details-R2.md"),
+      `# Details R2
+- 主报告：[report-R2.md](report-R2.md)
+- 有效证据：[原始ID](evidence/R2/wire.json)
+- 缺失明细证据：[缺失响应](evidence/R2/not-found.json)
+- 空截图：[空图](evidence/R2/empty-shot.png)
+`,
+      "utf8",
+    );
+
+    writeFileSync(
+      join(runDir, "report-R2.md"),
+      `# 主报告 R2
+- 清单：[charter.md](charter.md)
+- 执行明细：[details-R2.md](details-R2.md)
+- 核心证据：[原始ID](evidence/R2/wire.json)
+`,
+      "utf8",
+    );
+
+    const res = verifyRunEvidence({ runDir, round: "R2" });
+    expect(res.ok).toBe(false);
+    expect(res.checkedMarkdownFiles).toEqual(["report-R2.md", "details-R2.md"]);
+    expect(res.missingLinks).toHaveLength(1);
+    expect(res.missingLinks[0]?.sourceFile).toBe("details-R2.md");
+    expect(res.missingLinks[0]?.target).toBe("evidence/R2/not-found.json");
+    expect(res.emptyFiles).toHaveLength(1);
+    expect(res.emptyFiles[0]?.sourceFile).toBe("details-R2.md");
+    expect(res.emptyFiles[0]?.target).toBe("evidence/R2/empty-shot.png");
+    expect(res.escapedPaths).toHaveLength(0);
+  });
 });
 
 describe("runDoctor", () => {

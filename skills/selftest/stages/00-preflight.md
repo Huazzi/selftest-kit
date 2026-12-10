@@ -27,7 +27,14 @@
      - **未检测到本机 Chrome**：询问“未检测到 `agent-browser` 且未在标准路径检测到本机 Chrome，是否由我帮你执行 `npm install -g agent-browser && agent-browser install`（若本机已装 Chrome 在自定义路径，可先只装 CLI 再通过 `AGENT_BROWSER_EXECUTABLE_PATH` 指定）？”
      征得研发明确同意后，由你直接执行对应命令安装，装完后重跑 `selftest preflight` 确认通过再继续。
    - 若 `agent-browser` CLI 已安装但首次启动浏览器时仍提示找不到浏览器内核，再征得研发同意后执行 `agent-browser install`（Linux 如缺系统依赖用 `agent-browser install --with-deps`）。
-   - **若驱动为 `playwright-mcp`**：关注 `[WARN] ui.driver.playwright-mcp.headless` 提示——若提示 Codex 配置缺少 `--headless`，提醒研发可用 `selftest mcp render --playwright` 重新生成无头配置，避免测试期间频繁弹窗抢焦点。
+   - **若驱动为 `playwright-mcp`（硬阻断，严禁“警告了但照跑”）**：
+     - 当 `preflight` 报告 `ui.driver.playwright-mcp.headless` 失败（`selftest/config.yaml` 的 `headless` 与当前生效的 Codex `config.toml` 不一致）时：**立即停止进入 UI 测试**，绝不擅自跳过或继续执行。
+     - 向研发清晰展示：
+       1. `preflight` 命中的当前 Codex 配置文件路径（带文件链接，如 `~/.codex/config.toml` 或 `<repo>/.codex/config.toml`）及对应节名 `[mcp_servers.<name>]`；
+       2. 需要调整的参数提示（默认无头：`args` 中补上 `"--headless"`，保留用户原有的 `--browser` 等参数；或与 `config.yaml` 对齐）；
+       3. 询问研发选择：**由研发自己修改**，或**经研发确认后由 Agent 直接帮改**（绝不擅自改用户的全局 `~/.codex/config.toml`）。
+     - **生效提醒**：无论谁修改完成，都必须明确提示研发**重启 Codex 或新开会话**以重载 Playwright MCP，然后再继续执行（改完配置后不得在当前旧会话里直接开跑）。
+     - 仅当研发明确表示本轮因验证码或人工调试批准临时有头运行时，才允许带 `--allow-headed-mismatch` 复检放行。
    - **若驱动为 `ego-browser`**：若 `selftest/config.yaml` 尚未填写 `browser.ego.profile_id`，而用户在启动 prompt 中已经说明了要使用的 Profile，先帮用户执行 `selftest config set-ego-profile --profile "<profileId>" [--role <role>] [--set-driver]` 再重跑 `preflight`；进入执行前按 [drivers/ego-browser.md](../drivers/ego-browser.md) 执行 `ego-browser skill` 加载本机官方指南。
    - **驱动就绪后的真实能力核验（不可跳过）**：CLI 的 `ui.auth.<role>` 仅证明配置或 JSON 语法合法，**不代表登录态仍然有效**。阶段 0 必须对本次用到的每个角色：
      1. 若启用 UI：用浏览器加载登录态打开 `verify_url`，核实未跳转 `expired_indicator`（如登录页）；若仅测纯后端接口（`browser.enabled: false`），直接用 `selftest api request --role <role> --path <身份/探活接口> --json` 毫秒级校验 `sessionExpired` 为 `false` 即可，无需启动浏览器；

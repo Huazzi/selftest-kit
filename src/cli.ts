@@ -255,6 +255,7 @@ export function buildProgram(): Command {
     .option("--roles <list>", "Comma-separated browser role names to validate")
     .option("--driver <driver>", "Override browser driver (agent-browser | playwright-mcp | ego-browser)")
     .option("--ego-profile <profileId>", "Override ego-browser profile ID for this check")
+    .option("--allow-headed-mismatch", "Explicitly allow Playwright MCP headless/headed mismatch (only for approved CAPTCHA/debugging)")
     .option("--skip-http", "Skip live HTTP health check probe")
     .action(async (opts, cmd) => {
       const g = getGlobalOpts(cmd);
@@ -277,6 +278,7 @@ export function buildProgram(): Command {
         roles,
         driverOverride: opts.driver,
         egoProfileOverride: opts.egoProfile,
+        allowHeadedMismatch: Boolean(opts.allowHeadedMismatch),
         skipHttp: Boolean(opts.skipHttp),
       });
 
@@ -1073,7 +1075,7 @@ export function buildProgram(): Command {
 
   evidenceCmd
     .command("verify")
-    .description("Verify all local evidence links in report-R<n>.md exist, are non-empty, stay inside runDir, and pass sanitize scan")
+    .description("Recursively verify all local evidence links in report-R<n>.md and referenced detail .md files exist, are non-empty, stay inside runDir, and pass sanitize scan")
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--report <file>", "Optional report filename inside runDir (default: report-<round>.md)")
@@ -1092,15 +1094,16 @@ export function buildProgram(): Command {
         (r) =>
           [
             `Evidence verify: ${r.ok ? "PASS" : "FAIL"} (${r.reportPath})`,
-            `  Local links checked: ${r.totalLocalLinks} (valid: ${r.validLinks.length}, missing: ${r.missingLinks.length}, empty: ${r.emptyFiles.length}, escaped: ${r.escapedPaths.length})`,
+            `  Markdown files checked: ${r.checkedMarkdownFiles.length} (${r.checkedMarkdownFiles.join(", ")})`,
+            `  Local links checked: ${r.totalLocalLinks} (unique valid: ${r.validLinks.length}, missing: ${r.missingLinks.length}, empty: ${r.emptyFiles.length}, escaped: ${r.escapedPaths.length})`,
             ...r.missingLinks.map(
-              (m) => `  [MISSING] L${m.line} ${m.target}: ${m.reason}`,
+              (m) => `  [MISSING] ${m.sourceFile}:L${m.line} ${m.target}: ${m.reason}`,
             ),
             ...r.emptyFiles.map(
-              (e) => `  [EMPTY] L${e.line} ${e.target}: ${e.reason}`,
+              (e) => `  [EMPTY] ${e.sourceFile}:L${e.line} ${e.target}: ${e.reason}`,
             ),
             ...r.escapedPaths.map(
-              (p) => `  [ESCAPED] L${p.line} ${p.target}: ${p.reason}`,
+              (p) => `  [ESCAPED] ${p.sourceFile}:L${p.line} ${p.target}: ${p.reason}`,
             ),
             `  Sanitize: ${r.sanitize.clean ? "PASS" : `FAIL (${r.sanitize.findings.length} finding(s))`} (${r.sanitize.scannedFiles} file(s) scanned)`,
             ...r.warnings.map((w) => `  [WARN] ${w}`),

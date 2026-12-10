@@ -90,7 +90,7 @@ browser:
     ).toThrow(/Invalid --viewport/);
   });
 
-  it("warns in preflight when config expects headless=true but Codex config.toml lacks --headless", async () => {
+  it("blocks in preflight on bidirectional headless mismatch unless --allow-headed-mismatch is explicitly passed", async () => {
     const dir = makeTempProject(`version: 1
 project:
   name: demo
@@ -105,34 +105,51 @@ browser:
 
     const codexToml = join(dir, "codex-config.toml");
 
-    // Case 1: missing --headless -> ok: true with warning on headless check
+    // Case 1: config.yaml headless=true (default) but config.toml lacks --headless -> FAIL-CLOSED block
     writeFileSync(
       codexToml,
       `[mcp_servers.playwright]
 command = "npx"
-args = ["-y", "@playwright/mcp@latest"]
+args = ["-y", "@playwright/mcp@latest", "--browser", "chrome"]
 `,
       "utf8",
     );
-    const resWarn = await runPreflight({
+    const resBlocked = await runPreflight({
       cwd: dir,
       capabilities: ["ui"],
       skipHttp: true,
       codexConfigPaths: [codexToml],
     });
-    expect(resWarn.ok).toBe(true);
-    const headlessCheck1 = resWarn.checks.find(
+    expect(resBlocked.ok).toBe(false);
+    const headlessCheck1 = resBlocked.checks.find(
       (c) => c.name === "ui.driver.playwright-mcp.headless",
     );
-    expect(headlessCheck1?.ok).toBe(true);
-    expect(headlessCheck1?.warning).toBe(true);
+    expect(headlessCheck1?.ok).toBe(false);
+    expect(headlessCheck1?.detail).toContain(codexToml);
+    expect(headlessCheck1?.detail).toContain("--headless");
+    expect(headlessCheck1?.detail).toContain("重启 Codex");
 
-    // Case 2: with --headless -> ok: true, no warning
+    // Case 2: explicit exception via allowHeadedMismatch -> passes with warning
+    const resBypass = await runPreflight({
+      cwd: dir,
+      capabilities: ["ui"],
+      allowHeadedMismatch: true,
+      skipHttp: true,
+      codexConfigPaths: [codexToml],
+    });
+    expect(resBypass.ok).toBe(true);
+    const headlessCheckBypass = resBypass.checks.find(
+      (c) => c.name === "ui.driver.playwright-mcp.headless",
+    );
+    expect(headlessCheckBypass?.ok).toBe(true);
+    expect(headlessCheckBypass?.warning).toBe(true);
+
+    // Case 3: with --headless -> ok: true, no warning
     writeFileSync(
       codexToml,
       `[mcp_servers.playwright]
 command = "npx"
-args = ["-y", "@playwright/mcp@latest", "--headless", "--isolated"]
+args = ["-y", "@playwright/mcp@latest", "--browser", "chrome", "--headless"]
 `,
       "utf8",
     );
@@ -148,6 +165,33 @@ args = ["-y", "@playwright/mcp@latest", "--headless", "--isolated"]
     );
     expect(headlessCheck2?.ok).toBe(true);
     expect(headlessCheck2?.warning).toBeUndefined();
+
+    // Case 4: reverse mismatch (config.yaml headless=false, but config.toml still has --headless) -> FAIL-CLOSED block
+    const dirHeaded = makeTempProject(`version: 1
+project:
+  name: demo
+  workspace_root: ./selftest
+env:
+  name: test-01
+  frontend_base_url: http://localhost:3000
+browser:
+  enabled: true
+  driver: playwright-mcp
+  playwright_mcp:
+    headless: false
+`);
+    const resReverseBlocked = await runPreflight({
+      cwd: dirHeaded,
+      capabilities: ["ui"],
+      skipHttp: true,
+      codexConfigPaths: [codexToml],
+    });
+    expect(resReverseBlocked.ok).toBe(false);
+    const headlessCheckReverse = resReverseBlocked.checks.find(
+      (c) => c.name === "ui.driver.playwright-mcp.headless",
+    );
+    expect(headlessCheckReverse?.ok).toBe(false);
+    expect(headlessCheckReverse?.detail).toContain('移除 "--headless"');
   });
 });
 

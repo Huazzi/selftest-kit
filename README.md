@@ -77,7 +77,7 @@ selftest init
 在配置好 `selftest/` 的目录（双仓库即共同父目录）另开一个干净的 Codex 会话（不带编码历史），贴入需求要点并唤起 `selftest` Skill（可参考 `templates/codex/qa-selftest-prompt.md`）：
 
 1. Codex 自动跑 **阶段 0 预检** + **阶段 1 清单生成**（`dispatch analyze` + `expect check`）→ 产出 `charter.md` 并**暂停在人工闸门 1**。
-2. 你审查清单后回复确认，Codex 执行 **阶段 2–4**（单测/接口/DBHub 对账 + 实时 `record add` + 浏览器 UI 自测 + `evidence sanitize`）→ 产出 `report-R1.md` 与 `cleanup-R1.sql` 并**暂停在人工闸门 2**。
+2. 你审查清单后回复确认，Codex 执行 **阶段 2–4**（单测/接口/DBHub 对账 + 实时 `record add` + 浏览器 UI 自测 + `evidence verify` 递归核查与脱敏）→ 产出简短主报告 `report-R1.md`（重路径附执行明细 `details-R1.md`）与 `cleanup-R1.sql` 并**暂停在人工闸门 2**。
 3. 你审报告、挑有价值的预期执行 `selftest expect confirm --id <EXP-id> --by <你的名字>`、核对行数后手工执行 `cleanup-R1.sql` 并运行 `selftest cleanup mark-cleaned --run <runId> --round R1`。
 
 > 阶段 0–4 **绝不修改业务仓库代码**；只有阶段 5 经你明确同意，才会把极少数高频核心链路沉淀到 `backend.test_output_dir`（JUnit5）或 `browser.e2e_output_dir`（默认 `./selftest/e2e`）。

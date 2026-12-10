@@ -159,4 +159,28 @@ describe("run-store and cleanup-planner", () => {
     expect(cmp.markdown).toContain("95.0% (19/20)");
     expect(cmp.markdown).toContain("100.0% (20/20)");
   });
+
+  it("escapes pipe characters in multi-repo commit strings inside compareRounds markdown table", () => {
+    const runsDir = makeTempRunsDir();
+    const started = startRun({
+      runsDir,
+      slug: "video-feature",
+      title: "讲解视频",
+      branch: "backend:feat/a | frontend:feat/b",
+      commit: "backend:8719341 | frontend:47726bb",
+      env: "test-01",
+      browserDriver: "agent-browser",
+    });
+
+    const loaded = loadRunFile(started.runDir);
+    const cmp = compareRounds(loaded, ["R1"]);
+    const dataLine = cmp.markdown
+      .split("\n")
+      .find((line) => line.startsWith("| R1 |"));
+    expect(dataLine).toBeDefined();
+    expect(dataLine).toContain("backend:8719341 \\| frontend:47726bb");
+    // Unescaped pipe count should match header column count (13 pipes for 12 columns)
+    const unescapedPipes = (dataLine ?? "").replaceAll("\\|", "").split("|").length - 1;
+    expect(unescapedPipes).toBe(13);
+  });
 });

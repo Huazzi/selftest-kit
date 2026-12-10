@@ -1,8 +1,9 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { sanitizeScan, type SanitizeReport } from "./sanitizer.js";
 
 export interface EvidenceLinkIssue {
+  sourceFile: string;
   target: string;
   line: number;
   reason: string;
@@ -12,6 +13,7 @@ export interface EvidenceVerifyReport {
   ok: boolean;
   runDir: string;
   reportPath: string;
+  checkedMarkdownFiles: string[];
   totalLocalLinks: number;
   validLinks: string[];
   missingLinks: EvidenceLinkIssue[];
@@ -23,7 +25,12 @@ export interface EvidenceVerifyReport {
 
 function isInsideDir(rootDir: string, candidatePath: string): boolean {
   const rel = relative(rootDir, candidatePath);
-  return rel !== "" && rel !== ".." && !rel.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`) && !isAbsolute(rel);
+  return (
+    rel !== "" &&
+    rel !== ".." &&
+    !rel.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`) &&
+    !isAbsolute(rel)
+  );
 }
 
 /**
@@ -91,83 +98,121 @@ export function verifyRunEvidence(params: {
   }
 
   const realRunDir = realpathSync(absRunDir);
-  const reportDir = dirname(reportPath);
-  const markdown = readFileSync(reportPath, "utf8");
-  const links = extractLocalMarkdownLinks(markdown);
 
   const validLinks: string[] = [];
+  const validSet = new Set<string>();
   const missingLinks: EvidenceLinkIssue[] = [];
   const emptyFiles: EvidenceLinkIssue[] = [];
   const escapedPaths: EvidenceLinkIssue[] = [];
   const warnings: string[] = [];
-  const seen = new Set<string>();
 
-  for (const link of links) {
-    const key = `${link.target}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+  const seenPerSource = new Set<string>();
+  const visitedMd = new Set<string>();
+  const checkedMarkdownFiles: string[] = [];
+  const mdQueue: string[] = [reportPath];
+  let totalLinksDiscovered = 0;
 
-    if (isAbsolute(link.target)) {
-      escapedPaths.push({
-        target: link.target,
-        line: link.line,
-        reason: "Evidence link must be a relative path inside the run directory",
-      });
-      continue;
+  while (mdQueue.length > 0) {
+    const currentMdPath = mdQueue.shift()!;
+    const realCurrentMd = realpathSync(currentMdPath);
+    if (visitedMd.has(realCurrentMd)) continue;
+    visitedMd.add(realCurrentMd);
+
+    const sourceRel = relative(realRunDir, realCurrentMd);
+    checkedMarkdownFiles.push(sourceRel);
+
+    const currentDir = dirname(currentMdPath);
+    const markdown = readFileSync(currentMdPath, "utf8");
+    const links = extractLocalMarkdownLinks(markdown);
+
+    for (const link of links) {
+      const dedupeKey = `${sourceRel}::${link.target}`;
+      if (seenPerSource.has(dedupeKey)) continue;
+      seenPerSource.add(dedupeKey);
+      totalLinksDiscovered += 1;
+
+      if (isAbsolute(link.target)) {
+        escapedPaths.push({
+          sourceFile: sourceRel,
+          target: link.target,
+          line: link.line,
+          reason: "Evidence link must be a relative path inside the run directory",
+        });
+        continue;
+      }
+
+      const resolved = resolve(currentDir, link.target);
+      if (!isInsideDir(absRunDir, resolved)) {
+        escapedPaths.push({
+          sourceFile: sourceRel,
+          target: link.target,
+          line: link.line,
+          reason: "Path escapes the run directory boundary",
+        });
+        continue;
+      }
+
+      if (!existsSync(resolved)) {
+        missingLinks.push({
+          sourceFile: sourceRel,
+          target: link.target,
+          line: link.line,
+          reason: "Referenced evidence file does not exist",
+        });
+        continue;
+      }
+
+      const realResolved = realpathSync(resolved);
+      if (!isInsideDir(realRunDir, realResolved)) {
+        escapedPaths.push({
+          sourceFile: sourceRel,
+          target: link.target,
+          line: link.line,
+          reason: "Symlink resolves outside the run directory boundary",
+        });
+        continue;
+      }
+
+      const st = statSync(realResolved);
+      if (!st.isFile()) {
+        missingLinks.push({
+          sourceFile: sourceRel,
+          target: link.target,
+          line: link.line,
+          reason: "Referenced path is not a regular file",
+        });
+        continue;
+      }
+
+      if (st.size === 0) {
+        emptyFiles.push({
+          sourceFile: sourceRel,
+          target: link.target,
+          line: link.line,
+          reason: "Evidence file is empty (0 bytes)",
+        });
+        continue;
+      }
+
+      const normalizedRel = relative(realRunDir, realResolved);
+      if (!validSet.has(normalizedRel)) {
+        validSet.add(normalizedRel);
+        validLinks.push(normalizedRel);
+      }
+
+      // Recursively verify referenced detail/compare/addendum Markdown files inside runDir
+      // (skip charter.md, which is a planning input rather than a round evidence artifact).
+      if (
+        extname(realResolved).toLowerCase() === ".md" &&
+        basename(realResolved).toLowerCase() !== "charter.md" &&
+        !visitedMd.has(realResolved)
+      ) {
+        mdQueue.push(resolved);
+      }
     }
-
-    const resolved = resolve(reportDir, link.target);
-    if (!isInsideDir(absRunDir, resolved)) {
-      escapedPaths.push({
-        target: link.target,
-        line: link.line,
-        reason: "Path escapes the run directory boundary",
-      });
-      continue;
-    }
-
-    if (!existsSync(resolved)) {
-      missingLinks.push({
-        target: link.target,
-        line: link.line,
-        reason: "Referenced evidence file does not exist",
-      });
-      continue;
-    }
-
-    const realResolved = realpathSync(resolved);
-    if (!isInsideDir(realRunDir, realResolved)) {
-      escapedPaths.push({
-        target: link.target,
-        line: link.line,
-        reason: "Symlink resolves outside the run directory boundary",
-      });
-      continue;
-    }
-
-    const st = statSync(realResolved);
-    if (!st.isFile()) {
-      missingLinks.push({
-        target: link.target,
-        line: link.line,
-        reason: "Referenced path is not a regular file",
-      });
-      continue;
-    }
-
-    if (st.size === 0) {
-      emptyFiles.push({
-        target: link.target,
-        line: link.line,
-        reason: "Evidence file is empty (0 bytes)",
-      });
-      continue;
-    }
-
-    validLinks.push(link.target);
   }
 
-  if (links.length === 0) {
+  if (totalLinksDiscovered === 0) {
     warnings.push(
       `No local evidence file links found in ${reportPath}. Every pass/fail conclusion should attach evidence.`,
     );
@@ -185,7 +230,8 @@ export function verifyRunEvidence(params: {
     ok,
     runDir: absRunDir,
     reportPath,
-    totalLocalLinks: seen.size,
+    checkedMarkdownFiles,
+    totalLocalLinks: seenPerSource.size,
     validLinks,
     missingLinks,
     emptyFiles,

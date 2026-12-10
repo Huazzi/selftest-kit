@@ -234,7 +234,7 @@ args = ["-y", "@bytebase/dbhub", "--transport", "stdio", "--config", "${userDbhu
 
 [mcp_servers.pw_local]
 command = "npx"
-args = ["-y", "@playwright/mcp@latest"]
+args = ["-y", "@playwright/mcp@latest", "--headless"]
 `,
       "utf8",
     );
