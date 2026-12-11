@@ -3,7 +3,7 @@
 本阶段必须在研发审阅完阶段 4 报告后按需执行。
 
 ## 1. 新提议预期写入（Agent 仅限 `proposed`）
-- 若报告第 6 节整理了值得复用的新预期，先写成临时 YAML（符合 `templates/expectation.yaml.tmpl` 结构），再调用：
+- 若本轮报告整理了值得复用的新预期，先写成临时 YAML（符合 Skill 内置模板 [../templates/expectation.yaml.tmpl](../templates/expectation.yaml.tmpl) 结构），再调用：
   ```bash
   selftest expect propose --feature <feature> --file <tmp-proposed.yaml> --json
   ```

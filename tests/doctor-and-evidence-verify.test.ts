@@ -1,16 +1,24 @@
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runDoctor } from "../src/commands/doctor.js";
-import { verifyRunEvidence } from "../src/core/evidence-verifier.js";
+import { installSkill } from "../src/commands/init.js";
+import {
+  extractLocalMarkdownLinks,
+  verifyRunEvidence,
+} from "../src/core/evidence-verifier.js";
 import { findPackageRoot } from "../src/utils/fs.js";
 
 const tempDirs: string[] = [];
@@ -216,5 +224,45 @@ args = ["-y", "@playwright/mcp@latest", "--headless"]
     expect(
       res3.checks.find((c) => c.name === "codex.global_skill")?.detail,
     ).toContain("未同步");
+  });
+
+  it("ships a fully self-contained selftest skill where all internal relative links and templates exist after installSkill", () => {
+    const destParent = makeTempDir();
+    const installedDir = join(destParent, "selftest");
+    installSkill({ cwd: destParent, global: false, targetDir: installedDir });
+
+    const mdFiles: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        const st = statSync(full);
+        if (st.isDirectory()) walk(full);
+        else if (entry.endsWith(".md")) mdFiles.push(full);
+      }
+    };
+    walk(installedDir);
+
+    expect(mdFiles.length).toBeGreaterThanOrEqual(8);
+    expect(existsSync(join(installedDir, "templates", "report.md.tmpl"))).toBe(
+      true,
+    );
+    expect(existsSync(join(installedDir, "templates", "details.md.tmpl"))).toBe(
+      true,
+    );
+    expect(
+      existsSync(join(installedDir, "templates", "expectation.yaml.tmpl")),
+    ).toBe(true);
+
+    for (const mdFile of mdFiles) {
+      const links = extractLocalMarkdownLinks(readFileSync(mdFile, "utf8"));
+      for (const link of links) {
+        const resolved = resolve(dirname(mdFile), link.target);
+        const rel = relative(installedDir, resolved);
+        expect(
+          !rel.startsWith("..") && existsSync(resolved),
+          `Broken or external skill link in ${relative(installedDir, mdFile)}:L${link.line} -> ${link.target}`,
+        ).toBe(true);
+      }
+    }
   });
 });
