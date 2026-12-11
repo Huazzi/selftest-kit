@@ -37,6 +37,7 @@ import {
   runStartCommand,
   runStatusCommand,
 } from "./commands/run.js";
+import { runUiCommand } from "./commands/ui.js";
 import { CliError, emitError, emitResult } from "./utils/output.js";
 
 interface GlobalOpts {
@@ -1014,6 +1015,23 @@ export function buildProgram(): Command {
       if (!res.ok) {
         process.exitCode = 1;
       }
+    });
+
+  // --- ui ---
+  program
+    .command("ui")
+    .description("Launch local companion Web UI on 127.0.0.1 (Reports & Evidence + Config & Diagnostics)")
+    .option("--port <n>", "Local port to listen on", "4318")
+    .option("--no-open", "Do not automatically open the browser")
+    .action(async (opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      await runUiCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        port: parseIntOpt(opts.port, "--port"),
+        openBrowser: opts.open !== false,
+      });
     });
 
   // --- doctor ---

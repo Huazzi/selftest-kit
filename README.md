@@ -101,6 +101,7 @@ selftest run compare --run <runId> --rounds R1,R2,R3
 
 ```bash
 selftest doctor
+selftest ui [--port 4318] [--no-open]
 selftest init [--backend-repo <path>] [--frontend-repo <path>] [--workspace-root <path>] [--local-skill]
 selftest install-skill [--global | --local]
 selftest config set-ego-profile --profile <profileId> [--role <role>] [--set-driver]
