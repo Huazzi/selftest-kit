@@ -1,8 +1,15 @@
 <template>
   <div class="reports-layout">
-    <!-- Left Sidebar: Run history -->
+    <!-- Left Sidebar: Launch CTA + Live Codex Sessions + Run history -->
     <aside class="runs-sidebar">
-      <div class="sidebar-search">
+      <div class="sidebar-top">
+        <button
+          type="button"
+          class="btn btn-primary launch-cta-btn"
+          @click="launchModalOpen = true"
+        >
+          + 新建自测
+        </button>
         <input
           v-model="searchQuery"
           class="input"
@@ -11,59 +18,126 @@
         />
       </div>
 
-      <div v-if="loadingRuns" class="sidebar-empty">加载中...</div>
-      <div v-else-if="filteredRuns.length === 0" class="sidebar-empty">
+      <div v-if="loadingRuns && codexSessions.length === 0" class="sidebar-empty">
+        加载中...
+      </div>
+      <div
+        v-else-if="filteredRuns.length === 0 && filteredSessions.length === 0"
+        class="sidebar-empty"
+      >
         暂无匹配的自测记录
       </div>
 
       <div v-else class="runs-list">
-        <button
-          v-for="item in filteredRuns"
-          :key="item.runId"
-          type="button"
-          class="run-item"
-          :class="{ active: selectedRunId === item.runId }"
-          @click="selectRun(item.runId)"
-        >
-          <div class="run-item-title" :title="item.title">
-            {{ item.title }}
+        <!-- Live / Recent Codex Interactive Sessions -->
+        <template v-if="filteredSessions.length > 0">
+          <div class="sidebar-group-label">实时执行会话</div>
+          <button
+            v-for="sess in filteredSessions"
+            :key="sess.sessionId"
+            type="button"
+            class="run-item session-item"
+            :class="{ active: activeSessionId === sess.sessionId }"
+            @click="openLiveSession(sess.sessionId)"
+          >
+            <div class="run-item-title" :title="sess.title">
+              {{ sess.title }}
+            </div>
+            <div class="run-item-status-row">
+              <span
+                class="badge run-item-badge"
+                :class="sessionStatusTone(sess.status)"
+              >
+                <span
+                  v-if="sess.status === 'running' || sess.status === 'starting'"
+                  class="mini-pulse"
+                ></span>
+                {{ sessionStatusLabel(sess.status) }}
+              </span>
+              <span class="run-item-rounds mono">
+                {{ sess.disk.linkedRound || (sess.mode === "rerun" ? "复测" : "新轮次") }}
+              </span>
+            </div>
+            <div class="run-item-meta">
+              <span class="mono">{{ sess.disk.linkedRunId || sess.sessionId }}</span>
+              <span class="run-item-time">{{ formatTime(sess.updatedAt) }}</span>
+            </div>
+          </button>
+        </template>
+
+        <!-- Historical / Completed Runs -->
+        <template v-if="filteredRuns.length > 0">
+          <div v-if="filteredSessions.length > 0" class="sidebar-group-label">
+            历史自测报告
           </div>
-          <div class="run-item-status-row">
-            <span
-              class="badge run-item-badge"
-              :class="conclusionTone(item.latestConclusion)"
-              :title="item.latestConclusionDetail || item.latestConclusion"
-            >
-              {{ item.latestConclusion }}
-            </span>
-            <span class="run-item-rounds mono">
-              {{ item.latestRound }} · 共{{ item.roundsCount }}轮
-            </span>
-          </div>
-          <div class="run-item-meta">
-            <span class="mono">{{ item.runId }}</span>
-            <span class="run-item-time">{{ formatTime(item.latestStartedAt) }}</span>
-          </div>
-        </button>
+          <button
+            v-for="item in filteredRuns"
+            :key="item.runId"
+            type="button"
+            class="run-item"
+            :class="{ active: !activeSessionId && selectedRunId === item.runId }"
+            @click="selectRun(item.runId)"
+          >
+            <div class="run-item-title" :title="item.title">
+              {{ item.title }}
+            </div>
+            <div class="run-item-status-row">
+              <span
+                class="badge run-item-badge"
+                :class="conclusionTone(item.latestConclusion)"
+                :title="item.latestConclusionDetail || item.latestConclusion"
+              >
+                {{ item.latestConclusion }}
+              </span>
+              <span class="run-item-rounds mono">
+                {{ item.latestRound }} · 共{{ item.roundsCount }}轮
+              </span>
+            </div>
+            <div class="run-item-meta">
+              <span class="mono">{{ item.runId }}</span>
+              <span class="run-item-time">{{ formatTime(item.latestStartedAt) }}</span>
+            </div>
+          </button>
+        </template>
       </div>
     </aside>
 
     <!-- Main Right Reading Area -->
     <section class="reports-main">
-      <!-- Empty state when no runs exist -->
-      <div v-if="!loadingRuns && runs.length === 0" class="empty-hero">
+      <!-- Live Codex Execution Console (when a live session is selected) -->
+      <LiveRunConsole
+        v-if="activeSession"
+        :key="activeSession.sessionId"
+        :session-id="activeSession.sessionId"
+        :initial-session="activeSession"
+        @updated="onSessionUpdated"
+        @open-report="openReportFromSession"
+        @notify="(m) => emit('notify', m)"
+      />
+
+      <!-- Empty state when no runs and no sessions exist -->
+      <div
+        v-else-if="!loadingRuns && runs.length === 0 && codexSessions.length === 0"
+        class="empty-hero"
+      >
         <div class="empty-card panel">
           <h2>还没有自测记录</h2>
           <p class="empty-desc">
-            先确认「配置与体检」全部通过，然后在独立 Codex 会话中发送下方话术即可开始第一轮自测。
+            先确认「配置与体检」全部绿灯，然后点击下方「发起第一轮自测」即可指定 PRD 并直接交给本地 Codex 开始测试。
           </p>
-          <pre class="code-block">{{ starterPrompt }}</pre>
           <div class="empty-actions">
-            <button type="button" class="btn btn-primary" @click="copyStarterPrompt">
-              复制启动话术
+            <button
+              type="button"
+              class="btn btn-primary"
+              @click="launchModalOpen = true"
+            >
+              + 发起第一轮自测
             </button>
             <button type="button" class="btn" @click="emit('go-config')">
               前往配置与体检
+            </button>
+            <button type="button" class="btn btn-ghost" @click="copyStarterPrompt">
+              复制启动话术
             </button>
           </div>
         </div>
@@ -451,6 +525,16 @@
       </template>
     </section>
 
+    <!-- Launch Test Modal -->
+    <LaunchTestModal
+      :open="launchModalOpen"
+      :runs="runs"
+      @close="launchModalOpen = false"
+      @launched="onSessionLaunched"
+      @go-config="launchModalOpen = false; emit('go-config')"
+      @notify="(m) => emit('notify', m)"
+    />
+
     <!-- Slide-over Evidence Drawer -->
     <EvidenceDrawer
       :open="drawerOpen"
@@ -525,6 +609,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import {
   api,
   type EvidenceFileItem,
+  type LiveCodexSession,
   type RunDetailResponse,
   type RunListItem,
   type RunRound,
@@ -535,6 +620,8 @@ import DecisionOverviewTab from "../components/DecisionOverviewTab.vue";
 import EvidenceCenterTab from "../components/EvidenceCenterTab.vue";
 import EvidenceDrawer from "../components/EvidenceDrawer.vue";
 import ExecutionDetailsTab from "../components/ExecutionDetailsTab.vue";
+import LaunchTestModal from "../components/LaunchTestModal.vue";
+import LiveRunConsole from "../components/LiveRunConsole.vue";
 
 const emit = defineEmits<{
   "go-config": [];
@@ -542,6 +629,9 @@ const emit = defineEmits<{
 }>();
 
 const runs = ref<RunListItem[]>([]);
+const codexSessions = ref<LiveCodexSession[]>([]);
+const activeSessionId = ref("");
+const launchModalOpen = ref(false);
 const loadingRuns = ref(true);
 const searchQuery = ref("");
 const selectedRunId = ref("");
@@ -572,6 +662,23 @@ const starterPrompt = `请使用 selftest skill，对当前仓库分支执行提
 【要求】
 1. 先按阶段 0 和阶段 1 跑通预检、diff 分析与预期检查，生成 charter.md；
 2. 生成 charter.md 后暂停等待我确认清单（人工闸门 1）。`;
+
+const filteredSessions = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  if (!q) return codexSessions.value;
+  return codexSessions.value.filter(
+    (s) =>
+      s.title.toLowerCase().includes(q) ||
+      s.sessionId.toLowerCase().includes(q) ||
+      (s.disk.linkedRunId || "").toLowerCase().includes(q),
+  );
+});
+
+const activeSession = computed(
+  () =>
+    codexSessions.value.find((s) => s.sessionId === activeSessionId.value) ??
+    null,
+);
 
 const filteredRuns = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
@@ -632,9 +739,10 @@ const lightboxIndex = computed(() =>
 );
 
 function conclusionTone(c: string): string {
-  if (c.includes("不建议")) return "fail";
-  if (c.includes("风险")) return "warn";
+  if (c.includes("不建议") || c.includes("缺陷") || c.includes("失败")) return "fail";
+  if (c.includes("风险") || c.includes("阻塞") || c.includes("缺口")) return "warn";
   if (c.includes("可提测")) return "pass";
+  if (c.includes("执行中") || c.includes("待确认")) return "accent";
   return "";
 }
 
@@ -705,20 +813,90 @@ function stepLightbox(delta: number) {
   lightboxPath.value = imgs[next]!.relPath;
 }
 
-async function loadRuns() {
-  loadingRuns.value = true;
+function sessionStatusLabel(s: LiveCodexSession["status"]): string {
+  const map: Record<LiveCodexSession["status"], string> = {
+    starting: "启动中",
+    running: "执行中",
+    waiting_approval: "待审批",
+    waiting_gate1: "待闸门1确认",
+    waiting_user: "待回复",
+    completed: "已完成",
+    interrupted: "已中断",
+    error: "异常",
+  };
+  return map[s];
+}
+
+function sessionStatusTone(s: LiveCodexSession["status"]): string {
+  if (s === "completed") return "pass";
+  if (s === "error" || s === "interrupted") return "fail";
+  if (s === "waiting_approval" || s === "waiting_user") return "warn";
+  return "accent";
+}
+
+function openLiveSession(sessionId: string) {
+  activeSessionId.value = sessionId;
+}
+
+function onSessionLaunched(session: LiveCodexSession) {
+  launchModalOpen.value = false;
+  codexSessions.value = [
+    session,
+    ...codexSessions.value.filter((s) => s.sessionId !== session.sessionId),
+  ];
+  activeSessionId.value = session.sessionId;
+  emit("notify", "已拉起本地 Codex 开始自测");
+}
+
+function onSessionUpdated(updated: LiveCodexSession) {
+  const idx = codexSessions.value.findIndex(
+    (s) => s.sessionId === updated.sessionId,
+  );
+  const prevReportExists = idx >= 0 ? codexSessions.value[idx]!.disk.reportExists : false;
+  if (idx >= 0) {
+    codexSessions.value[idx] = updated;
+  } else {
+    codexSessions.value.unshift(updated);
+  }
+  if (updated.disk.reportExists && !prevReportExists) {
+    void loadRuns(true);
+  }
+}
+
+async function openReportFromSession(runId: string, round?: string) {
+  await loadRuns(true);
+  activeSessionId.value = "";
+  await selectRun(runId, round);
+}
+
+async function loadSessions() {
+  try {
+    const res = await api.listCodexSessions();
+    codexSessions.value = res.sessions;
+  } catch {
+    // ignore
+  }
+}
+
+async function loadRuns(silent = false) {
+  if (!silent) loadingRuns.value = true;
   try {
     const res = await api.listRuns();
     runs.value = res.runs;
-    if (runs.value.length > 0 && !selectedRunId.value) {
+    if (
+      runs.value.length > 0 &&
+      !selectedRunId.value &&
+      !activeSessionId.value
+    ) {
       await selectRun(runs.value[0]!.runId);
     }
   } finally {
-    loadingRuns.value = false;
+    if (!silent) loadingRuns.value = false;
   }
 }
 
 async function selectRun(runId: string, round?: string) {
+  activeSessionId.value = "";
   selectedRunId.value = runId;
   loadingDetail.value = true;
   showAmendments.value = false;
@@ -795,6 +973,7 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 onMounted(() => {
+  void loadSessions();
   void loadRuns();
   window.addEventListener("keydown", onKeydown);
 });
@@ -821,9 +1000,44 @@ onUnmounted(() => {
   overflow: hidden;
 }
 
-.sidebar-search {
+.sidebar-top {
   padding: 12px;
   border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.launch-cta-btn {
+  width: 100%;
+  height: 34px;
+  font-weight: 600;
+}
+
+.sidebar-group-label {
+  padding: 6px 4px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  letter-spacing: 0.02em;
+}
+
+.session-item {
+  border-left: 3px solid var(--accent);
+}
+
+.mini-pulse {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: st-mini-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes st-mini-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
 }
 
 .sidebar-empty {

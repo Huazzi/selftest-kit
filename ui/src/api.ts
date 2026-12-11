@@ -362,6 +362,143 @@ export interface RunDetailResponse {
   } | null;
 }
 
+export interface FsBrowseEntry {
+  name: string;
+  path: string;
+  isDirectory: boolean;
+  size: number;
+  ext: string;
+}
+
+export interface FsBrowseResponse {
+  currentPath: string;
+  parentPath: string | null;
+  entries: FsBrowseEntry[];
+}
+
+export interface AnalyzeDiffResponse {
+  ok: boolean;
+  error?: string;
+  branch?: string;
+  commit?: string;
+  baseRef?: string;
+  repos?: Array<{
+    role: "single" | "backend" | "frontend";
+    path: string;
+    branch: string;
+    commit: string;
+    baseRef: string;
+    changedCount: number;
+  }>;
+  analysis?: {
+    changeType: string;
+    conservativeEscalation: boolean;
+    escalationReasons: string[];
+    defaultEntry: string;
+    recommendedCapabilities: {
+      api: boolean;
+      db: boolean;
+      ui: boolean;
+      uiSmokeReason?: string;
+    };
+    summary: {
+      totalFiles: number;
+      backendFiles: string[];
+      frontendFiles: string[];
+      testFiles: string[];
+      otherFiles: string[];
+    };
+  };
+}
+
+export interface CodexStatusInfo {
+  available: boolean;
+  version: string | null;
+  codexPath: string | null;
+  skillPath: string | null;
+}
+
+export interface LaunchSessionRequest {
+  title?: string;
+  mode: "new" | "rerun";
+  rerunRunId?: string;
+  reuseCharter?: boolean;
+  prdPaths: string[];
+  prdNotes: string;
+  capabilities: string[];
+  driverOverride?: string;
+  approvalMode?: "auto-safe" | "on-request";
+  model?: string;
+}
+
+export interface TimelineItem {
+  id: string;
+  type:
+    | "userMessage"
+    | "agentMessage"
+    | "commandExecution"
+    | "mcpToolCall"
+    | "fileChange"
+    | "reasoning"
+    | "systemNote";
+  status: "inProgress" | "completed" | "failed" | "declined";
+  timestamp: string;
+  text?: string;
+  command?: string;
+  cwd?: string;
+  output?: string;
+  exitCode?: number | null;
+  server?: string;
+  tool?: string;
+  files?: string[];
+}
+
+export interface PendingApprovalItem {
+  rpcId: string | number;
+  kind: "command" | "fileChange" | "permissions";
+  summary: string;
+  command?: string;
+  cwd?: string;
+  reason?: string;
+  files?: string[];
+  outsideWorkspace?: boolean;
+  createdAt: string;
+}
+
+export interface LiveCodexSession {
+  sessionId: string;
+  threadId: string | null;
+  activeTurnId: string | null;
+  title: string;
+  mode: "new" | "rerun";
+  status:
+    | "starting"
+    | "running"
+    | "waiting_approval"
+    | "waiting_gate1"
+    | "waiting_user"
+    | "completed"
+    | "interrupted"
+    | "error";
+  stage: "preflight" | "charter" | "gate1" | "executing" | "reporting" | "gate2";
+  startedAt: string;
+  updatedAt: string;
+  errorMessage: string | null;
+  launchConfig: LaunchSessionRequest;
+  promptText: string;
+  items: TimelineItem[];
+  pendingApprovals: PendingApprovalItem[];
+  disk: {
+    linkedRunId: string | null;
+    linkedRound: string | null;
+    charterExists: boolean;
+    charterMarkdown: string | null;
+    reportExists: boolean;
+    reportFileName: string | null;
+    stepCount: number;
+  };
+}
+
 async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
   const data = (await res.json()) as T & { ok?: boolean; error?: string; issues?: Array<{ path: string; message: string }> };
@@ -425,4 +562,57 @@ export const api = {
         body: JSON.stringify({ round }),
       },
     ),
+  browseFs: (path?: string) =>
+    apiFetch<FsBrowseResponse>(
+      `/api/fs/browse${path ? `?path=${encodeURIComponent(path)}` : ""}`,
+    ),
+  analyzeDiff: () => apiFetch<AnalyzeDiffResponse>("/api/analyze"),
+  getCodexStatus: () => apiFetch<CodexStatusInfo>("/api/codex/status"),
+  previewPrompt: (req: LaunchSessionRequest) =>
+    apiFetch<{ prompt: string }>("/api/codex/preview-prompt", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    }),
+  listCodexSessions: () =>
+    apiFetch<{ sessions: LiveCodexSession[] }>("/api/codex/sessions"),
+  startCodexSession: (req: LaunchSessionRequest) =>
+    apiFetch<{ ok: true; session: LiveCodexSession }>("/api/codex/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req),
+    }),
+  getCodexSession: (sessionId: string) =>
+    apiFetch<{ session: LiveCodexSession }>(
+      `/api/codex/sessions/${encodeURIComponent(sessionId)}`,
+    ),
+  sendCodexMessage: (sessionId: string, text: string) =>
+    apiFetch<{ ok: true; session: LiveCodexSession }>(
+      `/api/codex/sessions/${encodeURIComponent(sessionId)}/message`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      },
+    ),
+  respondCodexApproval: (
+    sessionId: string,
+    rpcId: string | number,
+    decision: "accept" | "acceptForSession" | "decline",
+  ) =>
+    apiFetch<{ ok: true; session: LiveCodexSession }>(
+      `/api/codex/sessions/${encodeURIComponent(sessionId)}/approve`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rpcId, decision }),
+      },
+    ),
+  interruptCodexSession: (sessionId: string) =>
+    apiFetch<{ ok: true; session: LiveCodexSession }>(
+      `/api/codex/sessions/${encodeURIComponent(sessionId)}/interrupt`,
+      { method: "POST" },
+    ),
+  codexEventsUrl: (sessionId: string) =>
+    `/api/codex/sessions/${encodeURIComponent(sessionId)}/events`,
 };
