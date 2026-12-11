@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runInit } from "../src/commands/init.js";
-import { addRecord, startRun } from "../src/core/run-store.js";
+import { addRecord, nextRound, startRun } from "../src/core/run-store.js";
 import { createUiServer } from "../src/ui-server/server.js";
 import {
   parseDetailsSections,
@@ -336,5 +336,242 @@ SQL 仅生成未执行。
 
     const sections = parseDetailsSections(detailsMd);
     expect(sections.find((s) => s.kind === "process")).toBeDefined();
+  });
+
+  it("bridges codex app-server JSON-RPC lifecycle, approval gating, PRD browsing, and follow-up turns", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "selftest-codex-bridge-"));
+    tempDirs.push(repo);
+    const prdDir = join(repo, "docs-prd");
+    mkdirSync(prdDir, { recursive: true });
+    writeFileSync(join(prdDir, "feature-prd.md"), "# 需求 PRD\n");
+
+    // Mock codex app-server JSON-RPC script over stdio
+    const mockCodexScript = join(repo, "mock-codex.mjs");
+    writeFileSync(
+      mockCodexScript,
+      `
+let buf = "";
+let turnSeq = 0;
+function send(obj) { process.stdout.write(JSON.stringify(obj) + "\\n"); }
+process.stdin.on("data", (d) => {
+  buf += d.toString("utf8");
+  const lines = buf.split("\\n");
+  buf = lines.pop() || "";
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const msg = JSON.parse(line);
+    if (msg.method === "initialize") {
+      send({ id: msg.id, result: { userAgent: "mock/1.0" } });
+    } else if (msg.method === "thread/start") {
+      send({ id: msg.id, result: { thread: { id: "thr_mock_1" } } });
+    } else if (msg.method === "turn/start") {
+      turnSeq += 1;
+      const turnId = "turn_" + turnSeq;
+      send({ id: msg.id, result: { turn: { id: turnId } } });
+      send({ method: "turn/started", params: { threadId: "thr_mock_1", turn: { id: turnId } } });
+      if (turnSeq === 1) {
+        // 1) Auto-safe command approval (should be auto-accepted by bridge)
+        send({
+          id: "srv_cmd_1",
+          method: "item/commandExecution/requestApproval",
+          params: { threadId: "thr_mock_1", turnId, itemId: "cmd_1", command: "selftest preflight --json" }
+        });
+        // 2) Dangerous outside-workspace fileChange (should be HELD for human UI approval)
+        send({
+          id: "srv_file_1",
+          method: "item/fileChange/requestApproval",
+          params: { threadId: "thr_mock_1", turnId, itemId: "fc_1", grantRoot: "/etc/outside-business-src" }
+        });
+      } else {
+        send({ method: "item/agentMessage/delta", params: { threadId: "thr_mock_1", turnId, itemId: "msg_" + turnSeq, delta: "已收到人工确认，继续执行阶段 2。" } });
+        send({ method: "item/completed", params: { threadId: "thr_mock_1", turnId, item: { id: "msg_" + turnSeq, type: "agentMessage", text: "已收到人工确认，继续执行阶段 2。" } } });
+        send({ method: "turn/completed", params: { threadId: "thr_mock_1", turn: { id: turnId, status: "completed" } } });
+      }
+    } else if (msg.id === "srv_file_1") {
+      send({ method: "item/agentMessage/delta", params: { threadId: "thr_mock_1", turnId: "turn_1", itemId: "msg_1", delta: "已生成 charter.md，等待闸门 1 确认。" } });
+      send({ method: "item/completed", params: { threadId: "thr_mock_1", turnId: "turn_1", item: { id: "msg_1", type: "agentMessage", text: "已生成 charter.md，等待闸门 1 确认。" } } });
+      send({ method: "turn/completed", params: { threadId: "thr_mock_1", turn: { id: "turn_1", status: "completed" } } });
+    } else if (msg.method === "turn/interrupt") {
+      send({ id: msg.id, result: {} });
+    }
+  }
+});
+`,
+    );
+
+    const srv = createUiServer({
+      cwd: repo,
+      codexBin: process.execPath,
+      codexArgs: [mockCodexScript],
+    });
+    const { url } = await srv.start(0);
+
+    try {
+      // 1. Local directory browse API
+      const browseRes = (await (
+        await fetch(`${url}/api/fs/browse?path=${encodeURIComponent(repo)}`)
+      ).json()) as { currentPath: string; entries: Array<{ name: string; isDirectory: boolean }> };
+      expect(browseRes.entries.some((e) => e.name === "docs-prd" && e.isDirectory)).toBe(true);
+
+      // 2. Prompt preview includes PRD path and Lark link
+      const prevRes = (await (
+        await fetch(`${url}/api/codex/preview-prompt`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: "new",
+            prdPaths: [prdDir],
+            prdNotes: "https://example.feishu.cn/docx/abc123",
+            capabilities: ["api", "ui"],
+            driverOverride: "agent-browser",
+          }),
+        })
+      ).json()) as { prompt: string };
+      expect(prevRes.prompt).toContain("feature-prd.md");
+      expect(prevRes.prompt).toContain("feishu.cn/docx/abc123");
+      expect(prevRes.prompt).toContain("agent-browser");
+
+      // 3. Start Codex session -> auto-approves safe command, holds outside-workspace fileChange!
+      const startRes = await fetch(`${url}/api/codex/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "测试桥接会话",
+          mode: "new",
+          prdPaths: [prdDir],
+          prdNotes: "验证审批门禁",
+          capabilities: ["api"],
+          approvalMode: "auto-safe",
+        }),
+      });
+      expect(startRes.status).toBe(201);
+      const started = (await startRes.json()) as {
+        session: { sessionId: string; threadId: string };
+      };
+      expect(started.session.threadId).toBe("thr_mock_1");
+
+      // Wait briefly for mock codex server requests to arrive
+      await new Promise((r) => setTimeout(r, 150));
+
+      const afterStart = (await (
+        await fetch(`${url}/api/codex/sessions/${started.session.sessionId}`)
+      ).json()) as {
+        session: {
+          status: string;
+          pendingApprovals: Array<{ rpcId: string; outsideWorkspace?: boolean }>;
+        };
+      };
+      expect(afterStart.session.status).toBe("waiting_approval");
+      expect(afterStart.session.pendingApprovals).toHaveLength(1);
+      expect(afterStart.session.pendingApprovals[0]?.outsideWorkspace).toBe(true);
+
+      // 4. Decline dangerous file change -> turn completes cleanly
+      const approveRes = await fetch(
+        `${url}/api/codex/sessions/${started.session.sessionId}/approve`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rpcId: "srv_file_1", decision: "decline" }),
+        },
+      );
+      expect(approveRes.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 150));
+
+      const afterDecline = (await (
+        await fetch(`${url}/api/codex/sessions/${started.session.sessionId}`)
+      ).json()) as {
+        session: { status: string; items: Array<{ type: string; text?: string }> };
+      };
+      expect(afterDecline.session.status).toBe("waiting_user");
+      expect(
+        afterDecline.session.items.some(
+          (i) => i.type === "agentMessage" && i.text?.includes("charter.md"),
+        ),
+      ).toBe(true);
+
+      // 5. Send follow-up Gate 1 confirmation message
+      const msgRes = await fetch(
+        `${url}/api/codex/sessions/${started.session.sessionId}/message`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: "确认清单，继续执行" }),
+        },
+      );
+      expect(msgRes.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 150));
+
+      const afterMsg = (await (
+        await fetch(`${url}/api/codex/sessions/${started.session.sessionId}`)
+      ).json()) as {
+        session: { items: Array<{ type: string; text?: string }> };
+      };
+      expect(
+        afterMsg.session.items.some(
+          (i) => i.type === "agentMessage" && i.text?.includes("继续执行阶段 2"),
+        ),
+      ).toBe(true);
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("reports in-progress R2 status instead of 待执行 and detects non-standard do-not-release phrasing & defect fallback", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "selftest-status-bug-"));
+    tempDirs.push(repo);
+
+    runInit({ cwd: repo, projectName: "status-demo", force: true });
+    const runsDir = join(repo, "selftest", "runs");
+    const r1 = startRun({
+      runsDir,
+      slug: "video-bug",
+      title: "视频缺陷回归",
+      branch: "feature/video",
+      commit: "aaa1111",
+      env: "test",
+    });
+    writeFileSync(
+      join(r1.runDir, "report-R1.md"),
+      "# 自测报告 · R1\n\n## 1. 结论摘要\n\n**不建议凭本轮结果提测。**\n",
+    );
+
+    // Start R2 (open, no report-R2.md yet)
+    nextRound({
+      runsDir,
+      runId: r1.runId,
+      commit: "bbb2222",
+    });
+
+    const srv = createUiServer({ cwd: repo });
+    const { url } = await srv.start(0);
+    try {
+      const whileRunning = (await (await fetch(`${url}/api/runs`)).json()) as {
+        runs: Array<{ latestConclusion: string; latestConclusionDetail: string }>;
+      };
+      expect(whileRunning.runs[0]?.latestConclusion).toBe("R2 执行中");
+      expect(whileRunning.runs[0]?.latestConclusionDetail).toContain("上轮 R1：不建议提测");
+
+      // Write report-R2.md using "暂不建议...放行" (no literal "提测")
+      writeFileSync(
+        join(r1.runDir, "report-R2.md"),
+        "# 自测报告 · R2\n\n## 1. 结论摘要\n\n**暂不建议以本轮作为完整验收放行依据。** 发现 BUG-01。\n\n## 2. 待处理问题\n\n### BUG-01：长 ID 丢精度\n- **状态/影响**：复现\n",
+      );
+      const afterR2 = (await (await fetch(`${url}/api/runs`)).json()) as {
+        runs: Array<{ latestConclusion: string }>;
+      };
+      expect(afterR2.runs[0]?.latestConclusion).toBe("不建议提测");
+
+      // Fallback test: report has no verdict phrase at all, but has a defect card -> must NOT be "已完成"
+      writeFileSync(
+        join(r1.runDir, "report-R2.md"),
+        "# 自测报告 · R2\n\n## 1. 结论摘要\n\n执行了 10 项测试。\n\n## 2. 待处理问题\n\n### BUG-01：长 ID 丢精度\n- **状态/影响**：复现\n",
+      );
+      const fallbackRes = (await (await fetch(`${url}/api/runs`)).json()) as {
+        runs: Array<{ latestConclusion: string }>;
+      };
+      expect(fallbackRes.runs[0]?.latestConclusion).toBe("存在缺陷");
+    } finally {
+      await srv.close();
+    }
   });
 });
