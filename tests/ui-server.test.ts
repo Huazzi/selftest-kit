@@ -1,0 +1,340 @@
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { runInit } from "../src/commands/init.js";
+import { addRecord, startRun } from "../src/core/run-store.js";
+import { createUiServer } from "../src/ui-server/server.js";
+import {
+  parseDetailsSections,
+  parseStructuredReport,
+  parseVisualComparisons,
+  resolveCoverageMatrix,
+} from "../src/ui-server/report-parser.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "selftest-ui-srv-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("selftest ui local HTTP server", () => {
+  it("serves config/runs APIs, validates PUT /api/config, blocks path/symlink escape, and never exposes DSN or cookies", async () => {
+    const repo = makeTempDir();
+    const userDir = makeTempDir();
+    runInit({ cwd: repo, projectName: "ui-demo" });
+
+    // Create a secret dbhub.toml and auth cookie file to ensure ZERO secret leakage
+    const dbhubToml = join(userDir, "dbhub.toml");
+    writeFileSync(
+      dbhubToml,
+      `[[sources]]
+id = "demo_test_ro"
+dsn = "mysql://ro:TopSecretDbPassword@10.0.0.9:3306/demo"
+`,
+      "utf8",
+    );
+    const codexToml = join(userDir, "config.toml");
+    writeFileSync(
+      codexToml,
+      `[mcp_servers.chaoxing_db]
+command = "npx"
+args = ["-y", "@bytebase/dbhub", "--transport", "stdio", "--config", "${dbhubToml}"]
+`,
+      "utf8",
+    );
+
+    const authFile = join(repo, "selftest", "auth", "teacher_a.json");
+    writeFileSync(
+      authFile,
+      JSON.stringify({
+        cookies: [{ name: "SID", value: "NeverExposeCookieVal123", domain: "localhost" }],
+      }),
+      "utf8",
+    );
+
+    // Create a run with report, evidence, cleanup SQL, and symlink escape trap
+    const runsDir = join(repo, "selftest", "runs");
+    const started = startRun({
+      runsDir,
+      slug: "demo-feature",
+      title: "示例功能",
+      branch: "feat/demo",
+      commit: "abc1234",
+      env: "localhost:3000",
+    });
+    addRecord(runsDir, started.runId, {
+      round: "R1",
+      table: "orders",
+      id: "101",
+      case: "API-01",
+      createdBy: "api:POST /orders",
+      parent: null,
+      marker: "demo",
+    });
+
+    mkdirSync(join(started.runDir, "evidence", "R1"), { recursive: true });
+    writeFileSync(
+      join(started.runDir, "evidence", "R1", "API-01.json"),
+      JSON.stringify({ code: 200, ok: true }),
+      "utf8",
+    );
+    writeFileSync(
+      join(started.runDir, "cleanup-R1.sql"),
+      "DELETE FROM orders WHERE id IN (101);\n",
+      "utf8",
+    );
+    writeFileSync(
+      join(started.runDir, "report-R1.md"),
+      `# 示例功能：R1 自测报告
+- 结论：可提测
+
+## 1. 覆盖矩阵
+| 用例 | 结果 | 检查要点 | 证据 |
+| --- | --- | --- | --- |
+| API-01 | 通过 | 创建成功 | [API-01.json](evidence/R1/API-01.json) |
+`,
+      "utf8",
+    );
+
+    // Symlink escape trap pointing outside runDir
+    const outsideFile = join(userDir, "secret.txt");
+    writeFileSync(outsideFile, "OUTSIDE_SECRET", "utf8");
+    symlinkSync(outsideFile, join(started.runDir, "evidence", "R1", "escape.txt"));
+
+    const srv = createUiServer({
+      cwd: repo,
+      codexConfigPaths: [codexToml],
+    });
+    const { url } = await srv.start(0);
+
+    try {
+      // 1. GET /api/config returns discovered source_id & alias, ZERO secrets
+      const cfgRes = await fetch(`${url}/api/config`);
+      expect(cfgRes.status).toBe(200);
+      const cfgText = await cfgRes.text();
+      expect(cfgText).not.toContain("TopSecretDbPassword");
+      expect(cfgText).not.toContain("NeverExposeCookieVal123");
+      const cfgJson = JSON.parse(cfgText);
+      expect(cfgJson.dbhubHints.sourceIds).toEqual(["demo_test_ro"]);
+      expect(cfgJson.dbhubHints.mcpAliases).toEqual(["chaoxing_db"]);
+
+      // 2. PUT /api/config rejects invalid URL with 400
+      const badPut = await fetch(`${url}/api/config`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...cfgJson.config,
+          env: { frontend_base_url: "not-a-url" },
+        }),
+      });
+      expect(badPut.status).toBe(400);
+
+      // 3. PUT /api/config saves valid config cleanly
+      const goodPut = await fetch(`${url}/api/config`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...cfgJson.config,
+          database: { ...cfgJson.config.database, enabled: true, source_id: "demo_test_ro", mcp_server: "chaoxing_db" },
+        }),
+      });
+      expect(goodPut.status).toBe(200);
+
+      // 4. GET /api/runs & GET /api/runs/:runId
+      const runsJson = (await (await fetch(`${url}/api/runs`)).json()) as {
+        runs: Array<{ runId: string; latestConclusion: string }>;
+      };
+      expect(runsJson.runs).toHaveLength(1);
+      expect(runsJson.runs[0]?.runId).toBe(started.runId);
+      expect(runsJson.runs[0]?.latestConclusion).toBe("可提测");
+
+      const detailJson = (await (
+        await fetch(`${url}/api/runs/${started.runId}?round=R1`)
+      ).json()) as {
+        coverageRows: Array<{ caseId: string; normalizedStatus: string }>;
+        roundRecords: unknown[];
+        cleanupSql: string;
+      };
+      expect(detailJson.coverageRows).toHaveLength(1);
+      expect(detailJson.coverageRows[0]?.caseId).toBe("API-01");
+      expect(detailJson.coverageRows[0]?.normalizedStatus).toBe("pass");
+      expect(detailJson.roundRecords).toHaveLength(1);
+      expect(detailJson.cleanupSql).toContain("DELETE FROM orders");
+
+      // 5. File endpoint serves valid evidence and blocks ../ & symlink escape
+      const okFile = await fetch(
+        `${url}/api/runs/${started.runId}/file?path=${encodeURIComponent("evidence/R1/API-01.json")}`,
+      );
+      expect(okFile.status).toBe(200);
+      expect(await okFile.json()).toEqual({ code: 200, ok: true });
+
+      const traversal = await fetch(
+        `${url}/api/runs/${started.runId}/file?path=${encodeURIComponent("../../auth/teacher_a.json")}`,
+      );
+      expect(traversal.status).toBe(404);
+
+      const symEscape = await fetch(
+        `${url}/api/runs/${started.runId}/file?path=${encodeURIComponent("evidence/R1/escape.txt")}`,
+      );
+      expect(symEscape.status).toBe(403);
+
+      // 6. POST /api/runs/:runId/mark-cleaned marks R1 cleaned
+      const cleanedRes = await fetch(
+        `${url}/api/runs/${started.runId}/mark-cleaned`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ round: "R1" }),
+        },
+      );
+      expect(cleanedRes.status).toBe(200);
+      const cleanedJson = (await cleanedRes.json()) as { status: string };
+      expect(cleanedJson.status).toBe("cleaned");
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("parses modern dual-file report, defect cards, 5-state coverage via 3-tier priority, and dual-viewport visual pairs", () => {
+    const runDir = mkdtempSync(join(tmpdir(), "selftest-dual-parse-"));
+    tempDirs.push(runDir);
+
+    const reportMd = `# 讲解视频 · R3 自测报告
+
+<!-- selftest:status:start -->
+> **不建议凭本轮结果提测。** 旧接口丢精度（VID-02）。
+<!-- selftest:status:end -->
+
+## 1. 结论摘要
+
+单测全部通过，但存在 1 个独立产品缺陷。
+
+| 跨轮次事项 | R3 结论 | 后续动作 |
+| --- | --- | --- |
+| VID-02：旧接口 Long ID | 再次复现 | 修复无损传递 |
+
+## 2. 待处理问题
+
+### VID-02 · 中：旧接口主键在浏览器丢精度
+- **状态/影响**：R1/R2/R3 均复现
+- **核心证据**：[原始ID](evidence/R3/API-11.json)、[删除后DB](evidence/R3/API-11-db.json)
+
+环境与执行可信度问题：此前页面意外离开测试域名。
+
+## 3. 待补验证
+
+| 缺什么 | 影响什么判断 | 补测条件 |
+| --- | --- | --- |
+| 学生端 E2E | 无法验收学生可见性 | 需专用测试学生 |
+
+## 4. 验证摘要
+
+- **单测**：204 + 10 项通过
+- **预期**：预期库 0 条
+
+## 5. 数据清理与附件索引
+
+SQL 仅生成未执行。
+`;
+
+    const detailsMd = `# R3 执行明细
+
+## 1. 完整覆盖矩阵
+
+| 用例 | 结果 | 实测及缺口 | 证据 |
+| --- | --- | --- | --- |
+| UNIT-01 | 通过 | 204 项通过 | [日志](evidence/R3/maven.log) |
+| API-02 | 阻塞 | 无来源 | [快照](evidence/R3/API-02.json) |
+| API-03 | 部分覆盖 | 仅测主链路 | [快照](evidence/R3/API-03.json) |
+| API-11 | 失败 | VID-02 | [证据](evidence/R3/API-11.json) |
+
+## 3. 视觉与技术健康
+
+| 状态 | 1280×800 | 1920×1080 |
+| --- | --- | --- |
+| 短名维护卡片 | [小视口](evidence/R3/VIS-01-1280.png) | [大视口](evidence/R3/VIS-01-1920.png) |
+
+## 4. 执行偏差、恢复与指标口径
+
+- 工具重试 3 次，非产品缺陷。
+`;
+
+    const sr = parseStructuredReport({
+      reportMarkdown: reportMd,
+      detailsMarkdown: detailsMd,
+      roundName: "R3",
+    });
+    expect(sr.hasStructuredFormat).toBe(true);
+    expect(sr.isDualFile).toBe(true);
+    expect(sr.crossRoundTable?.rows).toHaveLength(1);
+    expect(sr.defects).toHaveLength(1);
+    expect(sr.defects[0]?.id).toBe("VID-02");
+    expect(sr.defects[0]?.severity).toBe("中");
+    expect(sr.defects[0]?.evidenceLinks).toHaveLength(2);
+    expect(sr.envIssuesMarkdown).toContain("离开测试域名");
+    expect(sr.pendingTable?.rows).toHaveLength(1);
+    expect(sr.validationRows).toHaveLength(1);
+    expect(sr.expectationStatusMarkdown).toContain("预期库 0 条");
+
+    // Tier 2 fallback (details-R3.md) when no case-results-R3.json exists
+    const fromDetails = resolveCoverageMatrix({
+      runDir,
+      roundName: "R3",
+      detailsMarkdown: detailsMd,
+      reportMarkdown: reportMd,
+    });
+    expect(fromDetails.source).toBe("details-md");
+    expect(fromDetails.counts).toEqual({
+      total: 4,
+      pass: 1,
+      fail: 1,
+      partial: 1,
+      blocked: 1,
+      deviated: 0,
+      other: 0,
+    });
+
+    // Tier 1 priority (case-results-R3.json) overrides markdown when present
+    writeFileSync(
+      join(runDir, "case-results-R3.json"),
+      JSON.stringify({
+        cases: [
+          { id: "UNIT-01", status: "通过", actualAndGaps: "ok", evidence: [{ label: "日志", path: "evidence/R3/maven.log" }] },
+          { id: "API-11", status: "失败", actualAndGaps: "VID-02", evidence: [{ label: "证据", path: "evidence/R3/API-11.json" }] },
+        ],
+      }),
+    );
+    const fromJson = resolveCoverageMatrix({
+      runDir,
+      roundName: "R3",
+      detailsMarkdown: detailsMd,
+      reportMarkdown: reportMd,
+    });
+    expect(fromJson.source).toBe("case-results-json");
+    expect(fromJson.counts.total).toBe(2);
+
+    // Visual pairs + details sections
+    const pairs = parseVisualComparisons(detailsMd, reportMd);
+    expect(pairs).toHaveLength(1);
+    expect(pairs[0]?.leftViewport).toBe("1280×800");
+    expect(pairs[0]?.rightPath).toBe("evidence/R3/VIS-01-1920.png");
+
+    const sections = parseDetailsSections(detailsMd);
+    expect(sections.find((s) => s.kind === "process")).toBeDefined();
+  });
+});
