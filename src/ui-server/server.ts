@@ -15,6 +15,7 @@ import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import { cleanupMarkCleanedCommand } from "../commands/cleanup.js";
+import { runDispatchAnalyze } from "../commands/dispatch.js";
 import { runDoctor } from "../commands/doctor.js";
 import {
   extractDbhubConfigPathFromToml,
@@ -38,6 +39,13 @@ import { ConfigSchema, type RunFile, type SelftestConfig } from "../core/schemas
 import { readStepLog } from "../core/step-log.js";
 import { atomicWriteFile, ensureDir, findPackageRoot } from "../utils/fs.js";
 import {
+  browseLocalDirectory,
+  buildSelftestLaunchPrompt,
+  CodexSessionManager,
+  detectCodexStatus,
+  type LaunchSessionRequest,
+} from "./codex-bridge.js";
+import {
   extractEvidenceCasePrefix,
   loadExternalResources,
   parseCoverageMatrixFromMarkdown,
@@ -58,6 +66,8 @@ export interface UiServerOptions {
   workspaceRoot?: string;
   uiDistDir?: string;
   codexConfigPaths?: string[];
+  codexBin?: string;
+  codexArgs?: string[];
 }
 
 export interface RepoProbeInfo {
@@ -292,13 +302,13 @@ function extractTitleFromCharter(runDir: string, fallback: string): string {
 function summarizeConclusion(raw: string): { label: string; detail: string } {
   const clean = raw.replace(/\*\*/g, "").trim();
   if (!clean) return { label: "已完成", detail: "" };
-  if (clean.includes("不建议")) {
+  if (/暂不建议|不建议|不具备放行|不能放行|不可提测|不予提测|暂缓提测/.test(clean)) {
     return { label: "不建议提测", detail: clean };
   }
-  if (clean.includes("有风险") || clean.includes("带风险")) {
+  if (/有风险|带风险|风险提测|谨慎放行|有条件放行/.test(clean)) {
     return { label: "有风险提测", detail: clean };
   }
-  if (clean.includes("可提测")) {
+  if (/(?<![不未暂])(?:可提测|建议提测|可以放行|具备放行|可放行)/.test(clean)) {
     return { label: "可提测", detail: clean };
   }
   if (clean.includes("待执行") || clean.includes("未执行")) {
@@ -308,24 +318,158 @@ function summarizeConclusion(raw: string): { label: string; detail: string } {
   return { label: shortLabel, detail: clean };
 }
 
-function extractConclusionFromReport(reportMd: string | null): {
+function hasRoundExecutionActivity(
+  runDir: string,
+  rf: RunFile,
+  roundName: string,
+): boolean {
+  if (existsSync(join(runDir, `step-log-${roundName}.jsonl`))) return true;
+  if (rf.records.some((r) => r.round === roundName)) return true;
+  const evDir = join(runDir, "evidence", roundName);
+  if (existsSync(evDir)) {
+    try {
+      const entries = readdirSync(evDir).filter((e) => e !== ".DS_Store");
+      if (entries.length > 0) return true;
+    } catch {
+      // ignore
+    }
+  }
+  return false;
+}
+
+function extractConclusionFromReport(
+  reportMd: string | null,
+  fallback?: { failedCount?: number; defectsCount?: number; blockedCount?: number },
+): {
   label: string;
   detail: string;
 } {
   if (!reportMd) return { label: "待执行", detail: "" };
-  const match = reportMd.match(/结论[：:]\s*\*?\*?([^\n*]+)/);
-  if (match?.[1]) {
-    return summarizeConclusion(match[1]);
+  const explicitMatch = reportMd.match(/(?:提测建议|结论)[：:]\s*\*?\*?([^\n*]+)/);
+  if (explicitMatch?.[1]) {
+    return summarizeConclusion(explicitMatch[1]);
   }
-  // Fallback: detect verdict in leading blockquote / summary lines (first 30 lines)
-  const headLines = reportMd.split(/\r?\n/).slice(0, 30);
+  // Scan leading status block + ## 1. 结论摘要 (first 40 lines)
+  const headLines = reportMd.split(/\r?\n/).slice(0, 40);
   for (const line of headLines) {
     const stripped = line.replace(/^>\s*/, "").replace(/\*\*/g, "").trim();
-    if (/不建议[^\n]{0,12}提测|有风险[^\n]{0,8}提测|带风险[^\n]{0,8}提测|可提测/.test(stripped)) {
+    if (!stripped || stripped.startsWith("#") || stripped.startsWith("|")) continue;
+    if (
+      /暂不建议|不建议|不具备放行|不能放行|不可提测|不予提测|暂缓提测|有风险|带风险|风险提测|谨慎放行|有条件放行|(?:(?<![不未暂])(?:可提测|建议提测|可以放行|具备放行|可放行))/.test(
+        stripped,
+      )
+    ) {
       return summarizeConclusion(stripped);
     }
   }
+  // Mechanical safety net: never claim neutral "已完成" if failed cases or defects exist
+  const failedCount = fallback?.failedCount ?? 0;
+  const defectsCount = fallback?.defectsCount ?? 0;
+  const blockedCount = fallback?.blockedCount ?? 0;
+  if (failedCount > 0 || defectsCount > 0) {
+    return {
+      label: "存在缺陷",
+      detail: `本轮发现 ${defectsCount > 0 ? `${defectsCount} 个产品缺陷` : ""}${defectsCount > 0 && failedCount > 0 ? "、" : ""}${failedCount > 0 ? `${failedCount} 项失败用例` : ""}，请审阅报告。`,
+    };
+  }
+  if (blockedCount > 0) {
+    return {
+      label: "存在阻塞",
+      detail: `本轮存在 ${blockedCount} 项阻塞/未覆盖用例，请审阅报告。`,
+    };
+  }
   return { label: "已完成", detail: "" };
+}
+
+function resolveRoundConclusion(params: {
+  runDir: string;
+  rf: RunFile;
+  roundObj: RunFile["rounds"][number];
+  reportMd: string | null;
+  failedCount?: number;
+  defectsCount?: number;
+  blockedCount?: number;
+}): { label: string; detail: string } {
+  const { runDir, rf, roundObj, reportMd } = params;
+  const latestAmd =
+    roundObj.amendments && roundObj.amendments.length > 0
+      ? roundObj.amendments[roundObj.amendments.length - 1]
+      : null;
+
+  if (latestAmd?.conclusion) {
+    return summarizeConclusion(latestAmd.conclusion);
+  }
+
+  if (reportMd) {
+    let failedCount = params.failedCount;
+    let defectsCount = params.defectsCount;
+    let blockedCount = params.blockedCount;
+
+    if (failedCount === undefined || defectsCount === undefined) {
+      const cov = resolveCoverageMatrix({
+        runDir,
+        roundName: roundObj.round,
+        detailsMarkdown: existsSync(join(runDir, `details-${roundObj.round}.md`))
+          ? readFileSync(join(runDir, `details-${roundObj.round}.md`), "utf8")
+          : null,
+        reportMarkdown: reportMd,
+      });
+      const sr = parseStructuredReport({
+        reportMarkdown: reportMd,
+        detailsMarkdown: null,
+        roundName: roundObj.round,
+      });
+      failedCount = cov.counts.fail;
+      blockedCount = cov.counts.blocked + cov.counts.deviated;
+      defectsCount = sr.defects.length;
+    }
+
+    return extractConclusionFromReport(reportMd, {
+      failedCount,
+      defectsCount,
+      blockedCount,
+    });
+  }
+
+  // No report for this round yet: distinguish active execution / charter pending / not started
+  const roundIdx = rf.rounds.findIndex((r) => r.round === roundObj.round);
+  let prevNote = "";
+  for (let i = roundIdx - 1; i >= 0; i -= 1) {
+    const prev = rf.rounds[i]!;
+    const prevReportPath = join(runDir, `report-${prev.round}.md`);
+    if (existsSync(prevReportPath)) {
+      const prevRes = resolveRoundConclusion({
+        runDir,
+        rf,
+        roundObj: prev,
+        reportMd: readFileSync(prevReportPath, "utf8"),
+      });
+      prevNote = `上轮 ${prev.round}：${prevRes.label}`;
+      break;
+    }
+  }
+
+  const active =
+    roundObj.status === "open" &&
+    (hasRoundExecutionActivity(runDir, rf, roundObj.round) || Boolean(prevNote));
+
+  if (active) {
+    return {
+      label: `${roundObj.round} 执行中`,
+      detail: prevNote
+        ? `${roundObj.round} 正在执行中，尚未生成本轮报告（${prevNote}）`
+        : `${roundObj.round} 正在执行中，尚未生成本轮报告`,
+    };
+  }
+
+  if (existsSync(join(runDir, "charter.md"))) {
+    return {
+      label: "待确认清单",
+      detail: "已生成 charter.md，等待确认清单后开始执行",
+    };
+  }
+
+  return { label: "待执行", detail: "" };
 }
 
 function classifyEvidenceFile(
@@ -438,6 +582,13 @@ export function createUiServer(options: UiServerOptions): {
 } {
   const pkgRoot = findPackageRoot();
   const uiDistDir = options.uiDistDir ?? join(pkgRoot, "dist", "ui");
+  const initialWs = resolveCurrentWorkspace(options);
+  const codexManager = new CodexSessionManager({
+    cwd: options.cwd,
+    workspaceRoot: initialWs.workspaceRoot,
+    codexBin: options.codexBin,
+    codexArgs: options.codexArgs,
+  });
 
   const handleApi = async (
     req: IncomingMessage,
@@ -659,14 +810,12 @@ export function createUiServer(options: UiServerOptions): {
           const reportMd = existsSync(reportPath)
             ? readFileSync(reportPath, "utf8")
             : null;
-          const latestAmd =
-            latest.amendments && latest.amendments.length > 0
-              ? latest.amendments[latest.amendments.length - 1]
-              : null;
-
-          const conclusion = latestAmd?.conclusion
-            ? summarizeConclusion(latestAmd.conclusion)
-            : extractConclusionFromReport(reportMd);
+          const conclusion = resolveRoundConclusion({
+            runDir: full,
+            rf,
+            roundObj: latest,
+            reportMd,
+          });
 
           items.push({
             runId: rf.runId,
@@ -857,14 +1006,16 @@ export function createUiServer(options: UiServerOptions): {
           (u) => u.round === roundName,
         );
 
-        const latestAmd =
-          roundObj.amendments && roundObj.amendments.length > 0
-            ? roundObj.amendments[roundObj.amendments.length - 1]
-            : null;
-
-        const conclusion = latestAmd?.conclusion
-          ? summarizeConclusion(latestAmd.conclusion)
-          : extractConclusionFromReport(reportMarkdown);
+        const conclusion = resolveRoundConclusion({
+          runDir,
+          rf: runFile,
+          roundObj,
+          reportMd: reportMarkdown,
+          failedCount: coverageResolved.counts.fail,
+          defectsCount: structuredReport.defects.length,
+          blockedCount:
+            coverageResolved.counts.blocked + coverageResolved.counts.deviated,
+        });
 
         sendJson(res, 200, {
           title: extractTitleFromCharter(runDir, runFile.slug ?? runFile.runId),
@@ -896,6 +1047,160 @@ export function createUiServer(options: UiServerOptions): {
           stepLog,
           compare,
         });
+        return;
+      }
+    }
+
+    // 9. GET /api/fs/browse?path=...
+    if (method === "GET" && pathname === "/api/fs/browse") {
+      const target = url.searchParams.get("path") ?? undefined;
+      const ws = resolveCurrentWorkspace(options);
+      sendJson(res, 200, browseLocalDirectory(target, ws.repoRoot));
+      return;
+    }
+
+    // 10. GET /api/analyze (Live Git diff summary before launching test)
+    if (method === "GET" && pathname === "/api/analyze") {
+      try {
+        const result = runDispatchAnalyze({
+          cwd: options.cwd,
+          configPath: options.configPath,
+          workspaceRoot: options.workspaceRoot,
+        });
+        sendJson(res, 200, { ok: true, ...result });
+      } catch (err) {
+        sendJson(res, 200, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    // 11. GET /api/codex/status
+    if (method === "GET" && pathname === "/api/codex/status") {
+      sendJson(res, 200, detectCodexStatus(options.codexBin));
+      return;
+    }
+
+    // 12. POST /api/codex/preview-prompt
+    if (method === "POST" && pathname === "/api/codex/preview-prompt") {
+      const body = (await readJsonBody(req)) as LaunchSessionRequest;
+      sendJson(res, 200, { prompt: buildSelftestLaunchPrompt(body) });
+      return;
+    }
+
+    // 13. GET /api/codex/sessions
+    if (method === "GET" && pathname === "/api/codex/sessions") {
+      sendJson(res, 200, { sessions: codexManager.listSessions() });
+      return;
+    }
+
+    // 14. POST /api/codex/sessions
+    if (method === "POST" && pathname === "/api/codex/sessions") {
+      const body = (await readJsonBody(req)) as LaunchSessionRequest;
+      const session = await codexManager.startSession({
+        title: body.title,
+        mode: body.mode === "rerun" ? "rerun" : "new",
+        rerunRunId: body.rerunRunId,
+        reuseCharter: Boolean(body.reuseCharter),
+        prdPaths: Array.isArray(body.prdPaths) ? body.prdPaths : [],
+        prdNotes: typeof body.prdNotes === "string" ? body.prdNotes : "",
+        capabilities:
+          Array.isArray(body.capabilities) && body.capabilities.length > 0
+            ? body.capabilities
+            : ["api"],
+        driverOverride: body.driverOverride || undefined,
+        approvalMode:
+          body.approvalMode === "on-request" ? "on-request" : "auto-safe",
+        model: body.model || undefined,
+      });
+      sendJson(res, 201, { ok: true, session });
+      return;
+    }
+
+    // 15. /api/codex/sessions/:sessionId/...
+    const sessMatch = pathname.match(/^\/api\/codex\/sessions\/([^/]+)(\/.*)?$/);
+    if (sessMatch) {
+      const sessionId = decodeURIComponent(sessMatch[1]!);
+      const sub = sessMatch[2] ?? "";
+
+      if (method === "GET" && sub === "") {
+        const session = codexManager.getSession(sessionId);
+        if (!session) {
+          sendJson(res, 404, { ok: false, error: "Session not found" });
+          return;
+        }
+        sendJson(res, 200, { session });
+        return;
+      }
+
+      if (method === "GET" && sub === "/events") {
+        const session = codexManager.getSession(sessionId);
+        if (!session) {
+          sendJson(res, 404, { ok: false, error: "Session not found" });
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+        });
+
+        const sendEvent = (event: string, data: unknown) => {
+          if (res.writableEnded) return;
+          res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        };
+
+        // Immediately send current full snapshot
+        sendEvent("session", session);
+
+        const unsub = codexManager.subscribe(sessionId, (ev, data) => {
+          sendEvent(ev, data);
+        });
+        const heartbeat = setInterval(() => {
+          if (!res.writableEnded) res.write(": keepalive\n\n");
+        }, 15000);
+
+        req.on("close", () => {
+          clearInterval(heartbeat);
+          unsub();
+        });
+        return;
+      }
+
+      if (method === "POST" && sub === "/message") {
+        const body = (await readJsonBody(req)) as { text?: string };
+        if (!body.text || !body.text.trim()) {
+          sendJson(res, 400, { ok: false, error: "text is required" });
+          return;
+        }
+        const session = await codexManager.sendMessage(sessionId, body.text);
+        sendJson(res, 200, { ok: true, session });
+        return;
+      }
+
+      if (method === "POST" && sub === "/approve") {
+        const body = (await readJsonBody(req)) as {
+          rpcId?: string | number;
+          decision?: "accept" | "acceptForSession" | "decline";
+        };
+        if (body.rpcId === undefined || !body.decision) {
+          sendJson(res, 400, { ok: false, error: "rpcId and decision are required" });
+          return;
+        }
+        const session = codexManager.respondApproval(
+          sessionId,
+          body.rpcId,
+          body.decision,
+        );
+        sendJson(res, 200, { ok: true, session });
+        return;
+      }
+
+      if (method === "POST" && sub === "/interrupt") {
+        const session = await codexManager.interruptSession(sessionId);
+        sendJson(res, 200, { ok: true, session });
         return;
       }
     }
@@ -939,8 +1244,10 @@ export function createUiServer(options: UiServerOptions): {
         handleStatic(res, url.pathname);
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      sendJson(res, 500, { ok: false, error: message });
+      if (!res.headersSent) {
+        const message = err instanceof Error ? err.message : String(err);
+        sendJson(res, 500, { ok: false, error: message });
+      }
     }
   });
 
@@ -963,6 +1270,7 @@ export function createUiServer(options: UiServerOptions): {
       });
     },
     close() {
+      codexManager.close();
       return new Promise((resolvePromise, reject) => {
         server.close((err) => (err ? reject(err) : resolvePromise()));
       });

@@ -570,7 +570,11 @@ function parseIssuesSection(body: string, roundName?: string): {
     // Check if trailing paragraph after bullets is an inline "环境与执行可信度问题：..." note
     const cardLines: string[] = [];
     for (const ln of b.lines) {
-      if (/^(?:环境与执行可信度问题|环境\s*\/\s*执行可信度问题)[：:]/.test(ln.trim())) {
+      if (
+        /^(?:\*\*)?(?:环境与执行可信度问题|环境\s*\/\s*执行可信度问题|部署可信度限制|部署可追溯性限制)(?:\*\*)?[：:]/.test(
+          ln.trim(),
+        )
+      ) {
         envChunks.push(ln.trim());
       } else {
         cardLines.push(ln);
