@@ -1,0 +1,445 @@
+<template>
+  <div class="stack-gap">
+    <!-- Coverage Matrix Interactive Workbench -->
+    <section class="panel section-card">
+      <div class="section-head">
+        <div class="head-title-group">
+          <h2>完整覆盖矩阵</h2>
+          <span v-if="sourceLabel" class="badge mono">{{ sourceLabel }}</span>
+        </div>
+        <div class="head-actions">
+          <input
+            v-model="searchQuery"
+            class="input matrix-search"
+            type="search"
+            placeholder="搜索用例号或说明..."
+          />
+          <button
+            v-if="detail.detailsFileName"
+            type="button"
+            class="btn btn-sm"
+            @click="emit('open-file', detail.detailsFileName)"
+          >
+            打开 {{ detail.detailsFileName }}
+          </button>
+        </div>
+      </div>
+
+      <div v-if="detail.coverageRows.length === 0" class="field-hint">
+        本轮未解析到覆盖矩阵记录。
+      </div>
+
+      <template v-else>
+        <!-- Status + Layer Dual Filters -->
+        <div class="filter-bar">
+          <div class="filter-chips">
+            <button
+              v-for="f in statusFilters"
+              :key="f.key"
+              type="button"
+              class="chip"
+              :class="{ active: statusFilter === f.key }"
+              @click="statusFilter = f.key"
+            >
+              {{ f.label }} ({{ f.count }})
+            </button>
+          </div>
+
+          <div v-if="layerFilters.length > 2" class="layer-chips">
+            <button
+              v-for="lf in layerFilters"
+              :key="lf.key"
+              type="button"
+              class="layer-chip mono"
+              :class="{ active: layerFilter === lf.key }"
+              @click="layerFilter = lf.key"
+            >
+              {{ lf.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width: 118px">用例</th>
+                <th style="width: 108px">结果</th>
+                <th v-if="hasSummary">实测范围与缺口</th>
+                <th :style="hasSummary ? 'width: 280px' : undefined">关联证据</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-if="filteredRows.length === 0">
+                <td :colspan="hasSummary ? 4 : 3" class="empty-cell">
+                  无匹配的用例项，请放宽筛选条件
+                </td>
+              </tr>
+              <tr v-for="row in filteredRows" :key="row.caseId">
+                <td class="mono">
+                  <strong>{{ row.caseId }}</strong>
+                </td>
+                <td>
+                  <span class="badge" :class="statusTone(row.normalizedStatus)">
+                    {{ row.result }}
+                  </span>
+                </td>
+                <td v-if="hasSummary" class="summary-cell">{{ row.summary }}</td>
+                <td>
+                  <div class="ev-link-list">
+                    <button
+                      v-for="(link, idx) in row.evidenceLinks"
+                      :key="idx"
+                      type="button"
+                      class="ev-link-btn mono"
+                      :title="link.target"
+                      @click="emit('open-file', link.target)"
+                    >
+                      {{ link.label }}
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+    </section>
+
+    <!-- Remaining Details Sections from details-R<n>.md (excluding duplicated Matrix section) -->
+    <template v-for="sec in nonMatrixSections" :key="sec.id">
+      <section
+        class="panel section-card"
+        :class="{ 'process-card': sec.kind === 'process' }"
+      >
+        <div class="section-head">
+          <div class="head-title-group">
+            <h2>{{ sec.heading }}</h2>
+            <span v-if="sec.kind === 'process'" class="badge">
+              执行过程记录（非产品缺陷）
+            </span>
+          </div>
+          <div class="head-actions">
+            <button
+              v-if="sec.kind === 'visual' && detail.visualComparisons.length > 0"
+              type="button"
+              class="btn btn-sm btn-primary"
+              @click="emit('go-visual')"
+            >
+              进入双视口并排对比 ({{ detail.visualComparisons.length }} 组) →
+            </button>
+            <button
+              v-if="sec.kind === 'process'"
+              type="button"
+              class="btn btn-sm btn-ghost"
+              @click="toggleProcess(sec.id)"
+            >
+              {{ expandedProcess[sec.id] ? "收起 ▲" : "展开查看 ▼" }}
+            </button>
+          </div>
+        </div>
+
+        <div
+          v-if="sec.kind !== 'process' || expandedProcess[sec.id]"
+          class="md-body"
+          v-html="renderMd(sec.markdown)"
+          @click="onMarkdownClick"
+        ></div>
+        <div v-else class="field-hint">
+          包含测试 Agent 踩坑、重试插曲、指标口径与工具包改进建议，默认折叠以免干扰缺陷排查。
+        </div>
+      </section>
+    </template>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { marked } from "marked";
+import { computed, ref, watch } from "vue";
+import type {
+  CaseLayer,
+  NormalizedCaseStatus,
+  RunDetailResponse,
+} from "../api";
+
+const props = defineProps<{
+  detail: RunDetailResponse;
+  initialLayer?: string;
+}>();
+
+const emit = defineEmits<{
+  "open-file": [relPath: string];
+  "go-visual": [];
+  "go-cleanup": [];
+}>();
+
+const statusFilter = ref<"all" | NormalizedCaseStatus>("all");
+const layerFilter = ref<"all" | CaseLayer>("all");
+const searchQuery = ref("");
+const expandedProcess = ref<Record<string, boolean>>({});
+
+watch(
+  () => props.initialLayer,
+  (val) => {
+    if (
+      val &&
+      (["unit", "smoke", "api", "ui", "vis", "other"] as const).includes(
+        val as CaseLayer,
+      )
+    ) {
+      layerFilter.value = val as CaseLayer;
+    } else if (val === "") {
+      layerFilter.value = "all";
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  () => [props.detail.runFile.runId, props.detail.activeRound.round],
+  () => {
+    statusFilter.value = "all";
+    searchQuery.value = "";
+    expandedProcess.value = {};
+  },
+);
+
+const sourceLabel = computed(() => {
+  const s = props.detail.coverageSource;
+  if (s === "case-results-json") return `来源: case-results-${props.detail.activeRound.round}.json`;
+  if (s === "details-md") return `来源: ${props.detail.detailsFileName}`;
+  if (s === "report-md") return `来源: ${props.detail.reportFileName}`;
+  return "";
+});
+
+const hasSummary = computed(() =>
+  props.detail.coverageRows.some((r) => r.summary.trim().length > 0),
+);
+
+const statusFilters = computed(() => {
+  const c = props.detail.coverageCounts;
+  const list: Array<{ key: "all" | NormalizedCaseStatus; label: string; count: number }> = [
+    { key: "all", label: "全部", count: c.total },
+    { key: "fail", label: "失败", count: c.fail },
+  ];
+  if (c.blocked > 0) list.push({ key: "blocked", label: "阻塞/未覆盖", count: c.blocked });
+  if (c.partial > 0) list.push({ key: "partial", label: "部分覆盖", count: c.partial });
+  if (c.deviated > 0) list.push({ key: "deviated", label: "偏离预期", count: c.deviated });
+  list.push({ key: "pass", label: "通过", count: c.pass });
+  return list;
+});
+
+const layerFilters = computed(() => {
+  const rows = props.detail.coverageRows;
+  const counts = new Map<CaseLayer, number>();
+  for (const r of rows) {
+    counts.set(r.layer, (counts.get(r.layer) ?? 0) + 1);
+  }
+  const order: Array<{ key: CaseLayer; label: string }> = [
+    { key: "unit", label: "UNIT" },
+    { key: "smoke", label: "SMOKE" },
+    { key: "api", label: "API" },
+    { key: "ui", label: "UI" },
+    { key: "vis", label: "VIS" },
+    { key: "other", label: "其他" },
+  ];
+  const out: Array<{ key: "all" | CaseLayer; label: string }> = [
+    { key: "all", label: "全部层级" },
+  ];
+  for (const item of order) {
+    const n = counts.get(item.key);
+    if (n) out.push({ key: item.key, label: `${item.label} (${n})` });
+  }
+  return out;
+});
+
+const filteredRows = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  return props.detail.coverageRows.filter((r) => {
+    if (statusFilter.value !== "all" && r.normalizedStatus !== statusFilter.value) {
+      return false;
+    }
+    if (layerFilter.value !== "all" && r.layer !== layerFilter.value) {
+      return false;
+    }
+    if (
+      q &&
+      !r.caseId.toLowerCase().includes(q) &&
+      !r.summary.toLowerCase().includes(q) &&
+      !r.result.toLowerCase().includes(q)
+    ) {
+      return false;
+    }
+    return true;
+  });
+});
+
+const nonMatrixSections = computed(() =>
+  props.detail.detailsSections.filter((s) => s.kind !== "matrix"),
+);
+
+function statusTone(s: NormalizedCaseStatus): string {
+  if (s === "pass") return "pass";
+  if (s === "fail") return "fail";
+  if (s === "partial") return "accent";
+  if (s === "blocked" || s === "deviated") return "warn";
+  return "";
+}
+
+function toggleProcess(id: string) {
+  expandedProcess.value[id] = !expandedProcess.value[id];
+}
+
+function renderMd(md: string): string {
+  return marked.parse(md, { async: false }) as string;
+}
+
+function onMarkdownClick(e: MouseEvent) {
+  const target = (e.target as HTMLElement | null)?.closest("a");
+  if (!target) return;
+  const href = target.getAttribute("href");
+  if (!href || /^(?:https?:|mailto:|#)/i.test(href)) return;
+  e.preventDefault();
+  const clean = decodeURIComponent(href.split("#")[0]!.split("?")[0]!);
+  if (clean === props.detail.cleanupFileName) {
+    emit("go-cleanup");
+    return;
+  }
+  emit("open-file", clean);
+}
+</script>
+
+<style scoped>
+.stack-gap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.section-card {
+  padding: 16px 18px;
+}
+
+.process-card {
+  background: var(--bg-canvas);
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.section-head h2 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.head-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.matrix-search {
+  width: 210px;
+}
+
+.filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.filter-chips,
+.layer-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  font-size: 12px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.chip.active {
+  background: var(--ink-primary);
+  border-color: var(--ink-primary);
+  color: #ffffff;
+}
+
+.layer-chip {
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.layer-chip.active {
+  background: var(--accent-soft);
+  border-color: #93c5fd;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.summary-cell {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-primary);
+}
+
+.empty-cell {
+  text-align: center;
+  color: var(--ink-muted);
+  padding: 24px 12px !important;
+}
+
+.ev-link-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ev-link-btn {
+  display: inline-block;
+  max-width: 230px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 2px 7px;
+  font-size: 11.5px;
+  border-radius: var(--radius-sm);
+  border: 1px solid #bfdbfe;
+  background: var(--accent-soft);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.ev-link-btn:hover {
+  background: #dbeafe;
+}
+</style>

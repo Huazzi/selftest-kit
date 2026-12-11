@@ -1,0 +1,428 @@
+export interface WorkspaceInfo {
+  cwd: string;
+  repoRoot: string;
+  workspaceRoot: string;
+  configPath: string;
+  configExists: boolean;
+  projectName: string;
+}
+
+export interface RepoProbeInfo {
+  path: string;
+  resolvedPath: string;
+  exists: boolean;
+  isGitRepo: boolean;
+  branch: string | null;
+}
+
+export interface RoleConfig {
+  state_file?: string;
+  ego_profile_id?: string;
+  verify_url?: string;
+  expired_indicator?: string;
+  token_storage_key?: string;
+  token_header?: string;
+  token_prefix?: string;
+}
+
+export interface SelftestConfigData {
+  project: {
+    name: string;
+    workspace_root: string;
+    base_branch: string;
+    repos?: {
+      backend?: { path: string; base_branch?: string };
+      frontend?: { path: string; base_branch?: string };
+    };
+  };
+  env: {
+    frontend_base_url?: string;
+    api_base_url?: string;
+    health_check_url?: string;
+  };
+  database: {
+    enabled: boolean;
+    mcp_server: string;
+    source_id?: string;
+    dbhub_config?: string;
+    cleanup_table_order: string[];
+  };
+  browser: {
+    enabled: boolean;
+    driver: "agent-browser" | "playwright-mcp" | "ego-browser";
+    mcp_server: string;
+    auth_dir: string;
+    e2e_output_dir: string;
+    loading_mask_selectors: string[];
+    playwright_mcp: {
+      headless: boolean;
+      isolated: boolean;
+      browser: "chromium" | "chrome" | "msedge" | "firefox" | "webkit";
+      viewport_size: string;
+      storage_state?: string;
+      output_dir?: string;
+    };
+    ego: {
+      profile_id: string;
+      server_name?: string;
+    };
+    roles: Record<string, RoleConfig>;
+  };
+  backend: {
+    test_cmd?: string;
+    test_output_dir: string;
+    openapi_url?: string;
+    backend_globs: string[];
+    frontend_globs: string[];
+    escalation_globs: string[];
+  };
+}
+
+export interface ConfigResponse {
+  configExists: boolean;
+  configPath: string;
+  workspaceRoot: string;
+  config: SelftestConfigData;
+  repoProbes: Record<string, RepoProbeInfo>;
+  roleAuthStatus: Record<string, { exists: boolean; resolvedPath: string }>;
+  dbhubHints: { mcpAliases: string[]; sourceIds: string[] };
+}
+
+export interface CheckItem {
+  name: string;
+  ok: boolean;
+  warning?: boolean;
+  detail: string;
+}
+
+export interface DoctorResponse {
+  ok: boolean;
+  packageVersion: string;
+  checks: CheckItem[];
+}
+
+export interface PreflightResponse {
+  ok: boolean;
+  capabilities: string[];
+  driver?: string;
+  checks: CheckItem[];
+}
+
+export interface RunListItem {
+  runId: string;
+  slug: string;
+  title: string;
+  dirName: string;
+  branch: string;
+  env: string;
+  latestRound: string;
+  latestStartedAt: string;
+  latestConclusion: string;
+  latestConclusionDetail: string;
+  roundsCount: number;
+  recordsCount: number;
+  unregisteredCount: number;
+  drivers: string[];
+}
+
+export interface PhaseBucket {
+  steps: number;
+  failed: number;
+  retries: number;
+  durationSec: number;
+}
+
+export interface RoundAmendment {
+  id: string;
+  timestamp: string;
+  conclusion: string;
+  resolvedItems: string[];
+  remainingRisks: string[];
+  note: string;
+  ref?: string;
+}
+
+export interface RunRound {
+  round: string;
+  commit: string;
+  repoCommits?: Record<string, string>;
+  startedAt: string;
+  browserDriver?: string;
+  status: "open" | "closed" | "cleaned";
+  cleanup: { sqlFile: string | null; executedAt: string | null };
+  metrics?: {
+    browserDriver?: string;
+    durationSec?: number;
+    authFailures?: number;
+    uiStepsTotal?: number;
+    uiStepsFailed?: number;
+    uiStepsRetries?: number;
+    apiStepsTotal?: number;
+    apiStepsFailed?: number;
+    apiDurationSec?: number;
+    phaseBreakdown?: {
+      prep?: PhaseBucket;
+      exec?: PhaseBucket;
+      evidence?: PhaseBucket;
+      recover?: PhaseBucket;
+    };
+    notes?: string;
+  };
+  amendments?: RoundAmendment[];
+}
+
+export interface RunRecord {
+  round: string;
+  table: string;
+  id: string;
+  case: string;
+  createdBy: string;
+  parent: string | null;
+  marker: string | null;
+}
+
+export interface UnregisteredRecord {
+  round: string;
+  table: string;
+  case: string;
+  createdBy: string;
+  reason: string;
+  hint?: string;
+}
+
+export type NormalizedCaseStatus =
+  | "pass"
+  | "fail"
+  | "partial"
+  | "blocked"
+  | "deviated"
+  | "other";
+
+export type CaseLayer = "unit" | "smoke" | "api" | "ui" | "vis" | "other";
+
+export interface CoverageRow {
+  caseId: string;
+  layer: CaseLayer;
+  result: string;
+  normalizedStatus: NormalizedCaseStatus;
+  summary: string;
+  evidenceLinks: Array<{ label: string; target: string }>;
+  rawCells: string[];
+}
+
+export interface CoverageCounts {
+  total: number;
+  pass: number;
+  fail: number;
+  partial: number;
+  blocked: number;
+  deviated: number;
+  other: number;
+}
+
+export interface ParsedTable {
+  headers: string[];
+  rows: string[][];
+}
+
+export interface ParsedDefectCard {
+  id: string;
+  severity: string | null;
+  title: string;
+  rawMarkdown: string;
+  fields: Array<{ label: string; valueMarkdown: string }>;
+  evidenceLinks: Array<{ label: string; target: string }>;
+}
+
+export interface ValidationSummaryRow {
+  layer: string;
+  summaryMarkdown: string;
+  detailAnchor?: string;
+}
+
+export interface StructuredReport {
+  hasStructuredFormat: boolean;
+  isDualFile: boolean;
+  statusBlockMarkdown: string | null;
+  metaLineMarkdown: string | null;
+  summaryProseMarkdown: string | null;
+  crossRoundTable: ParsedTable | null;
+  defects: ParsedDefectCard[];
+  envIssuesMarkdown: string | null;
+  pendingTable: ParsedTable | null;
+  pendingProseMarkdown: string | null;
+  validationRows: ValidationSummaryRow[];
+  expectationStatusMarkdown: string | null;
+  cleanupProseMarkdown: string | null;
+  scopeNoteMarkdown: string | null;
+}
+
+export interface DetailsSection {
+  id: string;
+  heading: string;
+  kind: "matrix" | "reconciliation" | "visual" | "process" | "verify" | "other";
+  markdown: string;
+}
+
+export interface VisualComparisonItem {
+  state: string;
+  leftViewport: string;
+  rightViewport: string;
+  leftLabel: string;
+  leftPath: string;
+  rightLabel: string;
+  rightPath: string;
+}
+
+export interface RoundAttachmentItem {
+  name: string;
+  relPath: string;
+  kind: string;
+  size: number;
+}
+
+export interface EvidenceFileItem {
+  name: string;
+  relPath: string;
+  category: "image" | "api-json" | "db-json" | "json" | "log" | "other";
+  size: number;
+  referenced: boolean;
+  casePrefix: string;
+}
+
+export interface EvidenceVerifyReport {
+  ok: boolean;
+  totalLocalLinks: number;
+  validLinks: string[];
+  missingLinks: Array<{ target: string; line: number; reason: string }>;
+  emptyFiles: Array<{ target: string; line: number; reason: string }>;
+  escapedPaths: Array<{ target: string; line: number; reason: string }>;
+  sanitize: {
+    scannedFiles: number;
+    clean: boolean;
+    findings: Array<{ file: string; line: number; rule: string; snippet: string }>;
+  };
+  warnings: string[];
+}
+
+export interface RunDetailResponse {
+  title: string;
+  runDir: string;
+  runFile: {
+    runId: string;
+    slug?: string;
+    branch: string;
+    env: string;
+    repos?: Array<{ role: string; path: string; branch: string; commit: string }>;
+    rounds: RunRound[];
+    records: RunRecord[];
+    unregistered: UnregisteredRecord[];
+  };
+  activeRound: RunRound;
+  latestConclusion: string;
+  latestConclusionDetail: string;
+  charterMarkdown: string | null;
+  reportFileName: string;
+  reportMarkdown: string | null;
+  detailsFileName: string | null;
+  detailsMarkdown: string | null;
+  detailsSections: DetailsSection[];
+  structuredReport: StructuredReport;
+  addendums: Array<{ fileName: string; content: string }>;
+  coverageSource: "case-results-json" | "details-md" | "report-md" | "none";
+  coverageRows: CoverageRow[];
+  coverageCounts: CoverageCounts;
+  visualComparisons: VisualComparisonItem[];
+  externalResources: { filePath: string; data: Record<string, unknown> } | null;
+  roundAttachments: RoundAttachmentItem[];
+  evidenceVerify: EvidenceVerifyReport | null;
+  evidenceFiles: EvidenceFileItem[];
+  cleanupFileName: string;
+  cleanupSql: string | null;
+  roundRecords: RunRecord[];
+  roundUnregistered: UnregisteredRecord[];
+  compare: {
+    rows: Array<{
+      round: string;
+      driver: string;
+      commit: string;
+      status: string;
+      durationSec: number | null;
+      prepDurationSec: number | null;
+      uiStepsTotal: number | null;
+      uiStepsFailed: number | null;
+      uiStepsRetries: number | null;
+      stepSuccessRate: string;
+      authFailures: number | null;
+      recordsCount: number;
+      unregisteredCount: number;
+      notes: string;
+    }>;
+    markdown: string;
+  } | null;
+}
+
+async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  const data = (await res.json()) as T & { ok?: boolean; error?: string; issues?: Array<{ path: string; message: string }> };
+  if (!res.ok) {
+    const err = new Error(data.error || `Request failed (${res.status})`) as Error & {
+      issues?: Array<{ path: string; message: string }>;
+    };
+    err.issues = data.issues;
+    throw err;
+  }
+  return data;
+}
+
+export const api = {
+  getWorkspace: () => apiFetch<WorkspaceInfo>("/api/workspace"),
+  getConfig: () => apiFetch<ConfigResponse>("/api/config"),
+  saveConfig: (config: SelftestConfigData) =>
+    apiFetch<{ ok: true; configPath: string; config: SelftestConfigData }>(
+      "/api/config",
+      {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(config),
+      },
+    ),
+  probeRepo: (path: string) =>
+    apiFetch<RepoProbeInfo>("/api/probe-repo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path }),
+    }),
+  runDoctor: () => apiFetch<DoctorResponse>("/api/doctor"),
+  runPreflight: (payload: {
+    capabilities: string[];
+    roles?: string[];
+    driver?: string;
+    skipHttp?: boolean;
+  }) =>
+    apiFetch<PreflightResponse>("/api/preflight", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  listRuns: () => apiFetch<{ runs: RunListItem[] }>("/api/runs"),
+  getRunDetail: (runId: string, round?: string) =>
+    apiFetch<RunDetailResponse>(
+      `/api/runs/${encodeURIComponent(runId)}${
+        round ? `?round=${encodeURIComponent(round)}` : ""
+      }`,
+    ),
+  runFileUrl: (runId: string, relPath: string) =>
+    `/api/runs/${encodeURIComponent(runId)}/file?path=${encodeURIComponent(
+      relPath,
+    )}`,
+  markCleaned: (runId: string, round: string) =>
+    apiFetch<{ ok: true; status: string; executedAt: string }>(
+      `/api/runs/${encodeURIComponent(runId)}/mark-cleaned`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ round }),
+      },
+    ),
+};
