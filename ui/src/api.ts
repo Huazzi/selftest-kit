@@ -198,7 +198,6 @@ export type NormalizedCaseStatus =
   | "untested"
   | "pending"
   | "mixed"
-  | "deviated"
   | "other";
 
 export type CaseLayer = "unit" | "smoke" | "api" | "ui" | "vis" | "other";
@@ -208,6 +207,7 @@ export interface CoverageRow {
   layer: CaseLayer;
   result: string;
   normalizedStatus: NormalizedCaseStatus;
+  expectationSource?: string;
   followUps?: Array<{ reason: string; owner: string; next: string; done: string }>;
   summary: string;
   evidenceLinks: Array<{ label: string; target: string }>;
@@ -223,7 +223,6 @@ export interface CoverageCounts {
   untested: number;
   pending: number;
   mixed: number;
-  deviated: number;
   other: number;
 }
 

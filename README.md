@@ -106,7 +106,7 @@ selftest init --blackbox
 
 - 清单按执行组复用数据和路径，保留全部 REQ。新版 `charter lint` 区分核心映射与未进入核心的需求点。旧表仍可读取。
 - 确认后记一次 `selftest run log-step --run <id> --round R1 --activity --action start`，用 `selftest run pace --run <id> --round R1 --target-min 30 --json` 查看进度（小需求用 15）。没有起点时从首条日志估算，关闭轮次只到末条日志。50% 聚焦核心，80% 收尾。长操作在结束时用 `--activity --action db|fixture|recovery|external|analysis|report --duration-ms <毫秒>` 分别记录，活动不计入 UI 步数。`run metrics --from-log` 增加 timeline，命令区间取并集，未计时的间隔不推断原因。
-- 场景区分部分覆盖、阻塞、未执行、待确认。主报告「3. 待补验证」表按模板列出关联用例、原因、建议负责人、下一步、验收标准，UI 通过完整编号映射到矩阵，支持搜索负责人或原因。旧版混合状态保留为未细分。历史报告可在同目录加 `report-R1-actions.md`，沿用该节标题和表头补充操作建议，不改原判定。
+- 场景覆盖矩阵统一为六态：**通过、失败、部分覆盖、阻塞、未执行、待确认**（不符合 PRD 或已确认业务预期 `EXP-xxx` 统一归入「失败」，「预期来源」作为独立字段标注 `PRD` / `EXP-xxx`）。主报告「3. 待补验证」表按模板列出关联用例、原因、建议负责人、下一步、验收标准，UI 通过完整编号映射到矩阵，支持搜索负责人、原因或预期来源。旧版混合状态保留为未细分。历史报告可在同目录加 `report-R1-actions.md`，沿用该节标题和表头补充操作建议，不改原判定。
 
 ## 4. 第 1 周多浏览器驱动对照演练
 

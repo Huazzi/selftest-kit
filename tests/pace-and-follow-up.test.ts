@@ -200,3 +200,36 @@ it("warns CORE_SCOPE_OVER_BUDGET in charter lint when core groups exceed target 
   const lint30 = lintCharterMarkdown(md, { targetMin: 30 });
   expect(lint30.warnings.map((w) => w.code)).not.toContain("CORE_SCOPE_OVER_BUDGET");
 });
+
+it("unifies 偏离预期/deviated into fail and parses independent 预期来源 column for 6-state coverage matrix", () => {
+  const args = setup();
+  const detailsMarkdown = `## 1. 完整覆盖矩阵
+
+| 场景 / 用例 | 对应需求点 | 预期来源（PRD / EXP） | 结果 | 已验证断言与剩余缺口 | 证据 |
+| --- | --- | --- | --- | --- | --- |
+| SC-01 | REQ-01 | PRD §1.1 | 通过 | 主流程符合预期 | — |
+| SC-02 | REQ-02 | EXP-order-001 | 失败 | 违反已确认业务预期 | — |
+| SC-03 | REQ-03 | EXP-legacy-002 | 偏离预期 | 兼容旧报告偏离文案统一归入失败 | — |`;
+
+  const result = resolveCoverageMatrix({
+    runDir: args.runDir,
+    roundName: args.round,
+    detailsMarkdown,
+    reportMarkdown: "",
+  });
+
+  expect(result.counts).toMatchObject({
+    total: 3,
+    pass: 1,
+    fail: 2,
+    partial: 0,
+    blocked: 0,
+    untested: 0,
+    pending: 0,
+  });
+  expect(result.rows[0]?.expectationSource).toBe("PRD §1.1");
+  expect(result.rows[1]?.expectationSource).toBe("EXP-order-001");
+  expect(result.rows[2]?.normalizedStatus).toBe("fail");
+  expect(result.rows[2]?.expectationSource).toBe("EXP-legacy-002");
+  expect(result.rows[1]?.summary).not.toContain("EXP-order-001");
+});

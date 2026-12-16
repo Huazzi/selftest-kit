@@ -421,7 +421,7 @@ function resolveRoundConclusion(params: {
         roundName: roundObj.round,
       });
       failedCount = cov.counts.fail;
-      blockedCount = cov.counts.blocked + cov.counts.deviated;
+      blockedCount = cov.counts.blocked;
       defectsCount = sr.defects.length;
     }
 
@@ -1014,8 +1014,7 @@ export function createUiServer(options: UiServerOptions): {
           reportMd: reportMarkdown,
           failedCount: coverageResolved.counts.fail,
           defectsCount: structuredReport.defects.length,
-          blockedCount:
-            coverageResolved.counts.blocked + coverageResolved.counts.deviated,
+          blockedCount: coverageResolved.counts.blocked,
         });
 
         sendJson(res, 200, {

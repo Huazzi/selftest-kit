@@ -31,7 +31,7 @@
 
       <template v-else>
         <div class="field-hint">
-          部分覆盖表示只验证了部分断言。阻塞表示缺少必要条件，未执行表示尚未检查，待确认表示缺少判定依据。
+          六态结果：通过（符合预期）、失败（不符合 PRD 或已确认预期 EXP）、部分覆盖（仅完成部分目标断言）、阻塞（前置条件不满足）、未执行（尚未执行或本轮暂缓）、待确认（缺少明确判定依据）。
           <span v-if="detail.coverageCounts.mixed">旧报告中的“阻塞／未覆盖”未细分，请查看逐项说明。</span>
         </div>
         <div class="filter-bar">
@@ -68,13 +68,14 @@
               <tr>
                 <th style="width: 118px">用例</th>
                 <th style="width: 108px">结果</th>
+                <th v-if="hasExpectationSource" style="width: 150px">预期来源</th>
                 <th v-if="hasSummary">实测范围、缺口与处理建议</th>
                 <th :style="hasSummary ? 'width: 280px' : undefined">关联证据</th>
               </tr>
             </thead>
             <tbody>
               <tr v-if="filteredRows.length === 0">
-                <td :colspan="hasSummary ? 4 : 3" class="empty-cell">
+                <td :colspan="colSpan" class="empty-cell">
                   无匹配的用例项，请放宽筛选条件
                 </td>
               </tr>
@@ -86,6 +87,12 @@
                   <span class="badge" :class="statusTone(row.normalizedStatus)">
                     {{ row.result }}
                   </span>
+                </td>
+                <td v-if="hasExpectationSource" class="source-cell mono">
+                  <span v-if="row.expectationSource" class="source-pill">
+                    {{ row.expectationSource }}
+                  </span>
+                  <span v-else class="muted-dash">—</span>
                 </td>
                 <td v-if="hasSummary" class="summary-cell">
                   {{ row.summary }}
@@ -226,18 +233,25 @@ const hasSummary = computed(() =>
   props.detail.coverageRows.some((r) => r.summary.trim().length > 0 || Boolean(r.followUps?.length)),
 );
 
+const hasExpectationSource = computed(() =>
+  props.detail.coverageRows.some((r) => Boolean(r.expectationSource?.trim())),
+);
+
+const colSpan = computed(
+  () => 3 + (hasExpectationSource.value ? 1 : 0) + (hasSummary.value ? 1 : 0),
+);
+
 const statusFilters = computed(() => {
   const c = props.detail.coverageCounts;
   const list: Array<{ key: "all" | NormalizedCaseStatus; label: string; count: number }> = [
     { key: "all", label: "全部", count: c.total },
     { key: "fail", label: "失败", count: c.fail },
   ];
+  if (c.partial > 0) list.push({ key: "partial", label: "部分覆盖", count: c.partial });
   if (c.blocked > 0) list.push({ key: "blocked", label: "阻塞", count: c.blocked });
   if (c.untested > 0) list.push({ key: "untested", label: "未执行", count: c.untested });
   if (c.pending > 0) list.push({ key: "pending", label: "待确认", count: c.pending });
   if (c.mixed > 0) list.push({ key: "mixed", label: "旧版未细分", count: c.mixed });
-  if (c.partial > 0) list.push({ key: "partial", label: "部分覆盖", count: c.partial });
-  if (c.deviated > 0) list.push({ key: "deviated", label: "偏离预期", count: c.deviated });
   list.push({ key: "pass", label: "通过", count: c.pass });
   return list;
 });
@@ -280,6 +294,7 @@ const filteredRows = computed(() => {
       !r.caseId.toLowerCase().includes(q) &&
       !r.summary.toLowerCase().includes(q) &&
       !r.result.toLowerCase().includes(q) &&
+      !(r.expectationSource ?? "").toLowerCase().includes(q) &&
       !r.followUps?.some(item => Object.values(item).join(" ").toLowerCase().includes(q))
     ) {
       return false;
@@ -295,8 +310,9 @@ const nonMatrixSections = computed(() =>
 function statusTone(s: NormalizedCaseStatus): string {
   if (s === "pass") return "pass";
   if (s === "fail") return "fail";
-  if (s === "partial") return "accent";
-  if (["blocked", "untested", "pending", "mixed", "deviated"].includes(s)) return "warn";
+  if (s === "partial") return "warn";
+  if (s === "blocked" || s === "mixed") return "warn";
+  if (s === "pending") return "accent";
   return "";
 }
 
@@ -431,6 +447,25 @@ function onMarkdownClick(e: MouseEvent) {
   font-size: 13px;
   line-height: 1.5;
   color: var(--ink-primary);
+}
+
+.source-cell {
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
+.source-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  color: var(--ink-secondary);
+  line-height: 1.4;
+}
+
+.muted-dash {
+  color: var(--ink-muted);
 }
 
 .empty-cell {

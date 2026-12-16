@@ -308,7 +308,6 @@ SQL 仅生成未执行。
       untested: 0,
       pending: 0,
       mixed: 0,
-      deviated: 0,
       other: 0,
     });
 

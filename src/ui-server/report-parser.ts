@@ -9,7 +9,6 @@ export type NormalizedCaseStatus =
   | "untested"
   | "pending"
   | "mixed"
-  | "deviated"
   | "other";
 
 export type CaseLayer = "unit" | "smoke" | "api" | "ui" | "vis" | "other";
@@ -24,6 +23,7 @@ export interface CoverageMatrixRow {
   layer: CaseLayer;
   result: string;
   normalizedStatus: NormalizedCaseStatus;
+  expectationSource?: string;
   followUps?: Array<{ reason: string; owner: string; next: string; done: string }>;
   summary: string;
   evidenceLinks: EvidenceLinkRef[];
@@ -39,7 +39,6 @@ export interface CoverageCounts {
   untested: number;
   pending: number;
   mixed: number;
-  deviated: number;
   other: number;
 }
 
@@ -106,13 +105,12 @@ export interface RoundAttachmentItem {
 
 export function normalizeCaseStatus(raw: string): NormalizedCaseStatus {
   const s = raw.replace(/\*/g, "").trim();
-  if (/失败|不通过|fail/i.test(s)) return "fail";
+  if (/失败|不通过|偏离|fail|deviat/i.test(s)) return "fail";
   if (/部分覆盖|部分通过|partial/i.test(s)) return "partial";
   if (/阻塞\s*[／/]\s*未覆盖/.test(s)) return "mixed";
   if (/待确认|pending/i.test(s)) return "pending";
   if (/阻塞|block/i.test(s)) return "blocked";
   if (/未覆盖|未执行|未测|暂缓|untested|skip/i.test(s)) return "untested";
-  if (/偏离|deviat/i.test(s)) return "deviated";
   if (/通过|pass/i.test(s)) return "pass";
   return "other";
 }
@@ -137,7 +135,6 @@ export function computeCoverageCounts(rows: CoverageMatrixRow[]): CoverageCounts
     untested: 0,
     pending: 0,
     mixed: 0,
-    deviated: 0,
     other: 0,
   };
   for (const r of rows) {
@@ -261,6 +258,7 @@ export function parseCoverageMatrixFromMarkdown(
   const headers = splitMarkdownRow(tableLines[0]!);
   const layerColIdx = headers.findIndex((h) => /层级/.test(h));
   const resultColIdx = headers.findIndex((h) => /结果|状态/.test(h));
+  const sourceColIdx = headers.findIndex((h) => /预期来源|预期依据/.test(h));
   const evidenceColIdx = headers.findIndex((h) => /证据/.test(h));
 
   const rows: CoverageMatrixRow[] = [];
@@ -272,6 +270,10 @@ export function parseCoverageMatrixFromMarkdown(
     const layerCell = layerColIdx >= 0 ? (cells[layerColIdx] ?? "") : "";
     const resultCell =
       resultColIdx >= 0 ? (cells[resultColIdx] ?? "") : (cells[1] ?? "");
+    const sourceCell =
+      sourceColIdx >= 0
+        ? (cells[sourceColIdx] ?? "").replace(/\*\*/g, "").trim()
+        : "";
     const evidenceCell =
       evidenceColIdx >= 0
         ? (cells[evidenceColIdx] ?? "")
@@ -283,6 +285,7 @@ export function parseCoverageMatrixFromMarkdown(
         idx !== 0 &&
         idx !== layerColIdx &&
         idx !== resultColIdx &&
+        idx !== sourceColIdx &&
         idx !== evidenceColIdx,
     );
 
@@ -291,6 +294,9 @@ export function parseCoverageMatrixFromMarkdown(
       layer: inferCaseLayer(caseId, layerCell),
       result: resultCell.replace(/\*/g, "").trim(),
       normalizedStatus: normalizeCaseStatus(resultCell),
+      ...(sourceCell && !/^[-—]+$/.test(sourceCell)
+        ? { expectationSource: sourceCell }
+        : {}),
       summary: summaryCells.join(" · "),
       evidenceLinks,
       rawCells: cells,
@@ -317,6 +323,8 @@ export function parseCoverageFromCaseResultsJson(
         layer?: string;
         status?: string;
         result?: string;
+        expectationSource?: string;
+        source?: string;
         actualAndGaps?: string;
         summary?: string;
         notes?: string;
@@ -354,11 +362,18 @@ export function parseCoverageFromCaseResultsJson(
         }
       }
 
+      const expectationSource = (
+        c.expectationSource ??
+        c.source ??
+        ""
+      ).trim();
+
       rows.push({
         caseId,
         layer: inferCaseLayer(caseId, c.layer),
         result: statusText,
         normalizedStatus: normalizeCaseStatus(statusText),
+        ...(expectationSource ? { expectationSource } : {}),
         summary,
         evidenceLinks,
         rawCells: [caseId, statusText, summary],

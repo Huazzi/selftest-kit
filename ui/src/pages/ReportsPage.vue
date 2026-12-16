@@ -221,10 +221,6 @@
                 <span v-if="detail.coverageCounts.untested" class="kpi-warn">{{ detail.coverageCounts.untested }} 未执行</span>
                 <span v-if="detail.coverageCounts.pending" class="kpi-warn">{{ detail.coverageCounts.pending }} 待确认</span>
                 <span v-if="detail.coverageCounts.mixed" class="kpi-warn">{{ detail.coverageCounts.mixed }} 未细分</span>
-                <template v-if="detail.coverageCounts.deviated > 0">
-                  <span class="kpi-sep">/</span>
-                  <span class="kpi-warn">{{ detail.coverageCounts.deviated }} 偏离</span>
-                </template>
               </button>
 
               <span
@@ -711,13 +707,13 @@ const renderedCharter = computed(() => {
 
 const warningCount = computed(() => {
   const c = detail.value?.coverageCounts;
-  return c ? c.blocked + c.untested + c.pending + c.mixed + c.deviated : 0;
+  return c ? c.blocked + c.untested + c.pending + c.mixed : 0;
 });
 
 const coverageBarTitle = computed(() => {
   const c = detail.value?.coverageCounts;
   if (!c) return "";
-  return `共 ${c.total} 项：通过 ${c.pass} / 部分覆盖 ${c.partial} / 阻塞 ${c.blocked} / 未执行 ${c.untested} / 待确认 ${c.pending} / 未细分 ${c.mixed} / 偏离 ${c.deviated} / 失败 ${c.fail}`;
+  return `共 ${c.total} 项：通过 ${c.pass} / 失败 ${c.fail} / 部分覆盖 ${c.partial} / 阻塞 ${c.blocked} / 未执行 ${c.untested} / 待确认 ${c.pending}${c.mixed ? ` / 未细分 ${c.mixed}` : ""}`;
 });
 
 const roundsWithPhaseBreakdown = computed(() =>

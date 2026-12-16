@@ -22,7 +22,7 @@
 | `LOAD_AUTH(role)` | 若 Playwright MCP 启动参数已绑定角色对应的 `--storage-state <state_file>`，直接访问 `verify_url` 校验未跳登录页；若切换多角色，按项目配置的登录态文件或测试账号重新建立会话，**严禁在日志/报告中输出密码与 Cookie**。 |
 | `NAVIGATE(url)` | 基于 `env.frontend_base_url` 调用 `browser_navigate` 打开目标页，随后用 `browser_snapshot` 读取无障碍树结构。 |
 | `INTERACT(step)` | 使用 `browser_snapshot` 返回的元素 `ref` 执行 `browser_click`、`browser_type`、`browser_fill_form`、`browser_select_option` 等；写操作文本字段尽量带上 `runId`。 |
-| `ASSERT_DOM(expect)` | 基于 `browser_snapshot` 文本与节点状态机械比对预期；偏离已确认预期只报“偏离 EXP-xxx”，不改预期。 |
+| `ASSERT_DOM(expect)` | 基于 `browser_snapshot` 文本与节点状态机械比对预期；不符合已确认预期统一记「失败」并在预期来源注明 `EXP-xxx`，不擅自改预期。 |
 | `CHECK_HEALTH()` | 关键导航和提交后调用 `browser_console_messages` 与 `browser_network_requests`，检查 console error、未捕获异常以及 4xx/5xx 请求并保存摘要至 `evidence/<round>/`。 |
 | `CAPTURE_EVIDENCE(name, annotate)` | 调用 `browser_take_screenshot` 保存至 `<runDir>/evidence/<round>/<name>.png`（并在报告中写明相对路径与检查要点）。 |
 | `RECORD_METRICS()` | 每次关键 UI 操作/恢复后调用 `selftest run log-step --run <runId> --round <R<n>> --phase <prep\|exec\|evidence\|recover> --driver playwright-mcp --action "<摘要>" --ok <true\|false> --duration-ms <ms>`，阶段 4 运行 `selftest run metrics --run <runId> --round <R<n>> --from-log` 统一汇总。 |

@@ -341,7 +341,9 @@ export const ExpectationItemSchema = z.object({
     .object({
       run: z.string().min(1),
       round: z.string().min(1),
-      result: z.enum(["pass", "fail", "deviated"]),
+      result: z
+        .enum(["pass", "fail", "deviated"])
+        .transform((v) => (v === "deviated" ? "fail" : v)),
     })
     .optional(),
 });

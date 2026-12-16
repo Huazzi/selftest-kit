@@ -19,7 +19,7 @@ description: Use when a developer asks to run pre-QA local self-testing on a req
 3. **只测测试环境**：业务测试只针对 `selftest/config.yaml` 中配置的 `env.frontend_base_url` 与 `env.api_base_url`，严禁以任何生产地址为测试目标（允许测试环境正常的 SSO 登录跳转与页面静态资源加载）。
 4. **禁止修改业务与单测 + 单测默认移出主流程**：阶段 0–4 严禁修改任何业务源码、`src/test/` 已有单测或断言；发现缺陷只记录并附证据，绝不擅自修复。**默认不执行代码层单测（`mvn test` / `vitest`）**，仅当 `config.yaml` 显式开启 `backend.run_unit_tests: true` 或用户在闸门 1 明确要求时才作为可选前置检查。
 5. **数据库只读 + 写操作必登记**：只读查询测试库；所有通过 UI 或接口触发的写操作，名称/备注类字段尽量带上 `runId`，并在写入成功后**立即**调用 `selftest record add` 登记实际记录 ID（含通过 DBHub 顺外键查到的子表/级联记录）；不在登记范围内的记录严禁改删。
-6. **证据优先 + 脱敏**：每条“通过/失败/偏离”结论必须附语义化命名的相对证据链接（禁用 `[1][2]`）；禁止输出账号密码/Token/Cookie，出报告前必跑 `selftest evidence verify --run <runId> --round <R1>`（递归核查主报告及 `details-R<n>.md` 等引用明细中的所有证据并同步脱敏扫描）。主观页面布局/观感只记为「探索发现」，不计入通过/失败。
+6. **证据优先 + 脱敏**：每条“通过/失败”结论必须附语义化命名的相对证据链接（禁用 `[1][2]`）；禁止输出账号密码/Token/Cookie，出报告前必跑 `selftest evidence verify --run <runId> --round <R1>`（递归核查主报告及 `details-R<n>.md` 等引用明细中的所有证据并同步脱敏扫描）。主观页面布局/观感只记为「探索发现」，不计入通过/失败。
 7. **不可跳过两道人工闸门**：
    - **闸门 1（阶段 1 完成后）**：通过 `selftest charter lint` 后输出 `charter.md` 并**暂停**，高亮呈现未覆盖需求点、`needs_review` 和「待确认」项，等待研发确认后再执行。
    - **闸门 2（阶段 4 完成后）**：输出产品视角主报告 `report-R<n>.md`（重路径附 `details-R<n>.md`）与 `cleanup-R<n>.sql` 并**暂停**，等待研发审报告、手工执行清理 SQL。
