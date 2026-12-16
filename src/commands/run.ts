@@ -5,6 +5,7 @@ import {
   resolveTargetRepos,
 } from "../core/config.js";
 import { getCurrentBranch, getHeadCommit } from "../core/git.js";
+import { computePrdFingerprints } from "../core/prd-fingerprint.js";
 import {
   addRoundAmendment,
   compareRounds,
@@ -22,7 +23,9 @@ import {
   StepPhaseSchema,
 } from "../core/schemas.js";
 import {
+  activityNames,
   appendStepLog,
+  computeRoundPace,
   readStepLog,
   summarizeStepLog,
 } from "../core/step-log.js";
@@ -47,6 +50,12 @@ function collectGitMetadata(loaded: LoadedConfig): {
   repoCommits?: Record<string, string>;
 } {
   const targets = resolveTargetRepos(loaded);
+  if (targets.length === 0) {
+    return {
+      branch: "blackbox",
+      commit: "none",
+    };
+  }
   if (targets.length === 1 && targets[0]?.role === "single") {
     return {
       branch: getCurrentBranch(targets[0].path),
@@ -98,6 +107,7 @@ export function runStartCommand(params: {
   title?: string;
   branch?: string;
   driver?: string;
+  prdPaths?: string[];
 }) {
   const loaded = loadConfig(params.cwd, {
     configPath: params.configPath,
@@ -108,6 +118,10 @@ export function runStartCommand(params: {
   const browserDriver =
     parseDriver(params.driver) ??
     (loaded.config.browser.enabled ? loaded.config.browser.driver : undefined);
+  const prdFingerprints =
+    params.prdPaths && params.prdPaths.length > 0
+      ? computePrdFingerprints(params.prdPaths, params.cwd)
+      : undefined;
 
   return startRun({
     runsDir,
@@ -119,6 +133,7 @@ export function runStartCommand(params: {
     repoCommits: gitMeta.repoCommits,
     env: deriveEnvLabel(loaded.config.env),
     browserDriver,
+    prdFingerprints,
   });
 }
 
@@ -128,6 +143,7 @@ export function runNextRoundCommand(params: {
   workspaceRoot?: string;
   runId: string;
   driver?: string;
+  prdPaths?: string[];
 }) {
   const loaded = loadConfig(params.cwd, {
     configPath: params.configPath,
@@ -136,6 +152,10 @@ export function runNextRoundCommand(params: {
   const runsDir = join(loaded.workspaceRoot, "runs");
   const gitMeta = collectGitMetadata(loaded);
   const browserDriver = parseDriver(params.driver);
+  const prdFingerprints =
+    params.prdPaths && params.prdPaths.length > 0
+      ? computePrdFingerprints(params.prdPaths, params.cwd)
+      : undefined;
 
   return nextRound({
     runsDir,
@@ -143,6 +163,7 @@ export function runNextRoundCommand(params: {
     commit: gitMeta.commit,
     repoCommits: gitMeta.repoCommits,
     browserDriver,
+    prdFingerprints,
   });
 }
 
@@ -160,6 +181,28 @@ export function runStatusCommand(params: {
   const runDir = findRunDir(runsDir, params.runId);
   const runFile = loadRunFile(runDir);
   return { runDir, runFile };
+}
+
+export function runPaceCommand(params: Parameters<typeof runStatusCommand>[0] & {
+  round: string;
+  targetMin?: number;
+}) {
+  const { runDir, runFile } = runStatusCommand(params);
+  const round = runFile.rounds.find(r => r.round === params.round);
+  if (!round) throw new CliError("Unknown round", 2);
+  if (
+    params.targetMin !== undefined &&
+    (!Number.isInteger(params.targetMin) || params.targetMin < 5 || params.targetMin > 120)
+  ) {
+    throw new CliError("Expected --target-min to be an integer between 5 and 120 (recommended: 15 or 30)", 2);
+  }
+  const steps = readStepLog(runDir, params.round);
+  const pace = computeRoundPace(steps, {
+    live: round.status === "open",
+    targetMin: params.targetMin,
+  });
+  if (!pace) throw new CliError("Need a step log with valid timestamps", 1);
+  return pace;
 }
 
 export function runMetricsCommand(params: {
@@ -228,6 +271,8 @@ export function runLogStepCommand(params: {
   round: string;
   phase: string;
   action: string;
+  activity?: boolean;
+  targetMin?: number;
   ok: boolean;
   durationMs: number;
   driver?: string;
@@ -240,6 +285,12 @@ export function runLogStepCommand(params: {
       `Invalid --phase "${params.phase}". Expected: prep | exec | evidence | recover`,
       2,
     );
+  }
+  if (
+    params.targetMin !== undefined &&
+    (!Number.isInteger(params.targetMin) || params.targetMin < 5 || params.targetMin > 120)
+  ) {
+    throw new CliError("Expected --target-min to be an integer between 5 and 120", 2);
   }
   const loaded = loadConfig(params.cwd, {
     configPath: params.configPath,
@@ -256,8 +307,21 @@ export function runLogStepCommand(params: {
     );
   }
 
+  if (params.activity && !activityNames.includes(params.action)) {
+    throw new CliError("Expected activity: " + activityNames.join(", "), 2);
+  }
+  const noteParts: string[] = [];
+  if (params.targetMin !== undefined && params.activity && params.action === "start") {
+    noteParts.push(`targetMin=${params.targetMin}`);
+  }
+  if (params.note) {
+    noteParts.push(params.note);
+  }
+  const mergedNote = noteParts.length > 0 ? noteParts.join("; ") : undefined;
+
   return appendStepLog(runDir, {
     ts: new Date().toISOString(),
+    ...(params.activity ? { kind: "cmd" as const } : {}),
     round: params.round,
     phase: phaseRes.data,
     driver: parseDriver(params.driver) ?? roundObj.browserDriver,
@@ -265,7 +329,7 @@ export function runLogStepCommand(params: {
     ok: params.ok,
     durationMs: params.durationMs,
     retry: Boolean(params.retry),
-    ...(params.note ? { note: params.note } : {}),
+    ...(mergedNote ? { note: mergedNote } : {}),
   });
 }
 

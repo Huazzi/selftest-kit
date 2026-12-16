@@ -1,4 +1,8 @@
-import { loadConfig, resolveTargetRepos } from "../core/config.js";
+import {
+  loadConfig,
+  resolveEffectiveRepoMode,
+  resolveTargetRepos,
+} from "../core/config.js";
 import { analyzeDiff, type DispatchAnalysis } from "../core/diff-analyzer.js";
 import {
   type DiffFileEntry,
@@ -6,6 +10,7 @@ import {
   getDiffFiles,
   getHeadCommit,
 } from "../core/git.js";
+import type { RepoMode } from "../core/schemas.js";
 
 export interface RepoDispatchSummary {
   role: "single" | "backend" | "frontend";
@@ -17,6 +22,7 @@ export interface RepoDispatchSummary {
 }
 
 export interface DispatchCommandResult {
+  repoMode: RepoMode;
   branch: string;
   commit: string;
   baseRef: string;
@@ -35,7 +41,39 @@ export function runDispatchAnalyze(params: {
     workspaceRoot: params.workspaceRoot,
   });
 
+  const repoMode = resolveEffectiveRepoMode(loaded);
   const targets = resolveTargetRepos(loaded, params.baseRef);
+
+  // Pure black-box mode (no local repository attached)
+  if (repoMode === "none" || targets.length === 0) {
+    return {
+      repoMode: "none",
+      branch: "blackbox",
+      commit: "none",
+      baseRef: "none",
+      repos: [],
+      analysis: {
+        changeType: "none",
+        conservativeEscalation: false,
+        escalationReasons: [],
+        escalationMatchedFiles: [],
+        defaultEntry: loaded.config.browser.enabled ? "browser" : "api-tests",
+        recommendedCapabilities: {
+          api: Boolean(loaded.config.env.api_base_url),
+          db: loaded.config.database.enabled,
+          ui: loaded.config.browser.enabled,
+        },
+        summary: {
+          totalFiles: 0,
+          backendFiles: [],
+          frontendFiles: [],
+          testFiles: [],
+          otherFiles: [],
+        },
+      },
+    };
+  }
+
   const allDiffFiles: DiffFileEntry[] = [];
   const repoSummaries: RepoDispatchSummary[] = [];
 
@@ -70,6 +108,7 @@ export function runDispatchAnalyze(params: {
     : repoSummaries.map((r) => `${r.role}:${r.baseRef}`).join(" | ");
 
   return {
+    repoMode,
     branch,
     commit,
     baseRef,

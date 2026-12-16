@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { Command } from "commander";
 import { apiRequestCommand } from "./commands/api.js";
+import { charterLintCommand } from "./commands/charter.js";
 import {
   cleanupGenCommand,
   cleanupMarkCleanedCommand,
@@ -34,6 +35,7 @@ import {
   runLogStepCommand,
   runMetricsCommand,
   runNextRoundCommand,
+  runPaceCommand,
   runStartCommand,
   runStatusCommand,
 } from "./commands/run.js";
@@ -96,6 +98,8 @@ export function buildProgram(): Command {
     .option("--workspace-root <path>", "Workspace directory (default: ./selftest)")
     .option("--backend-repo <path>", "Optional backend git repo path (multi-repo mode)")
     .option("--frontend-repo <path>", "Optional frontend git repo path (multi-repo mode)")
+    .option("--blackbox", "Pure black-box mode with no local code repository (repo_mode=none)")
+    .option("--no-repo", "Alias for --blackbox (repo_mode=none)")
     .option(
       "--local-skill",
       "Install Codex skill into ./.agents/skills/selftest/ as well",
@@ -109,6 +113,7 @@ export function buildProgram(): Command {
         workspaceRoot: opts.workspaceRoot ?? g.workspaceRoot,
         backendRepo: opts.backendRepo,
         frontendRepo: opts.frontendRepo,
+        blackbox: Boolean(opts.blackbox || opts.repo === false),
         localSkill: Boolean(opts.localSkill),
         force: Boolean(opts.force),
       });
@@ -257,6 +262,7 @@ export function buildProgram(): Command {
     .option("--driver <driver>", "Override browser driver (agent-browser | playwright-mcp | ego-browser)")
     .option("--ego-profile <profileId>", "Override ego-browser profile ID for this check")
     .option("--allow-headed-mismatch", "Explicitly allow Playwright MCP headless/headed mismatch (only for approved CAPTCHA/debugging)")
+    .option("--prd-url <url>", "Optional PRD URL(s) (e.g. Feishu/Lark doc link) to check access before Stage 1", collectOption, [])
     .option("--skip-http", "Skip live HTTP health check probe")
     .action(async (opts, cmd) => {
       const g = getGlobalOpts(cmd);
@@ -280,6 +286,7 @@ export function buildProgram(): Command {
         driverOverride: opts.driver,
         egoProfileOverride: opts.egoProfile,
         allowHeadedMismatch: Boolean(opts.allowHeadedMismatch),
+        prdUrls: opts.prdUrl,
         skipHttp: Boolean(opts.skipHttp),
       });
 
@@ -355,6 +362,7 @@ export function buildProgram(): Command {
     .option("--title <title>", "Human-readable requirement title for charter.md")
     .option("--branch <branch>", "Override detected git branch")
     .option("--driver <driver>", "Browser driver for R1 (agent-browser | playwright-mcp | ego-browser)")
+    .option("--prd <path>", "Local PRD file/directory path(s) to fingerprint in run.json", collectOption, [])
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = runStartCommand({
@@ -365,6 +373,7 @@ export function buildProgram(): Command {
         title: opts.title,
         branch: opts.branch,
         driver: opts.driver,
+        prdPaths: opts.prd,
       });
       emitResult(
         res,
@@ -379,6 +388,7 @@ export function buildProgram(): Command {
     .description("Open next round (R2, R3...) under an existing runId")
     .requiredOption("--run <runId>", "Existing runId")
     .option("--driver <driver>", "Browser driver for this round (useful for A/B bake-off)")
+    .option("--prd <path>", "Local PRD file/directory path(s) to fingerprint for this round", collectOption, [])
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = runNextRoundCommand({
@@ -387,6 +397,7 @@ export function buildProgram(): Command {
         workspaceRoot: g.workspaceRoot,
         runId: opts.run,
         driver: opts.driver,
+        prdPaths: opts.prd,
       });
       emitResult(
         res,
@@ -417,6 +428,29 @@ export function buildProgram(): Command {
               .join(", ")}`,
             `Registered records: ${r.runFile.records.length} | Unregistered: ${r.runFile.unregistered.length}`,
           ].join("\n"),
+        g.json,
+      );
+    });
+
+  runCmd
+    .command("pace")
+    .description("Read execution budget and step-log timeline without updating the run")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round")
+    .option("--target-min <n>", "Target minutes (5-120; defaults to start marker or 30)")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const targetMin =
+        opts.targetMin !== undefined
+          ? parseIntOpt(opts.targetMin, "--target-min")
+          : undefined;
+      const res = runPaceCommand({ ...g, runId: opts.run, round: opts.round, targetMin });
+      emitResult(
+        res,
+        (r) =>
+          `${r.live ? "Live" : "Logged"}: ${r.elapsedSec.toFixed(1)}s / ${r.targetSec}s · ${r.action}${
+            r.externalWaitSec > 0 ? ` (excluded external wait: ${r.externalWaitSec.toFixed(1)}s)` : ""
+          } · unaccounted in log: ${r.timeline.unaccountedSec.toFixed(1)}s`,
         g.json,
       );
     });
@@ -489,6 +523,8 @@ export function buildProgram(): Command {
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--phase <phase>", "Step phase: prep | exec | evidence | recover", "exec")
     .requiredOption("--action <summary>", "Short action summary")
+    .option("--activity", "Non-UI interval ending now: --action start|db|fixture|recovery|external|analysis|report")
+    .option("--target-min <n>", "With --activity --action start: persist round target budget (5-120 min) for automatic pace hints")
     .option("--ok <bool>", "Whether the step succeeded (true|false)", "true")
     .option("--duration-ms <n>", "Duration in milliseconds", "0")
     .option("--driver <driver>", "Browser driver (agent-browser | playwright-mcp | ego-browser)")
@@ -505,6 +541,11 @@ export function buildProgram(): Command {
         round: opts.round,
         phase: opts.phase,
         action: opts.action,
+        activity: Boolean(opts.activity),
+        targetMin:
+          opts.targetMin !== undefined
+            ? parseIntOpt(opts.targetMin, "--target-min")
+            : undefined,
         ok: okBool,
         durationMs: parseIntOpt(opts.durationMs, "--duration-ms"),
         driver: opts.driver,
@@ -589,6 +630,14 @@ export function buildProgram(): Command {
       });
       if (g.json) {
         process.stderr.write(`${JSON.stringify(res, null, 2)}\n`);
+      } else if (res.pace && res.pace.action !== "continue") {
+        process.stderr.write(
+          `[selftest pace] ${res.pace.elapsedMin}/${res.pace.targetMin}min -> ${res.pace.action} (remaining ${res.pace.remainingMin}min${
+            res.pace.externalWaitMin > 0
+              ? `, excluded external wait ${res.pace.externalWaitMin}min`
+              : ""
+          })\n`,
+        );
       }
       if (res.exitCode !== 0) {
         process.exitCode = res.exitCode;
@@ -719,6 +768,51 @@ export function buildProgram(): Command {
       );
     });
 
+  // --- charter ---
+  const charterCmd = program
+    .command("charter")
+    .description("Validate PRD-driven charter.md traceability and expectation sources");
+
+  charterCmd
+    .command("lint")
+    .description("Mechanically lint charter.md before Human Gate 1 (checks REQ coverage, forbids empty/source-code expectations)")
+    .requiredOption("--run <runId>", "Target runId")
+    .option("--target-min <n>", "Target budget minutes (5-120) for core-scope budget check")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = charterLintCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        targetMin:
+          opts.targetMin !== undefined
+            ? parseIntOpt(opts.targetMin, "--target-min")
+            : undefined,
+      });
+      emitResult(
+        res,
+        (r) =>
+          [
+            `Charter Lint: ${r.ok ? "PASS" : "FAIL"} (${r.charterPath})`,
+            `  PRD Requirements: ${r.coveredReqs.length}/${r.totalReqs} mapped${
+              r.uncoveredReqs.length > 0
+                ? ` (uncovered: ${r.uncoveredReqs.join(", ")})`
+                : ""
+            }`,
+            `  Cases: ${r.totalCases} | Pending Confirm (待确认): ${r.pendingConfirmCases.length}`,
+            ...(r.plan ? [`  Core (target ${r.plan.targetMin}m): ${r.plan.coreGroups.length} groups, ${r.plan.coreCasesCount} cases, ${r.plan.coreReqs.length} REQs mapped | Outside core: ${r.plan.outsideCoreReqs.join(", ") || "-"}`] : []),
+            `  Dimensions: FUNC=${r.dimensionCounts.FUNC}, RULE=${r.dimensionCounts.RULE}, ERR=${r.dimensionCounts.ERR}, VIEW=${r.dimensionCounts.VIEW}, CONS=${r.dimensionCounts.CONS}`,
+            ...r.errors.map((e) => `  [ERROR:${e.code}] ${e.message}`),
+            ...r.warnings.map((w) => `  [WARN:${w.code}] ${w.message}`),
+          ].join("\n"),
+        g.json,
+      );
+      if (!res.ok) {
+        process.exitCode = 1;
+      }
+    });
+
   // --- expect ---
   const expectCmd = program
     .command("expect")
@@ -726,9 +820,10 @@ export function buildProgram(): Command {
 
   expectCmd
     .command("check")
-    .description("Check confirmed expectations against git diff invalidation rules")
+    .description("Check confirmed expectations against git diff, requirement version, and PRD fingerprints")
     .option("--base <ref>", "Git base ref (default from config.yaml)")
     .option("--req-version <ver>", "Current requirement version to compare against")
+    .option("--prd <path>", "Local PRD file/directory path(s) to check fingerprint invalidation", collectOption, [])
     .option("--dry-run", "Do not persist needs_review transitions")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
@@ -738,6 +833,7 @@ export function buildProgram(): Command {
         workspaceRoot: g.workspaceRoot,
         baseRef: opts.base,
         requirementVersion: opts.reqVersion,
+        prdPaths: opts.prd,
         dryRun: Boolean(opts.dryRun),
       });
       emitResult(
@@ -1008,6 +1104,15 @@ export function buildProgram(): Command {
               ? [`  [VARS] Captured: ${r.capturedKeys.join(", ")}`]
               : []),
             ...(r.evidencePath ? [`  [EVIDENCE] ${r.evidencePath}`] : []),
+            ...(r.pace
+              ? [
+                  `  [PACE] ${r.pace.elapsedMin}/${r.pace.targetMin}min -> ${r.pace.action} (remaining ${r.pace.remainingMin}min${
+                    r.pace.externalWaitMin > 0
+                      ? `, excluded external wait ${r.pace.externalWaitMin}min`
+                      : ""
+                  })`,
+                ]
+              : []),
           ].join("\n"),
         g.json,
       );
@@ -1097,6 +1202,7 @@ export function buildProgram(): Command {
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--report <file>", "Optional report filename inside runDir (default: report-<round>.md)")
+    .option("--require-actions", "Require a matrix and actionable follow-ups for every unfinished case")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = evidenceVerifyCommand({
@@ -1106,6 +1212,7 @@ export function buildProgram(): Command {
         runId: opts.run,
         round: opts.round,
         reportFile: opts.report,
+        requireActions: Boolean(opts.requireActions),
       });
       emitResult(
         res,

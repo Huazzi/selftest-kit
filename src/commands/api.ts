@@ -18,7 +18,13 @@ import {
 import { loadConfig } from "../core/config.js";
 import { addRecord, findRunDir, loadRunFile } from "../core/run-store.js";
 import { StepPhaseSchema } from "../core/schemas.js";
-import { appendStepLog } from "../core/step-log.js";
+import {
+  appendStepLog,
+  buildPaceHint,
+  computeRoundPace,
+  type PaceHint,
+  readStepLog,
+} from "../core/step-log.js";
 import { atomicWriteFile, ensureDir } from "../utils/fs.js";
 import { CliError } from "../utils/output.js";
 
@@ -108,6 +114,7 @@ export interface ApiRequestCommandResult {
   };
   capturedKeys: string[];
   responseBody: unknown;
+  pace?: PaceHint;
 }
 
 function parseHeaderPairs(rawHeaders: string[] = []): Record<string, string> {
@@ -468,6 +475,7 @@ export async function apiRequestCommand(
   const ok = !sessionExpired && assertionsPassed;
 
   // Record in step-log with kind="api" (does not pollute UI step counts!)
+  let pace: PaceHint | undefined;
   if (runDir && params.round) {
     appendStepLog(runDir, {
       ts: startedAt,
@@ -483,6 +491,17 @@ export async function apiRequestCommand(
       retry: false,
       ...(sessionExpired ? { note: "session expired" } : {}),
     });
+    try {
+      const rf = loadRunFile(runDir);
+      const roundObj = rf.rounds.find((r) => r.round === params.round);
+      const entries = readStepLog(runDir, params.round);
+      const computed = computeRoundPace(entries, {
+        live: roundObj ? roundObj.status === "open" : true,
+      });
+      if (computed) pace = buildPaceHint(computed);
+    } catch {
+      // Non-fatal pace hint
+    }
   }
 
   return {
@@ -495,5 +514,6 @@ export async function apiRequestCommand(
     ...(ledger ? { ledger } : {}),
     capturedKeys,
     responseBody: evidenceBody,
+    ...(pace ? { pace } : {}),
   };
 }

@@ -60,6 +60,7 @@ export function runInit(params: {
   workspaceRoot?: string;
   backendRepo?: string;
   frontendRepo?: string;
+  blackbox?: boolean;
   localSkill?: boolean;
   force?: boolean;
 }): InitResult {
@@ -101,7 +102,17 @@ export function runInit(params: {
     ? `./${relative(params.cwd, workspaceRoot) || "selftest"}`
     : workspaceRoot;
 
-  let reposBlock = `  # 【可选】前后端分离双仓库模式（在父目录 init 时启用；单仓库留空即可）
+  const inGitRepo = isGitRepo(params.cwd);
+  const explicitMulti = Boolean(params.backendRepo || params.frontendRepo);
+  const repoMode: "none" | "single" | "multi" = params.blackbox
+    ? "none"
+    : explicitMulti
+      ? "multi"
+      : inGitRepo
+        ? "single"
+        : "none";
+
+  let reposBlock = `  # 【可选】前后端分离双仓库模式（repo_mode 为 multi 时填写；纯黑盒 none 或单仓 single 留空）
   # repos:
   #   backend:
   #     path: ./backend-springboot
@@ -110,7 +121,7 @@ export function runInit(params: {
   #     path: ./frontend-vue
   #     base_branch: origin/main`;
 
-  if (params.backendRepo || params.frontendRepo) {
+  if (repoMode === "multi") {
     const lines = ["  repos:"];
     if (params.backendRepo) {
       lines.push(
@@ -132,6 +143,7 @@ export function runInit(params: {
   writeFromTemplate("config.yaml.tmpl", join(workspaceRoot, "config.yaml"), {
     "{{PROJECT_NAME}}": projectName,
     "{{WORKSPACE_ROOT}}": relWorkspace,
+    "{{REPO_MODE}}": repoMode,
     "{{REPOS_BLOCK}}": reposBlock,
     "{{E2E_OUTPUT_DIR}}": `${relWorkspace}/e2e`,
   });

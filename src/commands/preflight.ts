@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { inspectBackendBuildEnv } from "../core/build-env.js";
 import {
   loadConfig,
+  resolveEffectiveRepoMode,
   resolvePathFromRepo,
   resolveTargetRepos,
 } from "../core/config.js";
@@ -248,6 +249,8 @@ export async function runPreflight(params: {
   hasEgoBrowserOverride?: boolean;
   localChromeOverride?: string | null;
   hasMvnOverride?: boolean;
+  prdUrls?: string[];
+  larkCliChecker?: () => { ok: boolean; detail: string };
 }): Promise<PreflightResult> {
   const loaded = loadConfig(params.cwd, {
     configPath: params.configPath,
@@ -281,6 +284,26 @@ export async function runPreflight(params: {
     });
   }
 
+  // 1b. Report effective repository mode & verify at least one target URL is configured
+  const repoMode = resolveEffectiveRepoMode(loaded);
+  checks.push({
+    name: "repo.mode",
+    ok: true,
+    detail:
+      repoMode === "none"
+        ? "Pure black-box mode (repo_mode=none, no local code repository required)"
+        : `Repository mode: ${repoMode}`,
+  });
+
+  if (!config.env.frontend_base_url && !config.env.api_base_url) {
+    checks.push({
+      name: "env.target_configured",
+      ok: false,
+      detail:
+        "Neither env.frontend_base_url nor env.api_base_url is configured in selftest/config.yaml.",
+    });
+  }
+
   // 2. Service health check when api or ui requested (unless --skip-http)
   const needsService =
     params.capabilities.includes("api") || params.capabilities.includes("ui");
@@ -306,19 +329,28 @@ export async function runPreflight(params: {
     }
   }
 
-  // 3.5. Lightweight backend build environment check (when api requested)
+  // 3.5. Backend build environment check — ONLY when backend.run_unit_tests is explicitly enabled!
   if (params.capabilities.includes("api")) {
     const targets = resolveTargetRepos(loaded);
     const backendTarget =
       targets.find((t) => t.role === "backend") ??
       targets.find((t) => t.role === "single");
-    if (backendTarget) {
-      const buildChecks = inspectBackendBuildEnv({
-        backendRepoPath: backendTarget.path,
-        testCmd: config.backend.test_cmd,
-        hasMvnOverride: params.hasMvnOverride,
+    if (config.backend.run_unit_tests) {
+      if (backendTarget) {
+        const buildChecks = inspectBackendBuildEnv({
+          backendRepoPath: backendTarget.path,
+          testCmd: config.backend.test_cmd,
+          hasMvnOverride: params.hasMvnOverride,
+        });
+        checks.push(...buildChecks);
+      }
+    } else if (config.backend.test_cmd?.trim()) {
+      checks.push({
+        name: "build.unit_tests_skipped",
+        ok: true,
+        warning: true,
+        detail: `已配置 backend.test_cmd（${config.backend.test_cmd.trim()}），但 backend.run_unit_tests 默认关闭（产品黑盒测试默认不执行代码层单测）；如需开启请在 config.yaml 设置 backend.run_unit_tests: true。`,
       });
-      checks.push(...buildChecks);
     }
   }
 
@@ -646,6 +678,48 @@ export async function runPreflight(params: {
             detail: `Auth state file is not valid JSON (${statePath})`,
           });
         }
+      }
+    }
+  }
+
+  // 6. Lark / Feishu PRD document access check (fail-closed if Lark URL provided)
+  const larkUrls = (params.prdUrls ?? []).filter((u) =>
+    /(?:feishu\.cn|larkoffice\.com|larksuite\.com|doubao\.com\/(?:docx|wiki))/i.test(
+      u,
+    ),
+  );
+  if (larkUrls.length > 0) {
+    if (params.larkCliChecker) {
+      const custom = params.larkCliChecker();
+      checks.push({ name: "prd.lark_access", ...custom });
+    } else if (!hasBinary("lark-cli")) {
+      checks.push({
+        name: "prd.lark_access",
+        ok: false,
+        detail: `检测到飞书文档 PRD 链接（${larkUrls.length} 个），但本机未安装 lark-cli，Agent 无法读取飞书文档内容。请先安装并登录 lark-cli，或将飞书 PRD 导出为本地 Markdown/文本后传入（严禁在无 PRD 内容时凭空编造清单）。`,
+      });
+    } else {
+      try {
+        const out = execFileSync("lark-cli", ["auth", "status"], {
+          encoding: "utf8",
+          timeout: 5000,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        const loggedOut = /not logged in|未登录|unauthenticated|expired/i.test(out);
+        checks.push({
+          name: "prd.lark_access",
+          ok: !loggedOut,
+          detail: loggedOut
+            ? "本机 lark-cli 尚未登录或授权已过期，无法读取飞书 PRD 链接。请运行 `lark-cli auth login` 或直接粘贴/导出 PRD 文本。"
+            : `lark-cli 已就绪，可读取 ${larkUrls.length} 个飞书 PRD 链接`,
+        });
+      } catch {
+        checks.push({
+          name: "prd.lark_access",
+          ok: false,
+          detail:
+            "本机 lark-cli 登录状态检测失败，无法读取飞书 PRD 链接。请运行 `lark-cli auth login` 确认授权，或直接导出/粘贴 PRD 文本。",
+        });
       }
     }
   }

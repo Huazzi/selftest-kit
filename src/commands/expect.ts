@@ -7,6 +7,7 @@ import {
   transitionExpectationStatus,
 } from "../core/expectation-store.js";
 import { getDiffFiles } from "../core/git.js";
+import { computePrdFingerprints } from "../core/prd-fingerprint.js";
 import { ExpectationStatusSchema } from "../core/schemas.js";
 import { CliError } from "../utils/output.js";
 
@@ -16,6 +17,7 @@ export function expectCheckCommand(params: {
   workspaceRoot?: string;
   baseRef?: string;
   requirementVersion?: string;
+  prdPaths?: string[];
   dryRun?: boolean;
 }) {
   const loaded = loadConfig(params.cwd, {
@@ -34,12 +36,18 @@ export function expectCheckCommand(params: {
     }
   }
 
+  const prdFingerprints =
+    params.prdPaths && params.prdPaths.length > 0
+      ? computePrdFingerprints(params.prdPaths, params.cwd)
+      : undefined;
+
   const expectationsDir = join(loaded.workspaceRoot, "expectations");
 
   return checkExpectations({
     expectationsDir,
     diffPaths: Array.from(diffPathSet),
     requirementVersion: params.requirementVersion,
+    prdFingerprints,
     dryRun: params.dryRun,
   });
 }

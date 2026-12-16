@@ -1,6 +1,7 @@
 project:
   name: "{{PROJECT_NAME}}"
   workspace_root: "{{WORKSPACE_ROOT}}"
+  repo_mode: {{REPO_MODE}}             # none（纯黑盒无代码仓）| single（单仓库）| multi（前后端双仓库）
   base_branch: origin/main
 {{REPOS_BLOCK}}
 
@@ -11,16 +12,9 @@ env:
   # 可选：阶段 0 探活地址（留空则自动探测 api_base_url 或 frontend_base_url）
   # health_check_url: http://localhost:8080/actuator/health
 
-# 【按需】数据库只读对账（复用 Codex 用户级 DBHub MCP）
-database:
-  enabled: false
-  # source_id: test_database           # 推荐填写，锁定用户级 dbhub.toml 中的测试库
-  # mcp_server: dbhub                  # 若 DBHub 使用自定义 MCP 别名（如 chaoxing_db）时填写
-  # cleanup_table_order: []            # 【选填】兜底删表顺序（默认按 parent 关系自动推导）
-
-# 【按需】浏览器 UI 测试
+# 【主战线】浏览器 UI 黑盒测试
 browser:
-  enabled: false                       # 默认关闭
+  enabled: true                        # 产品黑盒测试默认开启
   driver: agent-browser                # UI 测试驱动（agent-browser | playwright-mcp | ego-browser）
   auth_dir: ./selftest/auth            # 身份认证信息保存的位置
   e2e_output_dir: "{{E2E_OUTPUT_DIR}}"
@@ -40,9 +34,17 @@ browser:
     #   verify_url: /dashboard
     #   expired_indicator: /login
 
-# 【按需】后端单测与保守升档规则（通常保持默认即可）
+# 【按需】数据库只读对账与清理 SQL 记账（复用 Codex 用户级 DBHub MCP）
+database:
+  enabled: false
+  # source_id: test_database           # 推荐填写，锁定用户级 dbhub.toml 中的测试库
+  # mcp_server: dbhub                  # 若 DBHub 使用自定义 MCP 别名（如 chaoxing_db）时填写
+  # cleanup_table_order: []            # 【选填】兜底删表顺序（默认按 parent 关系自动推导）
+
+# 【可选，默认关闭】代码层单测与接口文档配置（产品黑盒测试默认不跑单测）
 backend:
-  test_cmd: mvn test
+  run_unit_tests: false                # 默认关闭；仅在需要把已有单测纳入本轮自测时设为 true
+  # test_cmd: mvn test
   # test_output_dir: src/test/java
   # openapi_url: http://localhost:8080/v3/api-docs
   # escalation_globs: ["**/dto/**", "**/vo/**", "**/enums/**", "**/*Controller.java", "**/security/**"]

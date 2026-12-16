@@ -9,7 +9,13 @@ import {
   type StepPhase,
   StepPhaseSchema,
 } from "../core/schemas.js";
-import { appendStepLog } from "../core/step-log.js";
+import {
+  appendStepLog,
+  buildPaceHint,
+  computeRoundPace,
+  type PaceHint,
+  readStepLog,
+} from "../core/step-log.js";
 import { CliError } from "../utils/output.js";
 
 function sanitizeActionText(parts: string[]): string {
@@ -30,6 +36,7 @@ export interface ExecCommandResult {
   exitCode: number;
   logFile: string;
   entry: StepLogEntry;
+  pace?: PaceHint;
 }
 
 export function runExecCommand(params: {
@@ -118,9 +125,21 @@ export function runExecCommand(params: {
     ...(note ? { note } : {}),
   });
 
+  let pace: PaceHint | undefined;
+  try {
+    const entries = readStepLog(runDir, params.round);
+    const computed = computeRoundPace(entries, {
+      live: roundObj.status === "open",
+    });
+    if (computed) pace = buildPaceHint(computed);
+  } catch {
+    // Non-fatal: never block exec return on pace summary
+  }
+
   return {
     exitCode,
     logFile: logged.filePath,
     entry: logged.entry,
+    ...(pace ? { pace } : {}),
   };
 }
