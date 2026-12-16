@@ -1,0 +1,202 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { apiRequestCommand } from "../src/commands/api.js";
+import { evidenceVerifyCommand } from "../src/commands/evidence.js";
+import { runExecCommand } from "../src/commands/exec.js";
+import { runInit } from "../src/commands/init.js";
+import { runLogStepCommand, runPaceCommand, runStartCommand } from "../src/commands/run.js";
+import { lintCharterMarkdown } from "../src/core/charter-linter.js";
+import { appendStepLog, summarizeStepLog } from "../src/core/step-log.js";
+import { resolveCoverageMatrix } from "../src/ui-server/report-parser.js";
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function setup() {
+  const cwd = mkdtempSync(join(tmpdir(), "kit-pace-"));
+  dirs.push(cwd);
+  runInit({ cwd, projectName: "sample", blackbox: true });
+  const { runDir, runId } = runStartCommand({ cwd, title: "sample", slug: "sample" });
+  return { cwd, runDir, runId, round: "R1" };
+}
+
+const step = { round: "R1", phase: "exec" as const, action: "test", ok: true, retry: false };
+
+it("merges concurrent commands using API start and UI end timestamps; separates external activity", () => {
+  const data = summarizeStepLog([
+    { ...step, ts: "2026-01-01T00:00:10Z", durationMs: 10000 },
+    { ...step, ts: "2026-01-01T00:00:05Z", durationMs: 8000, kind: "api" },
+    { ...step, ts: "2026-01-01T00:02:20Z", durationMs: 7000, kind: "cmd", action: "db" },
+  ]);
+  expect(data.timeline).toMatchObject({
+    spanSec: 140, recordedSec: 20, unaccountedSec: 120,
+    gapsOver120Count: 1, gapsOver120Sec: 120, activitySec: { db: 7 },
+  });
+  expect(data.uiStepsTotal).toBe(1);
+  expect(data.apiStepsTotal).toBe(1);
+});
+
+it("does not charge pre-gate waits against the live execution target or restart on resume", () => {
+  const args = setup();
+  for (const [minutes, action] of [[75, "db"], [13, "start"], [1, "start"]] as const) {
+    appendStepLog(args.runDir, { ...step, action, kind: "cmd", durationMs: 0,
+      ts: new Date(Date.now() - minutes * 60000).toISOString() });
+  }
+  expect(runPaceCommand({ ...args, targetMin: 15 }).action).toBe("report");
+  expect(runPaceCommand({ ...args, targetMin: 30 }).action).toBe("continue");
+});
+
+it("separates core groups from mapping and rejects a pending oracle planned as core", () => {
+  const md = `## PRD 需求点
+- REQ-01
+- REQ-02
+## 业务场景
+| 用例 | 对应需求点 | 预期来源 | 执行组 | 安排 | 前提或暂缓原因 |
+| --- | --- | --- | --- | --- | --- |
+| SC-01 | REQ-01 | PRD §1 | G1 | 核心 | 教师 |
+| SC-02 | REQ-01 | PRD §1 | G1 | 核心 | 学生 |
+| SC-03 | REQ-02 | 待确认 | G2 | 待确认 | 单位不明 |`;
+  expect(lintCharterMarkdown(md)).toMatchObject({
+    ok: true, totalCases: 3, coveredReqs: ["REQ-01", "REQ-02"],
+    plan: { coreGroups: ["G1"], outsideCoreReqs: ["REQ-02"] },
+  });
+  expect(lintCharterMarkdown(md.replace("G2 | 待确认", "G2 | 核心")).ok).toBe(false);
+});
+
+it("keeps historical results and checks exact IDs, shared actions and missing owners", () => {
+  const args = setup();
+  const detailsMarkdown = `## 1. 完整覆盖矩阵
+
+| 用例 | 结果 | 证据 |
+| --- | --- | --- |
+| SC-1 入口 | 部分覆盖 | — |
+| SC-10 | 阻塞 | — |
+| SC-P-S01 | 待确认 | — |
+| SC-21 | 未执行 | — |
+| SC-22 | 阻塞／未覆盖 | — |`;
+  const reportMarkdown = `[明细](details-R1.md)
+## 3. 待补验证
+
+| 关联用例 | 原因 | 建议负责人 | 下一步 | 验收标准 |
+| --- | --- | --- | --- | --- |
+| SC-1、SC-P-S01 | 歧义 | 产品 | 核实 | 定义上限 |
+| SC-21、SC-22 | 样例 | 测试 | 创建 | 能播放 |`;
+  writeFileSync(join(args.runDir, "details-R1.md"), detailsMarkdown);
+  writeFileSync(join(args.runDir, "report-R1.md"), reportMarkdown);
+  const verify = () => evidenceVerifyCommand({ ...args, requireActions: true });
+  expect(verify().warnings).toContain("缺少完整补测建议：SC-10");
+  const supplement = (owner: string) => writeFileSync(join(args.runDir, "report-R1-actions.md"),
+    reportMarkdown.split("| SC-1、")[0] + `| SC-10 | 权限 | ${owner} | 授权 | 显示 |`);
+  supplement("—");
+  expect(verify().ok).toBe(false);
+  supplement("管理员");
+  expect(verify().ok).toBe(true);
+  const result = resolveCoverageMatrix({ ...args, reportMarkdown, detailsMarkdown, roundName: args.round });
+  expect(result.counts).toMatchObject({ partial: 1, blocked: 1, mixed: 1, pending: 1, untested: 1 });
+  expect(result.rows[1]?.followUps).toEqual([{ reason: "权限", owner: "管理员", next: "授权", done: "显示" }]);
+});
+
+it("accepts custom targetMin (5-120), excludes external waits, and returns active pace hints from exec & api request", async () => {
+  const args = setup();
+  // Start 22 minutes ago with targetMin=20 persisted on start marker
+  appendStepLog(args.runDir, {
+    ...step,
+    kind: "cmd",
+    action: "start",
+    durationMs: 0,
+    note: "targetMin=20",
+    ts: new Date(Date.now() - 22 * 60000).toISOString(),
+  });
+  // Log 15 minutes of external human waiting after start -> active elapsed is ~7m / 20m -> continue!
+  appendStepLog(args.runDir, {
+    ...step,
+    kind: "cmd",
+    action: "external",
+    durationMs: 15 * 60000,
+    ts: new Date(Date.now() - 2 * 60000).toISOString(),
+  });
+
+  // Automatically picks up targetMin=20 from start marker and deducts 15m external wait
+  const pace = runPaceCommand({ cwd: args.cwd, runId: args.runId, round: args.round });
+  expect(pace.targetMin).toBe(20);
+  expect(pace.externalWaitSec).toBeCloseTo(900, 0);
+  expect(pace.action).toBe("continue");
+
+  // Out-of-range targetMin is rejected
+  expect(() => runPaceCommand({ ...args, targetMin: 3 })).toThrow(/5 and 120/);
+  expect(() => runPaceCommand({ ...args, targetMin: 200 })).toThrow(/5 and 120/);
+
+  // runLogStepCommand persists --target-min on start marker
+  const logged = runLogStepCommand({
+    cwd: args.cwd,
+    runId: args.runId,
+    round: args.round,
+    phase: "prep",
+    action: "start",
+    activity: true,
+    targetMin: 45,
+    ok: true,
+    durationMs: 0,
+  });
+  expect(logged.entry.note).toContain("targetMin=45");
+
+  // exec returns live pace hint automatically
+  const execRes = runExecCommand({
+    cwd: args.cwd,
+    runId: args.runId,
+    round: args.round,
+    commandArgs: [process.execPath, "-e", "process.exit(0)"],
+  });
+  expect(execRes.exitCode).toBe(0);
+  expect(execRes.pace?.targetMin).toBe(20);
+  expect(execRes.pace?.externalWaitMin).toBe(15);
+  expect(execRes.pace?.action).toBe("continue");
+
+  // api request returns live pace hint automatically
+  const apiRes = await apiRequestCommand({
+    cwd: args.cwd,
+    runId: args.runId,
+    round: args.round,
+    pathOrUrl: "http://localhost:8080/ping",
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ code: 200 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+  });
+  expect(apiRes.ok).toBe(true);
+  expect(apiRes.pace?.targetMin).toBe(20);
+  expect(apiRes.pace?.action).toBe("continue");
+});
+
+it("warns CORE_SCOPE_OVER_BUDGET in charter lint when core groups exceed target budget", () => {
+  const md = `# 清单
+## 调度与测试范围
+- 执行至交付目标（闸门 1 确认后，含取证和报告）：15 分钟
+
+## PRD 需求点
+- REQ-01
+- REQ-02
+- REQ-03
+
+## 业务场景
+| 用例 | 对应需求点 | 预期来源 | 执行组 | 安排 | 前提或暂缓原因 |
+| --- | --- | --- | --- | --- | --- |
+| SC-01 | REQ-01 | PRD §1 | G1 | 核心 | 已就绪 |
+| SC-02 | REQ-02 | PRD §2 | G2 | 核心 | 已就绪 |
+| SC-03 | REQ-03 | PRD §3 | G3 | 核心 | 已就绪 |`;
+
+  const lint15 = lintCharterMarkdown(md);
+  expect(lint15.ok).toBe(true);
+  expect(lint15.plan?.targetMin).toBe(15);
+  expect(lint15.plan?.coreCasesCount).toBe(3);
+  expect(lint15.warnings.map((w) => w.code)).toContain("CORE_SCOPE_OVER_BUDGET");
+
+  // Same 3 core groups fit comfortably inside a 30-min budget (<= 5 groups)
+  const lint30 = lintCharterMarkdown(md, { targetMin: 30 });
+  expect(lint30.warnings.map((w) => w.code)).not.toContain("CORE_SCOPE_OVER_BUDGET");
+});

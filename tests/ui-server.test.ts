@@ -305,6 +305,9 @@ SQL 仅生成未执行。
       fail: 1,
       partial: 1,
       blocked: 1,
+      untested: 0,
+      pending: 0,
+      mixed: 0,
       deviated: 0,
       other: 0,
     });
