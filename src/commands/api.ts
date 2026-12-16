@@ -44,6 +44,8 @@ export interface ApiRequestParams {
   query?: string;
   headers?: string[];
   body?: string;
+  /** Structured batch creation requires successful registration and all declared captures. */
+  fixtureBody?: Record<string, unknown>;
   bodyFile?: string;
   form?: boolean;
   timeoutMs?: number;
@@ -55,6 +57,7 @@ export interface ApiRequestParams {
   recordMarker?: string;
   capture?: string[];
   pick?: string[];
+  where?: string[];
   filterRunId?: boolean;
   filterText?: string;
   maxItems?: number;
@@ -134,7 +137,7 @@ function parseHeaderPairs(rawHeaders: string[] = []): Record<string, string> {
   return out;
 }
 
-function parseCaptureSpecs(
+export function parseCaptureSpecs(
   specs: string[] = [],
 ): Array<{ name: string; path: string }> {
   return specs.map((s) => {
@@ -183,6 +186,11 @@ export async function apiRequestCommand(
     s !== undefined ? interpolateVars(s, vars) : undefined;
 
   const method = (params.method ?? "GET").trim().toUpperCase();
+  const where = params.where ?? [];
+  if (where.length && (params.pick?.length !== 1 || params.capture?.length || params.filterRunId || params.filterText ||
+      where.some(expr => !/^[\w.-]+(?:=|~).+$/.test(expr)) || (params.maxItems ?? 20) < 1)) {
+    throw new CliError("--where field=value or field~text requires one --pick array, positive --max-items and no capture or other filter", 2);
+  }
   const pathOrUrl = interp(params.pathOrUrl)!;
   const query = interp(params.query);
   const targetUrl = buildTargetUrl({
@@ -200,7 +208,9 @@ export async function apiRequestCommand(
 
   // Load and interpolate request body
   let rawBodyText: string | undefined;
-  if (params.bodyFile) {
+  if (params.fixtureBody) {
+    rawBodyText = JSON.stringify(params.fixtureBody, (_, v) => typeof v === "string" ? interp(v) : v);
+  } else if (params.bodyFile) {
     const bodyFilePath = resolve(params.cwd, params.bodyFile);
     if (!existsSync(bodyFilePath)) {
       throw new CliError(`Body file not found: ${bodyFilePath}`, 2);
@@ -321,13 +331,16 @@ export async function apiRequestCommand(
     expectHttp: params.expectHttp,
     expectJson: params.expectJson,
   });
+  if (where.length && !Array.isArray(getJsonPath(rawJsonBody, params.pick![0]!))) {
+    assertions.push({ kind: "json", expression: params.pick![0] + " is an array", passed: false, expected: "array", actual: "missing or non-array" });
+  }
   const assertionsPassed = assertions.every((a) => a.passed);
 
   // Variable capture (against raw JSON BEFORE redaction/compaction; stored in private <workspaceRoot>/.vars/)
   const captureSpecs = parseCaptureSpecs(params.capture);
   const capturedUpdates: Record<string, string> = {};
   const capturedKeys: string[] = [];
-  if (captureSpecs.length > 0 && isJson) {
+  if (captureSpecs.length > 0 && isJson && !sessionExpired && assertionsPassed) {
     for (const spec of captureSpecs) {
       const val = getJsonPath(rawJsonBody, spec.path);
       if (val !== undefined && val !== null) {
@@ -359,8 +372,8 @@ export async function apiRequestCommand(
       ? getJsonPath(rawJsonBody, params.recordIdPath)
       : undefined;
     if (
-      extractedId !== undefined &&
-      extractedId !== null &&
+      !sessionExpired && res.status >= 200 && res.status < 300 && (!params.fixtureBody || assertionsPassed) &&
+      (typeof extractedId === "string" || typeof extractedId === "number") &&
       String(extractedId).trim() !== ""
     ) {
       const recordId = String(extractedId);
@@ -382,7 +395,7 @@ export async function apiRequestCommand(
       ledger = {
         registered: false,
         table: params.recordTable,
-        warning: `Could not extract record ID at "${params.recordIdPath}"; verify via DBHub or log with "selftest record unregistered".`,
+        warning: `Creation or ID at "${params.recordIdPath}" not confirmed. Verify via DBHub or log with "selftest record unregistered".`,
       };
     }
   }
@@ -396,8 +409,18 @@ export async function apiRequestCommand(
   let evidenceBody: unknown;
   if (isJson) {
     const redacted = redactSensitiveData(rawJsonBody);
-    if (!isFailureResponse && params.pick && params.pick.length > 0) {
-      evidenceBody = pickJsonFields(redacted, params.pick);
+    if (!isFailureResponse && where.length) {
+      const path = params.pick![0]!;
+      const list = getJsonPath(redacted, path);
+      const items = Array.isArray(list) ? list.filter(jsonBody =>
+        evaluateAssertions({ jsonBody, httpStatus: res.status, expectJson: where }).every(r => r.passed)) : [];
+      evidenceBody = { [path]: {
+        _totalCount: Array.isArray(list) ? list.length : null, _matchedCount: items.length,
+        _shownCount: Math.min(items.length, maxArrayItems), items: compactJsonBody(items.slice(0, maxArrayItems), { maxArrayItems }),
+      } };
+    } else if (!isFailureResponse && params.pick && params.pick.length > 0) {
+      const picked = pickJsonFields(redacted, params.pick);
+      evidenceBody = effectiveFilter ? compactJsonBody(picked, { maxArrayItems, filterText: effectiveFilter }) : picked;
     } else if (isFailureResponse) {
       // Preserve full error payload on failure (still cap runaway arrays at 50)
       evidenceBody = compactJsonBody(redacted, { maxArrayItems: 50 });
@@ -472,7 +495,8 @@ export async function apiRequestCommand(
     atomicWriteFile(evidencePath, `${JSON.stringify(evidenceObj, null, 2)}\n`);
   }
 
-  const ok = !sessionExpired && assertionsPassed;
+  const ok = !sessionExpired && assertionsPassed &&
+    (!params.fixtureBody || (ledger?.registered === true && capturedKeys.length === captureSpecs.length));
 
   // Record in step-log with kind="api" (does not pollute UI step counts!)
   let pace: PaceHint | undefined;

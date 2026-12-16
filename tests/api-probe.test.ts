@@ -18,6 +18,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { apiRequestCommand } from "../src/commands/api.js";
+import { apiBatchCommand } from "../src/commands/api-batch.js";
+import { appendStepLog, readStepLog } from "../src/core/step-log.js";
 import {
   runMetricsCommand,
   runStartCommand,
@@ -193,6 +195,69 @@ browser:
 
   return dir;
 }
+
+it("selects existing candidates with AND filters before truncation and does not capture an unrelated ID", async () => {
+  const cwd = setupTempProject();
+  const request = { cwd, role: "teacher_a", pathOrUrl: "/folder/list", pick: ["data.nodes"], maxItems: 1,
+    where: ["displayName~261210demo", "nodeId=118"], expectJson: ["code=200"] };
+  const result = await apiRequestCommand(request);
+  expect(result.responseBody).toEqual({ "data.nodes": {
+    _totalCount: 45, _matchedCount: 1, _shownCount: 1, items: [{ nodeId: 118, displayName: "261210demo_item_18" }],
+  } });
+  expect((await apiRequestCommand({ ...request, pick: ["data.missing"] })).ok).toBe(false);
+  await expect(apiRequestCommand({ ...request, capture: ["id=data.nodes.0.nodeId"] })).rejects.toThrow(/capture/);
+});
+
+it("preflights the entire batch, registers before sending child requests and never automatically replays", async () => {
+  const cwd = setupTempProject();
+  const { runDir, runId } = runStartCommand({ cwd, slug: "batch" });
+  const file = join(cwd, "batch.json");
+  const parent = { label: "create", path: "/folder/create", expectHttp: 200, expectJson: ["code=200"],
+    body: { name: "sample" }, recordTable: "folder", recordIdPath: "data.id", capture: ["parent=data.id"] };
+  const child = { ...parent, label: "child", recordTable: "task", recordParent: "folder:{{var:parent}}",
+    body: { parent: "{{var:parent}}" }, capture: [] };
+  let calls = 0;
+  const batch = (steps: unknown[]) => {
+    writeFileSync(file, JSON.stringify(steps));
+    return apiBatchCommand({ cwd, runId, round: "R1", role: "teacher_a", file, fetchImpl: async (_input, init) => {
+      calls++;
+      if (calls === 2) {
+        expect(loadRunFile(runDir).records[0]?.id).toBe("1");
+        expect(JSON.parse(String(init?.body))).toEqual({ parent: "1" });
+      }
+      return Response.json({ code: 200, data: { id: calls } });
+    } });
+  };
+  await expect(batch([parent, { ...child, path: "/test/../other" }])).rejects.toThrow(/field/);
+  await expect(batch([parent, { ...child, body: { id: "{{var:missing}}" } }])).rejects.toThrow(/Undefined/);
+  expect(calls).toBe(0);
+  const out = await batch([parent, child, { ...child, label: "bad", recordIdPath: "data.missing" }, { ...child, label: "skipped" }]);
+  expect(out).toMatchObject({ ok: false, stoppedAt: "bad" });
+  expect(calls).toBe(3);
+  expect(readStepLog(runDir, "R1").map(e => e.ok)).toEqual([true, true, false]);
+  expect(loadRunFile(runDir).records.map(r => r.parent)).toEqual([null, "folder:1"]);
+  await expect(batch([parent])).rejects.toThrow(/Duplicate/);
+  appendStepLog(runDir, { ts: new Date().toISOString(), round: "R1", kind: "cmd", phase: "exec", action: "db-down", durationMs: 0, retry: false, ok: true });
+  await expect(batch([{ ...parent, label: "paused" }])).rejects.toThrow(/DB/);
+  expect(calls).toBe(3);
+});
+
+it("stops on expired state, a business failure or a missing capture", async () => {
+  for (const failure of ["expired", "business", "capture"]) {
+    const cwd = setupTempProject();
+    const { runId, runDir } = runStartCommand({ cwd, slug: "stop" });
+    const file = join(cwd, "create.json");
+    const first = { label: "first", path: "/create", expectHttp: 200, expectJson: ["code=200"], body: {},
+      recordTable: "items", recordIdPath: "id", capture: ["name=missing"] };
+    writeFileSync(file, JSON.stringify([first, { ...first, label: "second" }]));
+    const result = await apiBatchCommand({ cwd, runId, round: "R1", role: "teacher_a", file,
+      fetchImpl: async () => Response.json({ code: failure === "business" ? 400 : 200, id: 1 },
+        { status: failure === "expired" ? 401 : 200 }) });
+    expect(result.results).toHaveLength(1);
+    expect(result.ok).toBe(false);
+    expect(loadRunFile(runDir).records).toHaveLength(failure === "capture" ? 1 : 0);
+  }
+});
 
 it("keeps role-bound sessions isolated and discovers only matching service routes", () => {
   const cwd = setupTempProject();

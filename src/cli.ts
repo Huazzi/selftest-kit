@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { Command } from "commander";
 import { apiRequestCommand } from "./commands/api.js";
+import { apiBatchCommand } from "./commands/api-batch.js";
 import { charterLintCommand } from "./commands/charter.js";
 import { coverageText } from "./core/core-coverage.js";
 import {
@@ -1025,6 +1026,22 @@ export function buildProgram(): Command {
     .description("Direct HTTP API probe (no browser required; in-memory auth, assertions, lean evidence, auto-record)");
 
   apiCmd
+    .command("batch")
+    .description("Create fixtures sequentially with assertions and immediate registration. Stop on the first failure")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Open round")
+    .requiredOption("--role <role>", "Configured role")
+    .requiredOption("--file <file>", "JSON array of creation steps")
+    .action(async (opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const result = await apiBatchCommand({ ...g, runId: opts.run, round: opts.round, role: opts.role, file: opts.file });
+      emitResult(result, r => r.results.map(step =>
+        [step.label, step.ok ? "OK" : "STOP · reconcile before resuming", step.httpStatus, step.ledger?.id, step.evidencePath].join(" ")
+      ).join("\n"), g.json);
+      if (!result.ok) process.exitCode = 1;
+    });
+
+  apiCmd
     .command("request")
     .description("Send a direct HTTP API request with in-memory role auth, dual-layer assertions, lean redacted evidence, and optional auto-record")
     .requiredOption("--path <pathOrUrl>", "Relative API path (joined to env.api_base_url) or full URL")
@@ -1053,6 +1070,7 @@ export function buildProgram(): Command {
     .option("--pick <paths>", "Comma-separated JSON paths to keep in lean evidence on success")
     .option("--filter-run-id", "Filter object arrays in evidence body to entries matching runId")
     .option("--filter-text <text>", "Filter object arrays in evidence body to entries matching text")
+    .option("--where <expr>", "Filter the --pick array by field=value or field~text (repeatable, AND). Assertions still check the original response", collectOption, [])
     .option("--max-items <n>", "Max array items kept in lean evidence body on success", "20")
     .action(async (opts, cmd) => {
       const g = getGlobalOpts(cmd);
@@ -1095,6 +1113,7 @@ export function buildProgram(): Command {
         pick,
         filterRunId: Boolean(opts.filterRunId),
         filterText: opts.filterText,
+        where: opts.where,
         maxItems: parseIntOpt(opts.maxItems, "--max-items"),
         savePath: opts.save,
       });

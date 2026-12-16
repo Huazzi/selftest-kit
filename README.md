@@ -141,7 +141,12 @@ selftest run start --slug order-submit [--title "订单提交"] [--prd <path>...
 selftest charter lint --run <runId> [--json]
 selftest run next-round --run <runId> [--driver playwright-mcp|ego-browser] [--prd <path>...]
 selftest api request --run <runId> --round R1 --case API-01 --label API-01_create --role admin --method POST --path /orders --body '{"name":"<runId>_A"}' --expect-http 200 --expect-json "code=200" --record-table orders --record-id-path data.id --capture orderId=data.id --json
-selftest exec --run <runId> --round R1 --phase exec --driver agent-browser -- agent-browser snapshot -i
+selftest exec --run <runId> --round R1 --phase recover --role admin -- agent-browser verify "订单管理"
+selftest exec --run <runId> --round R1 --role admin -- agent-browser snapshot -i
+selftest exec --run <runId> --round R1 --role admin -- agent-browser discover
+selftest api request --run <runId> --round R1 --role admin --path /orders --pick data.items --where status=paid --max-items 3 --json
+selftest api batch --run <runId> --round R1 --role admin --file fixtures.json --json
+selftest evidence verify --run <runId> --round R1 --require-actions --group-actions
 selftest exec --run <runId> --round R3 --phase exec --driver ego-browser -- ego-browser nodejs -e '...'
 selftest run log-step --run <runId> --round R2 --phase exec --driver playwright-mcp --action "click submit" --ok true --duration-ms 420
 selftest run metrics --run <runId> --round R1 --from-log --auth-failures 0 --notes "stable"

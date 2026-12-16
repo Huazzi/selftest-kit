@@ -1,0 +1,67 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { z } from "zod";
+import { evaluateAssertions, interpolateVars, loadRoundVars } from "../core/api-client.js";
+import { loadConfig } from "../core/config.js";
+import { findRunDir, loadRunFile } from "../core/run-store.js";
+import { dbRecovery, readStepLog } from "../core/step-log.js";
+import { CliError } from "../utils/output.js";
+import { apiRequestCommand, type ApiRequestParams, parseCaptureSpecs } from "./api.js";
+
+// One controlled creation per request so every returned primary key has a ledger entry.
+const planSchema = z.array(z.object({
+  label: z.string().regex(/^[\w-][\w.-]*$/),
+  path: z.string().regex(/^\/[\w-]+(?:\/[\w.-]+)*\/?$/).refine(s => !s.split("/").some(p => p === ".." || p === ".")),
+  method: z.enum(["POST", "PUT"]).default("POST"),
+  body: z.record(z.string(), z.unknown()),
+  expectHttp: z.number().int().min(200).max(299),
+  expectJson: z.array(z.string().trim().min(1)).min(1),
+  recordTable: z.string().trim().min(1),
+  recordIdPath: z.string().trim().min(1),
+  recordParent: z.string().optional(),
+  recordMarker: z.string().optional(),
+  capture: z.array(z.string()).default([]),
+  testCase: z.string().trim().min(1).optional(),
+}).strict()).min(1);
+
+export async function apiBatchCommand(params: Pick<ApiRequestParams, "cwd" | "configPath" | "workspaceRoot" | "fetchImpl"> & {
+  runId: string; round: string; role: string; file: string;
+}) {
+  const loaded = loadConfig(params.cwd, params);
+  const runDir = findRunDir(join(loaded.workspaceRoot, "runs"), params.runId);
+  const run = loadRunFile(runDir);
+  if (!run.rounds.some(r => r.round === params.round && r.status === "open")) throw new CliError("Batch needs an open round", 2);
+  if (!loaded.config.env.api_base_url || !Object.hasOwn(loaded.config.browser.roles, params.role)) {
+    throw new CliError("Batch needs a configured api_base_url and role", 2);
+  }
+  let input: unknown;
+  try { input = JSON.parse(readFileSync(resolve(params.cwd, params.file), "utf8")); }
+  catch { throw new CliError("Cannot read batch JSON file", 2); }
+  const parsed = planSchema.safeParse(input);
+  if (!parsed.success) throw new CliError("Invalid batch field at " + parsed.error.issues[0]!.path.join("."), 2);
+  const labels = new Set<string>();
+  const known = loadRoundVars(loaded.workspaceRoot, run.runId, params.round);
+  for (const item of parsed.data) {
+    if (labels.has(item.label) || existsSync(join(runDir, "evidence", params.round, item.label + ".json"))) {
+      throw new CliError("Duplicate evidence label. Reconcile prior writes and submit only outstanding steps: " + item.label, 2);
+    }
+    labels.add(item.label);
+    evaluateAssertions({ httpStatus: 200, jsonBody: {}, expectJson: item.expectJson });
+    interpolateVars(JSON.stringify([item.body, item.recordParent, item.recordMarker]), known);
+    for (const spec of parseCaptureSpecs(item.capture)) known[spec.name] = "";
+  }
+  const results = [];
+  for (const item of parsed.data) {
+    const paused = dbRecovery(readStepLog(runDir, params.round));
+    if (paused) throw new CliError(paused.message, 1);
+    const { path, body, ...step } = item;
+    const result = await apiRequestCommand({
+      ...params, ...step, runId: run.runId, phase: "prep", pathOrUrl: path, fixtureBody: body,
+    });
+    const { ok } = result;
+    results.push({ label: item.label, ok, httpStatus: result.httpStatus, sessionExpired: result.sessionExpired,
+      ledger: result.ledger, capturedKeys: result.capturedKeys, evidencePath: result.evidencePath });
+    if (!ok) return { ok: false, results, stoppedAt: item.label };
+  }
+  return { ok: true, results };
+}
