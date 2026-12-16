@@ -195,6 +195,9 @@ export type NormalizedCaseStatus =
   | "fail"
   | "partial"
   | "blocked"
+  | "untested"
+  | "pending"
+  | "mixed"
   | "deviated"
   | "other";
 
@@ -205,6 +208,7 @@ export interface CoverageRow {
   layer: CaseLayer;
   result: string;
   normalizedStatus: NormalizedCaseStatus;
+  followUps?: Array<{ reason: string; owner: string; next: string; done: string }>;
   summary: string;
   evidenceLinks: Array<{ label: string; target: string }>;
   rawCells: string[];
@@ -216,6 +220,9 @@ export interface CoverageCounts {
   fail: number;
   partial: number;
   blocked: number;
+  untested: number;
+  pending: number;
+  mixed: number;
   deviated: number;
   other: number;
 }

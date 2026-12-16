@@ -6,6 +6,9 @@ export type NormalizedCaseStatus =
   | "fail"
   | "partial"
   | "blocked"
+  | "untested"
+  | "pending"
+  | "mixed"
   | "deviated"
   | "other";
 
@@ -21,6 +24,7 @@ export interface CoverageMatrixRow {
   layer: CaseLayer;
   result: string;
   normalizedStatus: NormalizedCaseStatus;
+  followUps?: Array<{ reason: string; owner: string; next: string; done: string }>;
   summary: string;
   evidenceLinks: EvidenceLinkRef[];
   rawCells: string[];
@@ -32,6 +36,9 @@ export interface CoverageCounts {
   fail: number;
   partial: number;
   blocked: number;
+  untested: number;
+  pending: number;
+  mixed: number;
   deviated: number;
   other: number;
 }
@@ -101,7 +108,10 @@ export function normalizeCaseStatus(raw: string): NormalizedCaseStatus {
   const s = raw.replace(/\*/g, "").trim();
   if (/失败|不通过|fail/i.test(s)) return "fail";
   if (/部分覆盖|部分通过|partial/i.test(s)) return "partial";
-  if (/阻塞|未覆盖|待确认|未执行|block|pending|skip/i.test(s)) return "blocked";
+  if (/阻塞\s*[／/]\s*未覆盖/.test(s)) return "mixed";
+  if (/待确认|pending/i.test(s)) return "pending";
+  if (/阻塞|block/i.test(s)) return "blocked";
+  if (/未覆盖|未执行|未测|暂缓|untested|skip/i.test(s)) return "untested";
   if (/偏离|deviat/i.test(s)) return "deviated";
   if (/通过|pass/i.test(s)) return "pass";
   return "other";
@@ -124,6 +134,9 @@ export function computeCoverageCounts(rows: CoverageMatrixRow[]): CoverageCounts
     fail: 0,
     partial: 0,
     blocked: 0,
+    untested: 0,
+    pending: 0,
+    mixed: 0,
     deviated: 0,
     other: 0,
   };
@@ -358,6 +371,24 @@ export function parseCoverageFromCaseResultsJson(
   }
 }
 
+// A single prerequisite can unblock several rows. Never infer status from prose.
+function attachFollowUps(rows: CoverageMatrixRow[], markdown: string) {
+  const section = splitTopLevelSections(markdown).sections.find(s => /^(?:3\.\s*)?待补验证/.test(s.heading));
+  if (!section) return;
+  const { table } = parseFirstMarkdownTable(section.body);
+  if (!table) return;
+  const byId = new Map(rows.map(r => [r.caseId.split(/\s+/)[0], r]));
+  for (const cells of table.rows) {
+    const get = (name: string) => cells[table.headers.indexOf(name)]?.trim() ?? "";
+    const action = { reason: get("原因"), owner: get("建议负责人"), next: get("下一步"), done: get("验收标准") };
+    if (!action.next) continue;
+    for (const id of new Set(get("关联用例").split(/[、,，\s]+/))) {
+      const row = byId.get(id);
+      if (row) (row.followUps ??= []).push(action);
+    }
+  }
+}
+
 /**
  * 3-tier coverage resolution:
  * 1) `case-results-R<n>.json` (preferred when present and rich; if legacy minimal without
@@ -388,36 +419,32 @@ export function resolveCoverageMatrix(params: {
     params.roundName,
   );
 
+  const actionsPath = join(params.runDir, `report-${params.roundName}-actions.md`);
+  const followUp = existsSync(actionsPath) ? readFileSync(actionsPath, "utf8") : "";
+  function result(source: "case-results-json" | "details-md" | "report-md", rows: CoverageMatrixRow[]) {
+    attachFollowUps(rows, params.reportMarkdown ?? "");
+    attachFollowUps(rows, followUp);
+    return { source, rows, counts: computeCoverageCounts(rows) };
+  }
+
   // Tier 1: case-results-R<n>.json
   if (fromJson && fromJson.length > 0) {
     // If legacy markdown had extra gate rows (e.g. "环境白名单门禁") not in case-results.json,
     // prefer whichever has full coverage; if JSON has summaries or detailsMarkdown exists, use JSON.
     const jsonHasSummary = fromJson.some((r) => r.summary.length > 0);
     if (jsonHasSummary || fromDetails.length > 0 || fromReport.length <= fromJson.length) {
-      return {
-        source: "case-results-json",
-        rows: fromJson,
-        counts: computeCoverageCounts(fromJson),
-      };
+      return result("case-results-json", fromJson);
     }
   }
 
   // Tier 2: details-R<n>.md
   if (fromDetails.length > 0) {
-    return {
-      source: "details-md",
-      rows: fromDetails,
-      counts: computeCoverageCounts(fromDetails),
-    };
+    return result("details-md", fromDetails);
   }
 
   // Tier 3: report-R<n>.md (legacy)
   if (fromReport.length > 0) {
-    return {
-      source: "report-md",
-      rows: fromReport,
-      counts: computeCoverageCounts(fromReport),
-    };
+    return result("report-md", fromReport);
   }
 
   return {

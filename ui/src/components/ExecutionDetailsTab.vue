@@ -12,7 +12,7 @@
             v-model="searchQuery"
             class="input matrix-search"
             type="search"
-            placeholder="搜索用例号或说明..."
+            placeholder="搜索用例、原因或负责人"
           />
           <button
             v-if="detail.detailsFileName"
@@ -30,7 +30,10 @@
       </div>
 
       <template v-else>
-        <!-- Status + Layer Dual Filters -->
+        <div class="field-hint">
+          部分覆盖表示只验证了部分断言。阻塞表示缺少必要条件，未执行表示尚未检查，待确认表示缺少判定依据。
+          <span v-if="detail.coverageCounts.mixed">旧报告中的“阻塞／未覆盖”未细分，请查看逐项说明。</span>
+        </div>
         <div class="filter-bar">
           <div class="filter-chips">
             <button
@@ -65,7 +68,7 @@
               <tr>
                 <th style="width: 118px">用例</th>
                 <th style="width: 108px">结果</th>
-                <th v-if="hasSummary">实测范围与缺口</th>
+                <th v-if="hasSummary">实测范围、缺口与处理建议</th>
                 <th :style="hasSummary ? 'width: 280px' : undefined">关联证据</th>
               </tr>
             </thead>
@@ -84,7 +87,14 @@
                     {{ row.result }}
                   </span>
                 </td>
-                <td v-if="hasSummary" class="summary-cell">{{ row.summary }}</td>
+                <td v-if="hasSummary" class="summary-cell">
+                  {{ row.summary }}
+                  <div v-for="(item, idx) in row.followUps" :key="idx" class="follow-up">
+                    <strong>{{ item.reason }} · {{ item.owner }}</strong>
+                    <div>{{ item.next }}</div>
+                    <div v-if="item.done">验收标准 · {{ item.done }}</div>
+                  </div>
+                </td>
                 <td>
                   <div class="ev-link-list">
                     <button
@@ -213,7 +223,7 @@ const sourceLabel = computed(() => {
 });
 
 const hasSummary = computed(() =>
-  props.detail.coverageRows.some((r) => r.summary.trim().length > 0),
+  props.detail.coverageRows.some((r) => r.summary.trim().length > 0 || Boolean(r.followUps?.length)),
 );
 
 const statusFilters = computed(() => {
@@ -222,7 +232,10 @@ const statusFilters = computed(() => {
     { key: "all", label: "全部", count: c.total },
     { key: "fail", label: "失败", count: c.fail },
   ];
-  if (c.blocked > 0) list.push({ key: "blocked", label: "阻塞/未覆盖", count: c.blocked });
+  if (c.blocked > 0) list.push({ key: "blocked", label: "阻塞", count: c.blocked });
+  if (c.untested > 0) list.push({ key: "untested", label: "未执行", count: c.untested });
+  if (c.pending > 0) list.push({ key: "pending", label: "待确认", count: c.pending });
+  if (c.mixed > 0) list.push({ key: "mixed", label: "旧版未细分", count: c.mixed });
   if (c.partial > 0) list.push({ key: "partial", label: "部分覆盖", count: c.partial });
   if (c.deviated > 0) list.push({ key: "deviated", label: "偏离预期", count: c.deviated });
   list.push({ key: "pass", label: "通过", count: c.pass });
@@ -266,7 +279,8 @@ const filteredRows = computed(() => {
       q &&
       !r.caseId.toLowerCase().includes(q) &&
       !r.summary.toLowerCase().includes(q) &&
-      !r.result.toLowerCase().includes(q)
+      !r.result.toLowerCase().includes(q) &&
+      !r.followUps?.some(item => Object.values(item).join(" ").toLowerCase().includes(q))
     ) {
       return false;
     }
@@ -282,7 +296,7 @@ function statusTone(s: NormalizedCaseStatus): string {
   if (s === "pass") return "pass";
   if (s === "fail") return "fail";
   if (s === "partial") return "accent";
-  if (s === "blocked" || s === "deviated") return "warn";
+  if (["blocked", "untested", "pending", "mixed", "deviated"].includes(s)) return "warn";
   return "";
 }
 
@@ -351,6 +365,13 @@ function onMarkdownClick(e: MouseEvent) {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.follow-up {
+  border-left: 3px solid var(--border-strong);
+  padding-left: 10px;
+  margin-top: 8px;
+  line-height: 1.65;
 }
 
 .matrix-search {

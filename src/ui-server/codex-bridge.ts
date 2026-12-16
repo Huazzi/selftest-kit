@@ -46,6 +46,9 @@ export interface LaunchSessionRequest {
   driverOverride?: string;
   approvalMode?: CodexApprovalMode;
   model?: string;
+  /** Optional runtime hints injected from selftest/config.yaml */
+  repoMode?: "none" | "single" | "multi";
+  runUnitTests?: boolean;
 }
 
 export interface TimelineItem {
@@ -217,8 +220,7 @@ export function detectCodexStatus(codexBin = "codex"): CodexStatusInfo {
 
 export function buildSelftestLaunchPrompt(req: LaunchSessionRequest): string {
   const lines: string[] = [
-    "请使用 `selftest` skill，对当前项目工作区执行提测前本地自测。",
-    "你只扮演独立测试工程师，**严禁修改任何业务源码或已有单测**，所有测试产物仅写入 `selftest/` 工作区目录。",
+    "请使用 `selftest` skill，按规范对当前项目工作区执行提测前本地自测。",
     "",
   ];
 
@@ -229,9 +231,9 @@ export function buildSelftestLaunchPrompt(req: LaunchSessionRequest): string {
   const prdLines = summarizePrdPaths(req.prdPaths);
   const notes = req.prdNotes.trim();
   if (prdLines.length > 0 || notes) {
-    lines.push("【需求 / PRD 上下文】");
+    lines.push("【需求 / PRD 输入】");
     if (prdLines.length > 0) {
-      lines.push("本机 PRD 文档/目录（请优先读取核对业务预期）：");
+      lines.push("本机 PRD 文档/目录：");
       lines.push(...prdLines);
     }
     if (notes) {
@@ -241,39 +243,35 @@ export function buildSelftestLaunchPrompt(req: LaunchSessionRequest): string {
     lines.push("");
   }
 
-  lines.push("【本次执行参数】");
+  lines.push("【本次任务参数】");
+  if (req.repoMode) {
+    const modeDesc =
+      req.repoMode === "none"
+        ? "none（零仓库纯黑盒模式）"
+        : req.repoMode === "multi"
+          ? "multi（前后端双仓库）"
+          : "single（单仓库）";
+    lines.push(`- 仓库模式：${modeDesc}`);
+  }
   const caps = req.capabilities.length > 0 ? req.capabilities.join(", ") : "api";
   lines.push(`- 启用测试能力：${caps}`);
   if (req.driverOverride) {
-    lines.push(`- 浏览器驱动覆写：\`${req.driverOverride}\`（本轮优先按此驱动执行，不改写 config.yaml）`);
+    lines.push(`- 浏览器驱动覆写：\`${req.driverOverride}\`（仅本轮生效，不改写 config.yaml）`);
   }
-
-  if (req.mode === "rerun" && req.rerunRunId) {
-    lines.push(`- 运行模式：在已有任务 \`runId=${req.rerunRunId}\` 上追加新一轮复测（R<n+1>）`);
-    if (req.reuseCharter) {
-      lines.push(
-        "- 清单复用：我已确认沿用该任务现有 `charter.md` 清单，完成阶段 0 预检后可直接进入阶段 2/3 执行与阶段 4 出报告（重点回归上轮未解决缺陷与补测缺口）。",
-      );
-    } else {
-      lines.push(
-        "- 清单更新：请先完成阶段 0 预检并结合最新 diff 更新 `charter.md`，然后暂停等待我在人工闸门 1 确认后再进入执行。",
-      );
-    }
-  } else {
-    lines.push("- 运行模式：开启新一轮需求自测（新建 runId）");
+  if (req.runUnitTests !== undefined) {
     lines.push(
-      "- 阶段要求：请严格按阶段 0（预检）→ 阶段 1（diff 分析、预期检查与生成 `charter.md`）执行；生成 `charter.md` 后**必须暂停并汇总清单，等待我在人工闸门 1 确认后再开始阶段 2/3 执行**。",
+      `- 已有单测开关：${req.runUnitTests ? "已开启（backend.run_unit_tests=true）" : "关闭（默认跳过）"}`,
     );
   }
 
-  lines.push("");
-  lines.push("【报告与清理规范】");
-  lines.push(
-    "- 重路径按双文件结构输出精简决策主报告 `report-R<n>.md` + 执行明细 `details-R<n>.md`（及 `case-results-R<n>.json`），完成后务必运行 `selftest evidence verify` 校验全部证据与脱敏。",
-  );
-  lines.push(
-    "- 所有测试写操作必须通过 `selftest record add` 登记，阶段 4 仅生成 `cleanup-R<n>.sql` 不自动执行，停在人工闸门 2 等我审阅。",
-  );
+  if (req.mode === "rerun" && req.rerunRunId) {
+    lines.push(`- 运行模式：追加新一轮复测（\`runId=${req.rerunRunId}\`）`);
+    lines.push(
+      `- 清单处理：${req.reuseCharter ? "沿用现有 charter.md（预检通过后直接进入执行）" : "重新核对并更新 charter.md，暂停在人工闸门 1 等待确认"}`,
+    );
+  } else {
+    lines.push("- 运行模式：新建自测任务（新建 runId，生成 charter.md 并通过 `selftest charter lint` 后暂停在人工闸门 1 等待确认）");
+  }
 
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }

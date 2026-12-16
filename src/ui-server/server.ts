@@ -26,6 +26,7 @@ import {
 import {
   loadConfig,
   resolveDefaultWorkspaceRoot,
+  resolveEffectiveRepoMode,
   resolvePathFromRepo,
 } from "../core/config.js";
 import { verifyRunEvidence } from "../core/evidence-verifier.js";
@@ -1086,7 +1087,21 @@ export function createUiServer(options: UiServerOptions): {
     // 12. POST /api/codex/preview-prompt
     if (method === "POST" && pathname === "/api/codex/preview-prompt") {
       const body = (await readJsonBody(req)) as LaunchSessionRequest;
-      sendJson(res, 200, { prompt: buildSelftestLaunchPrompt(body) });
+      let repoMode = body.repoMode;
+      let runUnitTests = body.runUnitTests;
+      try {
+        const loaded = loadConfig(options.cwd, {
+          configPath: options.configPath,
+          workspaceRoot: options.workspaceRoot,
+        });
+        repoMode ??= resolveEffectiveRepoMode(loaded);
+        runUnitTests ??= loaded.config.backend.run_unit_tests;
+      } catch {
+        // config may not exist yet
+      }
+      sendJson(res, 200, {
+        prompt: buildSelftestLaunchPrompt({ ...body, repoMode, runUnitTests }),
+      });
       return;
     }
 
@@ -1099,6 +1114,18 @@ export function createUiServer(options: UiServerOptions): {
     // 14. POST /api/codex/sessions
     if (method === "POST" && pathname === "/api/codex/sessions") {
       const body = (await readJsonBody(req)) as LaunchSessionRequest;
+      let repoMode = body.repoMode;
+      let runUnitTests = body.runUnitTests;
+      try {
+        const loaded = loadConfig(options.cwd, {
+          configPath: options.configPath,
+          workspaceRoot: options.workspaceRoot,
+        });
+        repoMode ??= resolveEffectiveRepoMode(loaded);
+        runUnitTests ??= loaded.config.backend.run_unit_tests;
+      } catch {
+        // ignore if config missing
+      }
       const session = await codexManager.startSession({
         title: body.title,
         mode: body.mode === "rerun" ? "rerun" : "new",
@@ -1114,6 +1141,8 @@ export function createUiServer(options: UiServerOptions): {
         approvalMode:
           body.approvalMode === "on-request" ? "on-request" : "auto-safe",
         model: body.model || undefined,
+        repoMode,
+        runUnitTests,
       });
       sendJson(res, 201, { ok: true, session });
       return;

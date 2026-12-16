@@ -195,7 +195,7 @@
                 当前结论：{{ detail.latestConclusion }}
               </span>
 
-              <!-- 5-State Coverage Breakdown -->
+              <!-- Coverage breakdown -->
               <button
                 v-if="detail.coverageCounts.total > 0"
                 type="button"
@@ -218,6 +218,9 @@
                   <span class="kpi-sep">/</span>
                   <span class="kpi-warn">{{ detail.coverageCounts.blocked }} 阻塞</span>
                 </template>
+                <span v-if="detail.coverageCounts.untested" class="kpi-warn">{{ detail.coverageCounts.untested }} 未执行</span>
+                <span v-if="detail.coverageCounts.pending" class="kpi-warn">{{ detail.coverageCounts.pending }} 待确认</span>
+                <span v-if="detail.coverageCounts.mixed" class="kpi-warn">{{ detail.coverageCounts.mixed }} 未细分</span>
                 <template v-if="detail.coverageCounts.deviated > 0">
                   <span class="kpi-sep">/</span>
                   <span class="kpi-warn">{{ detail.coverageCounts.deviated }} 偏离</span>
@@ -285,9 +288,9 @@
                 :style="{ width: pct(detail.coverageCounts.partial, detail.coverageCounts.total) }"
               ></div>
               <div
-                v-if="detail.coverageCounts.blocked + detail.coverageCounts.deviated > 0"
+                v-if="warningCount > 0"
                 class="cb-seg warn"
-                :style="{ width: pct(detail.coverageCounts.blocked + detail.coverageCounts.deviated, detail.coverageCounts.total) }"
+                :style="{ width: pct(warningCount, detail.coverageCounts.total) }"
               ></div>
               <div
                 v-if="detail.coverageCounts.fail > 0"
@@ -706,10 +709,15 @@ const renderedCharter = computed(() => {
   return marked.parse(detail.value.charterMarkdown, { async: false }) as string;
 });
 
+const warningCount = computed(() => {
+  const c = detail.value?.coverageCounts;
+  return c ? c.blocked + c.untested + c.pending + c.mixed + c.deviated : 0;
+});
+
 const coverageBarTitle = computed(() => {
   const c = detail.value?.coverageCounts;
   if (!c) return "";
-  return `共 ${c.total} 项：通过 ${c.pass} / 部分覆盖 ${c.partial} / 阻塞 ${c.blocked} / 偏离 ${c.deviated} / 失败 ${c.fail}`;
+  return `共 ${c.total} 项：通过 ${c.pass} / 部分覆盖 ${c.partial} / 阻塞 ${c.blocked} / 未执行 ${c.untested} / 待确认 ${c.pending} / 未细分 ${c.mixed} / 偏离 ${c.deviated} / 失败 ${c.fail}`;
 });
 
 const roundsWithPhaseBreakdown = computed(() =>
