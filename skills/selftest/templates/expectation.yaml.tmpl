@@ -23,6 +23,11 @@
   agent_explore:
     - 页面布局、遮挡、临时异常
   invalidate_on:
+    # 零仓库/黑盒模式推荐绑定本地 PRD 文件（计算 SHA-256 指纹，文档改版自动标 needs_review）
+    prd_sources:
+      - path: docs/prd/order-submit.md
+        sha256: <由 selftest run start --prd 自动计算或手工填入>
+    # 有本地仓库时可额外绑定相关源码路径
     paths:
       - src/main/java/**/OrderController.java
       - src/main/java/**/OrderPermission*.java

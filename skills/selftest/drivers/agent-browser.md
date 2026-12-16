@@ -6,7 +6,7 @@
 
 | 抽象原语 | `agent-browser` 命令 / 实践 |
 | --- | --- |
-| `LOAD_AUTH(role)` | 读取 `config.yaml` 中 `browser.roles.<role>.state_file`：<br>`agent-browser state load <state_file>`<br>随后打开 `verify_url` 确认未命中 `expired_indicator`（如跳转 `/login`）。过期则立即停止并请研发重新登录保存（`agent-browser state save <state_file>`）。 |
+| `LOAD_AUTH(role)` | 读取 `config.yaml` 中 `browser.roles.<role>.state_file`：<br>`agent-browser state load <state_file>`<br>随后打开 `verify_url` 确认未命中 `expired_indicator`（如跳转 `/login`）。过期则暂停该会话，按预检的授权范围恢复并重验身份。 |
 | `NAVIGATE(url)` | 基于 `env.frontend_base_url` 打开目标页面：<br>`agent-browser open "<url>"`<br>`agent-browser snapshot -i`（获取带 `@e1`、`@e2` 的可交互无障碍树引用）。 |
 | `INTERACT(step)` | 优先用无障碍树引用操作（`click @e3`、`fill @e5 "<runId>_测试数据"`、`select @e7 "..."`）。连续稳定步骤可用 `agent-browser batch` 减少对话轮数与 token 消耗；每次 DOM 重大变化后重新 `snapshot -i`。 |
 | `ASSERT_DOM(expect)` | 通过 `snapshot -i` 或 `get text` / `is visible` 做机械核对。禁止仅靠肉眼臆测。 |

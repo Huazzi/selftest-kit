@@ -1,10 +1,15 @@
 # selftest-kit
 
-面向 **Java Spring Boot + Vue Web 研发**的提测前 AI 本地自测工具包（主力适配 **Codex**，原生支持单仓库与前后端分离双仓库）。
+面向 **Web 产品功能与业务逻辑**的提测前 AI 本地自测工具包（主力适配 **Codex**，原生支持**零仓库纯黑盒**、单仓库与前后端分离双仓库）。
 
-基于《AI 本地测试方案 v1.3》构建：
+核心定位：**产品黑盒优先（PRD-First）**
+- **测试设计与判定以 PRD / 已确认预期为准**，围绕 **5 大产品维度（`FUNC / RULE / ERR / VIEW / CONS`）** 与 **PRD 需求点（`REQ-01..REQ-N`）** 建立可追溯清单，并通过 `selftest charter lint` 机械门禁防源码倒推预期。
+- **可选源码排查线索**：发现黑盒缺陷后，若配置了本地仓库，允许 Agent 附带源码排查线索加速研发定位；零仓库模式仅需 PRD + 测试服地址即可开测（非常适合回归已有/旧功能）。
+- **已有单测默认不进入主流程**（`backend.run_unit_tests: false`），保留只读数据库对账、写操作账本与 `cleanup-R<n>.sql` 自动生成。
+
+核心组成：
 - **Codex Skill（`skills/selftest/`）**：固化阶段 0–5 标准工作流、人工双闸门与安全红线。
-- **确定性 TypeScript CLI（`selftest`）**：把 `runId` 防碰撞、单/双仓库 diff 保守升档检测、预期失效匹配（`invalidate_on.paths`）、`run.json` 原子登记、子表优先的 `WHERE id IN (...)` 清理 SQL 生成、脱敏扫描和多驱动横向对比固化为确定性脚本。
+- **确定性 TypeScript CLI（`selftest`）**：把 `runId` 防碰撞、PRD 指纹追踪、清单黑盒门禁（`charter lint`）、单/双/零仓库分析、预期失效匹配（`invalidate_on.prd_sources` / `paths`）、`run.json` 原子登记、子表优先的 `WHERE id IN (...)` 清理 SQL 生成、脱敏扫描和多驱动横向对比固化为确定性脚本。
 - **可插拔三浏览器驱动**：内置 `agent-browser`（默认）、`playwright-mcp`（默认 `--headless --isolated` 防弹窗抢焦点）与 `ego-browser`（直接委托本机 ego lite 官方 Skill，随版本自动同步）。
 
 ## 1. 安装与本地链接（本机一次完成）
@@ -61,14 +66,27 @@ selftest init
 
 自动创建 `selftest/` 并写入 `.git/info/exclude`（不改团队共享 `.gitignore`）。
 
+### 场景 C：零仓库纯黑盒（仅 PRD + 测试服地址，适合测试已有/旧功能）
+
+在任意普通文件夹（无需 Git、无需拉取源码、无需安装 JDK/Maven）下执行：
+
+```bash
+mkdir my-legacy-feature-test && cd my-legacy-feature-test
+selftest init --blackbox
+```
+
+会显式写入 `project.repo_mode: none`，只需填写测试服 URL、登录态与 PRD，即可直接让 Codex 按产品黑盒跑完整轮自测（且依然支持只读 DB 对账与清理 SQL 生成）。
+
 ### 编辑 `selftest/config.yaml`
 
 只需按需改几项：
+- **仓库模式（`project.repo_mode`）**：显式声明 `none`（零仓库黑盒）/ `single`（单仓库）/ `multi`（前后端双仓库）。注意：`repo_mode: none` 时不可同时配置 `project.repos`。
 - **必填**：`env.frontend_base_url`、`env.api_base_url`（以及可选的 `env.health_check_url`）
 - **按需（查库）**：`database.enabled: true`，并推荐填写 `database.source_id` 锁定用户级 `dbhub.toml` 里的测试库（防多库选错/误连生产）
-- **按需（UI）**：`browser.enabled: true`，设置 `driver`（`agent-browser` / `playwright-mcp` / `ego-browser`）、角色登录态及 `e2e_output_dir`（默认 `./selftest/e2e`）。
+- **按需（UI，默认开启）**：`browser.enabled: true`，设置 `driver`（`agent-browser` / `playwright-mcp` / `ego-browser`）、角色登录态及 `e2e_output_dir`（默认 `./selftest/e2e`）。
   - 使用 `playwright-mcp` 时，运行 `selftest mcp render --playwright` 默认已加上 `--headless --isolated`，不会弹窗抢焦点（临时看画面可传 `--headed`）。
   - 使用 `ego-browser` 时，只需配置 `browser.ego.profile_id`（或在启动测试 prompt 中告知 Agent 要用的 Profile，由 Agent 调 `selftest config set-ego-profile` 写入）即可开测；执行前会自动调用本机 `ego-browser skill` 对齐最新版本。
+- **已有单测（升级说明）**：从产品黑盒重构版起，`backend.run_unit_tests` **默认改为 `false`**。旧配置中即使填写了 `backend.test_cmd`，默认也不会在自测中自动运行单测（预检仅给出非阻断提示 `build.unit_tests_skipped`）；如需在自测中顺带跑已有单测，请显式设置 `backend.run_unit_tests: true`。
 
 > 建议：可按需把 `templates/codex/AGENTS-selftest.md.tmpl` 的精简规则贴入仓库或父目录的 `AGENTS.md`。
 
@@ -81,6 +99,14 @@ selftest init
 3. 你审报告、挑有价值的预期执行 `selftest expect confirm --id <EXP-id> --by <你的名字>`、核对行数后手工执行 `cleanup-R1.sql` 并运行 `selftest cleanup mark-cleaned --run <runId> --round R1`。
 
 > 阶段 0–4 **绝不修改业务仓库代码**；只有阶段 5 经你明确同意，才会把极少数高频核心链路沉淀到 `backend.test_output_dir`（JUnit5）或 `browser.e2e_output_dir`（默认 `./selftest/e2e`）。
+
+### 执行预算与补测建议
+
+默认从确认清单到核证交付，小需求目标 15 分钟，跨角色或多状态需求目标 30 分钟，尽量不超过 50 分钟。预检、规划、人工确认时间另外报告。目标是计划值，CLI 提示进度，不强杀在途写入。指定全量时仍按指定范围执行。
+
+- 清单按执行组复用数据和路径，保留全部 REQ。新版 `charter lint` 区分核心映射与未进入核心的需求点。旧表仍可读取。
+- 确认后记一次 `selftest run log-step --run <id> --round R1 --activity --action start`，用 `selftest run pace --run <id> --round R1 --target-min 30 --json` 查看进度（小需求用 15）。没有起点时从首条日志估算，关闭轮次只到末条日志。50% 聚焦核心，80% 收尾。长操作在结束时用 `--activity --action db|fixture|recovery|external|analysis|report --duration-ms <毫秒>` 分别记录，活动不计入 UI 步数。`run metrics --from-log` 增加 timeline，命令区间取并集，未计时的间隔不推断原因。
+- 场景区分部分覆盖、阻塞、未执行、待确认。主报告「3. 待补验证」表按模板列出关联用例、原因、建议负责人、下一步、验收标准，UI 通过完整编号映射到矩阵，支持搜索负责人或原因。旧版混合状态保留为未细分。历史报告可在同目录加 `report-R1-actions.md`，沿用该节标题和表头补充操作建议，不改原判定。
 
 ## 4. 第 1 周多浏览器驱动对照演练
 
@@ -102,14 +128,15 @@ selftest run compare --run <runId> --rounds R1,R2,R3
 ```bash
 selftest doctor
 selftest ui [--port 4318] [--no-open]
-selftest init [--backend-repo <path>] [--frontend-repo <path>] [--workspace-root <path>] [--local-skill]
+selftest init [--blackbox | --no-repo] [--backend-repo <path>] [--frontend-repo <path>] [--workspace-root <path>] [--local-skill]
 selftest install-skill [--global | --local]
 selftest config set-ego-profile --profile <profileId> [--role <role>] [--set-driver]
 selftest mcp render [--db] [--playwright] [--headed] [--no-isolated] [--viewport 1280x800] [--storage-state <path>] [--write <path>]
-selftest preflight --capabilities api,db,ui [--roles admin] [--driver agent-browser|playwright-mcp|ego-browser] [--ego-profile <id>]
+selftest preflight --capabilities api,db,ui [--roles admin] [--driver agent-browser|playwright-mcp|ego-browser] [--ego-profile <id>] [--prd-url <url>]
 selftest dispatch analyze [--base origin/main]
-selftest run start --slug order-submit [--title "订单提交"]
-selftest run next-round --run <runId> [--driver playwright-mcp|ego-browser]
+selftest run start --slug order-submit [--title "订单提交"] [--prd <path>...]
+selftest charter lint --run <runId> [--json]
+selftest run next-round --run <runId> [--driver playwright-mcp|ego-browser] [--prd <path>...]
 selftest api request --run <runId> --round R1 --case API-01 --label API-01_create --role admin --method POST --path /orders --body '{"name":"<runId>_A"}' --expect-http 200 --expect-json "code=200" --record-table orders --record-id-path data.id --capture orderId=data.id --json
 selftest exec --run <runId> --round R1 --phase exec --driver agent-browser -- agent-browser snapshot -i
 selftest exec --run <runId> --round R3 --phase exec --driver ego-browser -- ego-browser nodejs -e '...'
@@ -119,11 +146,11 @@ selftest run amend --run <runId> --round R1 --conclusion "可提测" --resolve E
 selftest run compare --run <runId> --rounds R1,R2,R3
 selftest record add --run <runId> --round R1 --table orders --record-id 10086 --case TC-01 --created-by "api:POST /orders"
 selftest record unregistered --run <runId> --round R1 --table audit_logs --case TC-01 --created-by "api:POST /orders" --reason "no pk returned"
-selftest expect check [--req-version "PRD-123 v4"]
+selftest expect check [--req-version "PRD-123 v4"] [--prd <path>...]
 selftest expect propose --feature order-submit --file ./tmp.yaml
 selftest expect confirm --id EXP-order-submit-001 --by zhangsan --source "PRD-123 §4.2"
 selftest cleanup gen --run <runId> --round R1
 selftest cleanup mark-cleaned --run <runId> --round R1
-selftest evidence verify --run <runId> --round R1
+selftest evidence verify --run <runId> --round R1 [--require-actions]  # 验证未完成项是否有完整建议
 selftest evidence sanitize --path selftest/runs/<runId>-order-submit
 ```

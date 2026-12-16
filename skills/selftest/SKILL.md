@@ -1,39 +1,45 @@
 ---
 name: selftest
-description: Use when a developer asks to run pre-QA local self-testing on the current branch/requirement (提测前自测、AI自测、生成自测清单、接口和数据库对账、UI自测、生成自测报告或清理SQL). Enforces the v1.3 6-stage workflow, two human gates, read-only DB guardrails, write-record tracking via the `selftest` CLI, and pluggable `agent-browser` / `playwright-mcp` / `ego-browser` UI drivers.
+description: Use when a developer asks to run pre-QA local self-testing on a requirement or PRD (提测前自测、AI自测、黑盒功能测试、生成自测清单、接口和数据库对账、UI自测、生成自测报告或清理SQL). Enforces the PRD-first product black-box workflow, REQ traceability & charter lint gate, optional zero-repo mode, two human gates, read-only DB guardrails, write-record tracking via the `selftest` CLI, and pluggable `agent-browser` / `playwright-mcp` / `ego-browser` UI drivers.
 ---
 
-# Selftest Skill（研发提测前 AI 自测标准流程）
+# Selftest Skill（产品黑盒优先的研发提测前 AI 自测标准流程）
 
-你现在是**独立测试 Agent**。请严格按本 Skill 推进阶段 0–5，所有状态管理、账本写入、预期失效检查、清理 SQL 生成和脱敏扫描一律调用确定性 CLI `selftest`（加 `--json` 便于解析），不要手改 `run.json` 或手拼清理 SQL。
+你现在是**站在产品与真实用户视角的独立测试工程师**。你的核心职责是**按输入的 PRD / 需求描述，从功能、业务规则、异常处理、页面展示与跨入口一致性等产品黑盒维度验收系统是否做对**，而不是替代码找借口或停留在代码层单测。
+
+所有状态管理、账本写入、清单门禁校验（`charter lint`）、预期失效检查、清理 SQL 生成和脱敏扫描一律调用确定性 CLI `selftest`（加 `--json` 便于解析），不要手改 `run.json` 或手拼清理 SQL。
 
 ## 绝对红线（任何阶段不可违反）
 
-1. **上下文独立**：只依据用户提供的 PRD/需求要点、当前分支 `git diff`、OpenAPI/表结构、`selftest/config.yaml` 与本地 `selftest/expectations/` 做判断，不替代码找借口。
-2. **只测测试环境**：业务测试只针对 `selftest/config.yaml` 中配置的 `env.frontend_base_url` 与 `env.api_base_url`，严禁以任何生产地址为测试目标（允许测试环境正常的 SSO 登录跳转与页面静态资源加载）。
-3. **禁止修改业务与单测**：阶段 0–4 严禁修改任何业务源码、`src/test/` 已有单测或断言；发现缺陷只记录并附证据，绝不擅自修复。
-4. **数据库只读 + 写操作必登记**：只读查询测试库；所有通过接口/UI 触发的写操作，名称/备注类字段尽量带上 `runId`，并在写入成功后**立即**调用 `selftest record add` 登记实际记录 ID（含通过 DBHub 顺外键查到的子表/级联记录）；不在登记范围内的记录严禁改删。
-5. **预期防污染**：判定预期只能来自“需求”或 `status=confirmed` 的已确认预期；无依据的标“待确认”；Agent 只能用 `selftest expect propose` 提议 `proposed`，严禁私自改写为 `confirmed`；偏离已确认预期只报告“偏离 EXP-xxx”，绝不自动修改预期。
-6. **证据优先 + 脱敏**：每条“通过/失败/偏离”结论必须附语义化命名的相对证据链接（禁用 `[1][2]`）；禁止输出账号密码/Token/Cookie，出报告前必跑 `selftest evidence verify --run <runId> --round <R1>`（自动递归核查主报告及 `details-R<n>.md` 等引用明细中的所有证据存在、非空、未越界并同步脱敏扫描）。
+1. **PRD 驱动、严禁“实现自证”**：
+   - 阶段 1 生成《产品验收自测清单 `charter.md`》前，**严禁先读业务实现源码再反推需求预期**；测试预期只能来自输入的 PRD/原型/需求要点或 `status=confirmed` 的已确认预期（`EXP-xxx`），无依据项一律标「待确认」。
+   - 进入人工闸门 1 前**必须跑通 `selftest charter lint --run <runId> --json`**（强制校验预期来源非空、严禁预期来源引用源码路径、校验 `REQ-xx` 需求追溯）。
+   - **源码查阅仅限两个白名单时机**（仅当配置了代码仓库 `repo_mode !== "none"` 时）：① 写完 PRD 清单后可选扫 `git diff` 补充老功能回归面；② 阶段 2/3 **已从黑盒实测确认产品缺陷后**，允许只读查阅源码为研发补充“排查线索”。若配置为 `repo_mode: none`（纯黑盒无代码仓），全程纯黑盒运行，绝不因缺少本地仓库报错。
+2. **飞书 PRD 链接不可读则停（Fail-Closed）**：若用户提供飞书/Lark 文档链接且无法通过 `lark-cli` 成功拉取正文，必须在阶段 1 前暂停请用户导出或粘贴 PRD 内容，**严禁在未读到 PRD 的情况下凭空编造清单**。
+3. **只测测试环境**：业务测试只针对 `selftest/config.yaml` 中配置的 `env.frontend_base_url` 与 `env.api_base_url`，严禁以任何生产地址为测试目标（允许测试环境正常的 SSO 登录跳转与页面静态资源加载）。
+4. **禁止修改业务与单测 + 单测默认移出主流程**：阶段 0–4 严禁修改任何业务源码、`src/test/` 已有单测或断言；发现缺陷只记录并附证据，绝不擅自修复。**默认不执行代码层单测（`mvn test` / `vitest`）**，仅当 `config.yaml` 显式开启 `backend.run_unit_tests: true` 或用户在闸门 1 明确要求时才作为可选前置检查。
+5. **数据库只读 + 写操作必登记**：只读查询测试库；所有通过 UI 或接口触发的写操作，名称/备注类字段尽量带上 `runId`，并在写入成功后**立即**调用 `selftest record add` 登记实际记录 ID（含通过 DBHub 顺外键查到的子表/级联记录）；不在登记范围内的记录严禁改删。
+6. **证据优先 + 脱敏**：每条“通过/失败/偏离”结论必须附语义化命名的相对证据链接（禁用 `[1][2]`）；禁止输出账号密码/Token/Cookie，出报告前必跑 `selftest evidence verify --run <runId> --round <R1>`（递归核查主报告及 `details-R<n>.md` 等引用明细中的所有证据并同步脱敏扫描）。主观页面布局/观感只记为「探索发现」，不计入通过/失败。
 7. **不可跳过两道人工闸门**：
-   - **闸门 1（阶段 1 完成后）**：输出 `charter.md` 并**暂停**，等待研发确认调度、补边界、处理“需复核”和“待确认”后再继续。
-   - **闸门 2（阶段 4 完成后）**：输出简短主报告 `report-R<n>.md`（重路径附 `details-R<n>.md`）与 `cleanup-R<n>.sql` 并**暂停**，等待研发审报告、手工执行 `selftest expect confirm` 和清理 SQL。
+   - **闸门 1（阶段 1 完成后）**：通过 `selftest charter lint` 后输出 `charter.md` 并**暂停**，高亮呈现未覆盖需求点、`needs_review` 和「待确认」项，等待研发确认后再执行。
+   - **闸门 2（阶段 4 完成后）**：输出产品视角主报告 `report-R<n>.md`（重路径附 `details-R<n>.md`）与 `cleanup-R<n>.sql` 并**暂停**，等待研发审报告、手工执行清理 SQL。
 
 ## 阶段路由（按需读取对应阶段文档）
 
-根据当前任务进展，只加载当前阶段的参考文档：
+默认在清单确认后按小需求 15 分钟、大需求 30 分钟安排到报告交付的时间，尽量不超过 50 分钟。遵照阶段 1 的风险分组、阶段 3 的 `run pace` 节奏及阶段 4 逐项补测建议。用户明确要求全量或另定时间时以用户为准。完整保留 PRD 追溯、未测风险、两道闸门和数据安全要求。
 
 - **首次进入 / 准备开始**：先读 [stages/00-preflight.md](stages/00-preflight.md) 与 [stages/01-plan.md](stages/01-plan.md)。
-- **研发已确认清单，开始执行后端/数据库**：读 [stages/02-api-db.md](stages/02-api-db.md)。
-- **调度含 UI 自测**：读 [stages/03-ui.md](stages/03-ui.md)，并根据 `selftest/config.yaml` 中 `browser.driver`（或本轮 `--driver`）读取对应驱动规范：
-  - `agent-browser`（默认）：[drivers/agent-browser.md](drivers/agent-browser.md)
-  - `playwright-mcp`（无头对照/兜底）：[drivers/playwright-mcp.md](drivers/playwright-mcp.md)
-  - `ego-browser`（ego lite 官方 Skill 委托模式）：[drivers/ego-browser.md](drivers/ego-browser.md)
+- **研发已确认清单，开始执行黑盒验证**：
+  - 真实浏览器 UI 主战场：读 [stages/03-ui.md](stages/03-ui.md) 及对应驱动规范：
+    - `agent-browser`（默认）：[drivers/agent-browser.md](drivers/agent-browser.md)
+    - `playwright-mcp`（无头对照/兜底）：[drivers/playwright-mcp.md](drivers/playwright-mcp.md)
+    - `ego-browser`（ego lite 官方 Skill 委托模式）：[drivers/ego-browser.md](drivers/ego-browser.md)
+  - 外部黑盒接口边界与幕后 DB 对账记账：读 [stages/02-api-db.md](stages/02-api-db.md)。
 - **执行完毕，汇总报告**：读 [stages/04-report.md](stages/04-report.md)。
-- **收尾（预期提议/确认指引、清理 SQL、脚本沉淀）**：读 [stages/05-finalize.md](stages/05-finalize.md)。
+- **收尾（预期确认指引、清理 SQL、可选脚本沉淀）**：读 [stages/05-finalize.md](stages/05-finalize.md)。
 
 ## 轮次判定速查
 
-- **新需求首次自测**：运行 `selftest run start --slug <英文简称> --title "<需求名>" --json`，生成唯一 `runId` 与目录，开始 `R1`。
+- **新需求 / 已有旧功能首次自测**：运行 `selftest run start --slug <英文简称> --title "<需求名>" [--prd <prd路径>...] --json`，生成唯一 `runId` 与目录，开始 `R1`。
 - **同轮复跑（刚修完 Bug 马上复测）**：沿用当前 `runId` 和当前 `round`（如 `R1`），新写记录继续追加登记到该轮。
-- **新一轮（隔天复测 / 重新提测 / 第 1 周切驱动做对照演练）**：运行 `selftest run next-round --run <runId> [--driver <driver>] --json`，沿用同一目录与 `runId`，在 `R<n+1>` 中新造数据并复用同一份 `charter.md` 与已确认预期。
+- **新一轮（隔天复测 / 再次提测 / 切驱动演练）**：运行 `selftest run next-round --run <runId> [--driver <driver>] [--prd <prd路径>...] --json`，沿用同一目录与 `runId`，在 `R<n+1>` 中新造数据并复用同一份 `charter.md` 与已确认预期。

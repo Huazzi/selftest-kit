@@ -4,45 +4,39 @@
 
 ## 操作步骤
 
-1. 确认工作区配置存在（默认 `selftest/config.yaml`）。若不存在，提示研发先在仓库根目录运行 `selftest init` 并填写 `env.frontend_base_url` / `env.api_base_url`。
-2. 在阶段 1 定稿调度前，先做最小基础预检（检查目录可写与配置加载）：
+1. 确认工作区配置存在（默认 `selftest/config.yaml`）。若不存在，提示用户先运行 `selftest init`（如无本地代码仓库测试既有旧功能，可运行 `selftest init --blackbox`）并填写 `env.frontend_base_url` / `env.api_base_url`。
+2. **飞书 PRD 链接前置核验（Fail-Closed）**：
+   - 若用户提供了飞书/Lark 文档链接，先将其传给预检：
+     ```bash
+     selftest preflight --capabilities api --skip-http --prd-url "<飞书链接>" --json
+     ```
+   - 若 `prd.lark_access` 失败，或随后拉取飞书文档正文失败/无权限：**立即停止，严禁在未读到 PRD 内容的情况下进入阶段 1 编造清单**；明确提示用户登录 `lark-cli auth login`，或将 PRD 导出/粘贴文本后再开始。
+3. 在阶段 1 定稿清单前，先做最小基础预检（检查目录可写、配置加载、`repo_mode` 与目标环境）：
    ```bash
    selftest preflight --capabilities api --skip-http --json
    ```
-3. 阶段 1 清单定稿（确定了本次调度所需的全部能力与角色）后、进入阶段 2/3 前，按实际调度执行完整预检：
-   - 仅后端无落库：`selftest preflight --capabilities api --json`
-   - 后端含落库：`selftest preflight --capabilities api,db --json`
-   - 含 UI 与多角色：`selftest preflight --capabilities api,db,ui --roles admin,normal_user [--driver <driver>] --json`
-   - 关注 `[WARN]` 提示：若 `build.idea_maven_alignment` 或 `build.pom_skip_tests` 提示 IDEA `userSettingsFile` / `pom.xml` 的 `skipTests` 与 `backend.test_cmd` 不一致，先确认并补齐 `-s`、`JAVA_HOME` 或 `-DskipTests=false` 再跑单测。
-4. **若本次调度启用 `db`（直接复用 Codex 已配置的 DBHub MCP，支持别名）**：
+   - 当 `project.repo_mode: none`（纯黑盒模式）或 `backend.run_unit_tests: false`（默认关闭单测）时，预检**不会检查 JDK / Maven 构建环境**；若配置中遗留了 `backend.test_cmd`，预检仅提示 `build.unit_tests_skipped`，不阻塞。
+4. 阶段 1 清单定稿（确定了本次所需的全部能力与角色）后、进入执行前，按实际调度执行完整预检：
+   - 产品黑盒 UI + 接口：`selftest preflight --capabilities ui,api --roles <roles> [--driver <driver>] --json`
+   - 含后台 DB 对账与清理：`selftest preflight --capabilities ui,api,db --roles <roles> [--driver <driver>] --json`
+   - 仅纯接口黑盒（`browser.enabled: false`）：`selftest preflight --capabilities api,db --json`
+   - 若显式开启了 `backend.run_unit_tests: true`，关注 `build.*` 的 `[WARN]` 提示（核对 IDEA `userSettingsFile` / `pom.xml` 的 `skipTests`）。
+5. **若本次启用 `db`（后台只读对账与清理记账，复用用户级 DBHub MCP）**：
    - 使用 `selftest/config.yaml` 中配置的 `database.mcp_server`（默认 `dbhub`，支持自定义别名如 `chaoxing_db`）和 `database.source_id`（若配置了，严禁查询其他 source），直接执行一条轻量连通探针（如 `SELECT 1`）。
    - **严禁**读取用户的 `dbhub.toml` 原文并输出到对话中（避免泄露连接串）。
-   - 如果当前会话中找不到对应的 DBHub MCP 工具、目标 `source_id` 不存在，或探针连接失败：**立即停止**，提示引导研发：
-     1. 若使用了自定义 MCP 别名，先在 `selftest/config.yaml` 设置 `database.mcp_server`；
-     2. 确认用户目录下 `dbhub.toml` 已配置好目标测试库及 `source_id`；
-     3. 确认 `~/.codex/config.toml`（或项目 `.codex/config.toml`）已注册该 MCP（可运行 `selftest mcp render --db` 获取参考片段），完成后重启 Codex 会话再继续自测。
-5. **若本次调度启用 `ui`**：
-   - 当驱动为 `agent-browser` 且 `preflight` 报告 `ui.driver.agent-browser` 失败（未检测到 `agent-browser`）时：**不要静默执行全局安装**，根据 `preflight` 检测到的本机 Chrome 情况分流询问研发：
-     - **已检测到本机 Chrome**：询问“未检测到 `agent-browser`（已检测到本机 Chrome，无需重复下载浏览器），是否由我直接帮你执行 `npm install -g agent-browser`（或切换为 `playwright-mcp`）？”
-     - **未检测到本机 Chrome**：询问“未检测到 `agent-browser` 且未在标准路径检测到本机 Chrome，是否由我帮你执行 `npm install -g agent-browser && agent-browser install`（若本机已装 Chrome 在自定义路径，可先只装 CLI 再通过 `AGENT_BROWSER_EXECUTABLE_PATH` 指定）？”
-     征得研发明确同意后，由你直接执行对应命令安装，装完后重跑 `selftest preflight` 确认通过再继续。
-   - 若 `agent-browser` CLI 已安装但首次启动浏览器时仍提示找不到浏览器内核，再征得研发同意后执行 `agent-browser install`（Linux 如缺系统依赖用 `agent-browser install --with-deps`）。
-   - **若驱动为 `playwright-mcp`（硬阻断，严禁“警告了但照跑”）**：
-     - 当 `preflight` 报告 `ui.driver.playwright-mcp.headless` 失败（`selftest/config.yaml` 的 `headless` 与当前生效的 Codex `config.toml` 不一致）时：**立即停止进入 UI 测试**，绝不擅自跳过或继续执行。
-     - 向研发清晰展示：
-       1. `preflight` 命中的当前 Codex 配置文件路径（带文件链接，如 `~/.codex/config.toml` 或 `<repo>/.codex/config.toml`）及对应节名 `[mcp_servers.<name>]`；
-       2. 需要调整的参数提示（默认无头：`args` 中补上 `"--headless"`，保留用户原有的 `--browser` 等参数；或与 `config.yaml` 对齐）；
-       3. 询问研发选择：**由研发自己修改**，或**经研发确认后由 Agent 直接帮改**（绝不擅自改用户的全局 `~/.codex/config.toml`）。
-     - **生效提醒**：无论谁修改完成，都必须明确提示研发**重启 Codex 或新开会话**以重载 Playwright MCP，然后再继续执行（改完配置后不得在当前旧会话里直接开跑）。
-     - 仅当研发明确表示本轮因验证码或人工调试批准临时有头运行时，才允许带 `--allow-headed-mismatch` 复检放行。
-   - **若驱动为 `ego-browser`**：若 `selftest/config.yaml` 尚未填写 `browser.ego.profile_id`，而用户在启动 prompt 中已经说明了要使用的 Profile，先帮用户执行 `selftest config set-ego-profile --profile "<profileId>" [--role <role>] [--set-driver]` 再重跑 `preflight`；进入执行前按 [drivers/ego-browser.md](../drivers/ego-browser.md) 执行 `ego-browser skill` 加载本机官方指南。
-   - **驱动就绪后的真实能力核验（不可跳过）**：CLI 的 `ui.auth.<role>` 仅证明配置或 JSON 语法合法，**不代表登录态仍然有效**。阶段 0 必须对本次用到的每个角色：
-     1. 若启用 UI：用浏览器加载登录态打开 `verify_url`，核实未跳转 `expired_indicator`（如登录页）；若仅测纯后端接口（`browser.enabled: false`），直接用 `selftest api request --role <role> --path <身份/探活接口> --json` 毫秒级校验 `sessionExpired` 为 `false` 即可，无需启动浏览器；
-     2. 核实页面/身份接口返回的实际角色身份与预期角色一致（防串号或错误权限）；
-     3. 将脱敏后的核验摘要写入 `<runDir>/auth-preflight-summary.json`；若任一角色登录过期或身份不符，立即停止请研发刷新登录态。
+   - 如果找不到对应的 DBHub MCP 工具、目标 `source_id` 不存在，或探针连接失败：**立即停止**并引导检查 `database.mcp_server`、`dbhub.toml` 与 Codex `config.toml`（可运行 `selftest mcp render --db`）。
+6. **若本次启用 `ui`**：
+   - `agent-browser` 缺失时：**不要静默执行全局安装**，按 `preflight` 检测到的本机 Chrome 情况分流询问用户同意后再执行 `npm install -g agent-browser`（未装 Chrome 时再补 `&& agent-browser install`）。
+   - `playwright-mcp` 出现 `ui.driver.playwright-mcp.headless` 不一致时：**硬阻断停止**，向用户列出命中的 `config.toml` 路径与参数修改方案，修改后务必提醒重启 Codex 会话生效；仅当用户明确批准有头调试时才允许带 `--allow-headed-mismatch`。
+   - `ego-browser` 若尚未填 `profile_id` 而用户已说明，先调用 `selftest config set-ego-profile` 并运行 `ego-browser skill` 加载本机指南。
+   - **驱动就绪后的真实能力核验（不可跳过）**：CLI 的 `ui.auth.<role>` 仅证明 JSON 语法合法，不代表登录态有效。阶段 0 必须对本次用到的每个角色：
+     1. 用浏览器加载登录态打开 `verify_url`（或纯接口模式下用 `selftest api request --role <role>`），核实未跳转 `expired_indicator`；
+     2. 核实实际登录身份与预期角色一致（防串号或错误权限）；
+     3. 暂停过期或串号的会话，已获授权时用相应测试账号恢复一次并重新核验身份，凭据不得进入日志或证据。无法恢复再请用户协助。脱敏摘要在创建轮次目录后写入 `<runDir>/auth-preflight-summary.json`。
+   - 根路径 404 时优先查已知入口、角色 verify_url、测试前端的健康检查路径及页面导航。用户明确允许从分支查入口时，仅查路由与应用前缀并在测试服验证，不从实现推导预期。缓存已验证的角色、单位、路径及数据范围。可选分支缺权限或缺终端时在清单列明依赖，避免用同一错误反复探测。
 
 ## 失败处理
 
-若任一检查项失败：
+若本轮必需的预检项失败：
 - 直接列出失败项和简洁的引导步骤，**停止进入下一阶段**。
 - 严禁切换到非指定的数据库 `source_id`，严禁把测试目标改为生产地址。
