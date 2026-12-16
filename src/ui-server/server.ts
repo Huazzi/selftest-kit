@@ -57,6 +57,8 @@ import {
   scanRoundAttachments,
   type CoverageMatrixRow,
 } from "./report-parser.js";
+import { coverageText, requirementCoverage } from "../core/core-coverage.js";
+import { lintCharterMarkdown } from "../core/charter-linter.js";
 
 export type { CoverageMatrixRow };
 export { parseCoverageMatrixFromMarkdown as parseCoverageMatrix };
@@ -1033,6 +1035,7 @@ export function createUiServer(options: UiServerOptions): {
           structuredReport,
           addendums,
           coverageSource: coverageResolved.source,
+          reqCoverageText: charterMarkdown ? coverageText(requirementCoverage(runDir, lintCharterMarkdown(charterMarkdown), coverageResolved.rows)) : "",
           coverageRows: coverageResolved.rows,
           coverageCounts: coverageResolved.counts,
           visualComparisons,

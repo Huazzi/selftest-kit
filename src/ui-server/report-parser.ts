@@ -20,6 +20,8 @@ export interface EvidenceLinkRef {
 
 export interface CoverageMatrixRow {
   caseId: string;
+  verifiedReqs?: string[];
+  partialReqs?: string[];
   layer: CaseLayer;
   result: string;
   normalizedStatus: NormalizedCaseStatus;
@@ -260,6 +262,9 @@ export function parseCoverageMatrixFromMarkdown(
   const resultColIdx = headers.findIndex((h) => /结果|状态/.test(h));
   const sourceColIdx = headers.findIndex((h) => /预期来源|预期依据/.test(h));
   const evidenceColIdx = headers.findIndex((h) => /证据/.test(h));
+  const full = headers.indexOf("完整验证REQ");
+  const partial = headers.indexOf("部分验证REQ");
+  const ids = (cell = "") => cell.trim().split(/[、,，\s]+/).filter(v => v && !/^[-—]+$/.test(v));
 
   const rows: CoverageMatrixRow[] = [];
   for (let i = 2; i < tableLines.length; i += 1) {
@@ -286,12 +291,15 @@ export function parseCoverageMatrixFromMarkdown(
         idx !== layerColIdx &&
         idx !== resultColIdx &&
         idx !== sourceColIdx &&
+        idx !== full && idx !== partial &&
         idx !== evidenceColIdx,
     );
 
     rows.push({
       caseId,
       layer: inferCaseLayer(caseId, layerCell),
+      ...(full >= 0 ? { verifiedReqs: ids(cells[full]) } : {}),
+      ...(partial >= 0 ? { partialReqs: ids(cells[partial]) } : {}),
       result: resultCell.replace(/\*/g, "").trim(),
       normalizedStatus: normalizeCaseStatus(resultCell),
       ...(sourceCell && !/^[-—]+$/.test(sourceCell)
@@ -326,6 +334,8 @@ export function parseCoverageFromCaseResultsJson(
         expectationSource?: string;
         source?: string;
         actualAndGaps?: string;
+        verifiedReqs?: string[];
+        partialReqs?: string[];
         summary?: string;
         notes?: string;
         evidence?: Array<string | { label?: string; path?: string; target?: string }>;
@@ -371,6 +381,8 @@ export function parseCoverageFromCaseResultsJson(
       rows.push({
         caseId,
         layer: inferCaseLayer(caseId, c.layer),
+        ...(c.verifiedReqs !== undefined ? { verifiedReqs: Array.isArray(c.verifiedReqs) ? c.verifiedReqs : ["?"] } : {}),
+        ...(c.partialReqs !== undefined ? { partialReqs: Array.isArray(c.partialReqs) ? c.partialReqs : ["?"] } : {}),
         result: statusText,
         normalizedStatus: normalizeCaseStatus(statusText),
         ...(expectationSource ? { expectationSource } : {}),
@@ -384,6 +396,49 @@ export function parseCoverageFromCaseResultsJson(
   } catch {
     return null;
   }
+}
+
+// Collapse shared preparation only. Keep distinct gaps, operations and acceptance criteria keyed by case.
+export function groupPending(table: ParsedTable): ParsedTable {
+  const { headers, rows } = table;
+  const names = ["关联用例", "原因", "建议负责人", "下一步", "验收标准"];
+  const [id, reason, owner, next, done] = names.map(h => headers.indexOf(h)) as [number, number, number, number, number];
+  if ([id, reason, owner, next, done].includes(-1)) return table;
+  const groups = new Map<string, string[][]>();
+  const prep = (s: string) => s.split(/(?:；|后)执行[：:]/)[0]!.trim();
+  for (const row of rows) {
+    const valid = row.length === headers.length && [id, reason, owner, next, done].every(i => row[i] && !/^[-—]+$/.test(row[i]!));
+    const common = valid && prep(row[next]!);
+    const key = common ? JSON.stringify([row[reason], row[owner], common]) : "skip" + groups.size;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(row);
+  }
+  return { headers, rows: [...groups.values()].map(group => {
+    if (group.length === 1) return group[0]!;
+    return headers.map((_, i) => {
+      const cells = group.map(row => row[i]!);
+      if (i === id) return [...new Set(cells.flatMap(s => s.split(/[、,，\s]+/)).filter(Boolean))].join("、");
+      if (new Set(cells).size === 1) return cells[0]!;
+      const common = i === next ? prep(cells[0]!) : "";
+      const parts = group.map(row => {
+        const value = row[i]!.slice(common.length).replace(/^(?:；|后)执行[：:]/, "");
+        return value ? row[id] + " " + value : "";
+      }).filter(Boolean);
+      return [common, ...parts].filter(Boolean).join("；");
+    });
+  }) };
+}
+
+export function pendingPreview(markdown: string) {
+  const section = splitTopLevelSections(markdown).sections.find(s => /^(?:3\.\s*)?待补验证/.test(s.heading));
+  if (!section) return;
+  const { table } = parseFirstMarkdownTable(section.body);
+  if (!table) return;
+  const { headers, rows } = groupPending(table);
+  if (rows.length === table.rows.length) return;
+  const markdownTable = [headers, headers.map(() => "---"), ...rows]
+    .map(cells => "| " + cells.join(" | ") + " |").join("\n");
+  return { before: table.rows.length, after: rows.length, markdownTable };
 }
 
 // A single prerequisite can unblock several rows. Never infer status from prose.
@@ -770,7 +825,7 @@ export function parseStructuredReport(params: {
   let pendingProseMarkdown: string | null = null;
   if (secPending) {
     const parsed = parseFirstMarkdownTable(secPending.body);
-    pendingTable = parsed.table;
+    pendingTable = parsed.table && groupPending(parsed.table);
     pendingProseMarkdown = parsed.proseWithoutTable || null;
   }
 

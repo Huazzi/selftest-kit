@@ -295,6 +295,8 @@
               ></div>
             </div>
 
+            <div v-if="detail.reqCoverageText" class="req-coverage">{{ detail.reqCoverageText }}</div>
+
             <!-- Direct Verdict / Blocking Reason Callout -->
             <div
               v-if="
@@ -1291,6 +1293,11 @@ onUnmounted(() => {
 .kpi-partial { color: var(--accent); font-weight: 500; }
 .kpi-warn { color: var(--warn); font-weight: 500; }
 
+.req-coverage {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+}
 .coverage-bar-track {
   display: flex;
   height: 4px;

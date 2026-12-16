@@ -1,8 +1,9 @@
 import { join, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { pendingPreview } from "../ui-server/report-parser.js";
 import { reviewCore } from "../core/core-coverage.js";
 import { loadConfig } from "../core/config.js";
 import {
-  type EvidenceVerifyReport,
   verifyRunEvidence,
 } from "../core/evidence-verifier.js";
 import { findRunDir } from "../core/run-store.js";
@@ -24,7 +25,8 @@ export function evidenceVerifyCommand(params: {
   round: string;
   reportFile?: string;
   requireActions?: boolean;
-}): EvidenceVerifyReport & { coreCoverage?: ReturnType<typeof reviewCore>["coreCoverage"] } {
+  groupActions?: boolean;
+}) {
   const loaded = loadConfig(params.cwd, {
     configPath: params.configPath,
     workspaceRoot: params.workspaceRoot,
@@ -36,7 +38,11 @@ export function evidenceVerifyCommand(params: {
     round: params.round,
     reportFileName: params.reportFile,
   });
-  const { matrix, coreCoverage } = reviewCore(runDir, params.round, report.reportPath);
+  const { matrix, coreCoverage, reqCoverage } = reviewCore(runDir, params.round, report.reportPath);
+  if (reqCoverage?.issues.length) {
+    report.ok = false;
+    report.warnings.push(...reqCoverage.issues);
+  }
   if (coreCoverage?.warning) report.warnings.push(coreCoverage.warning);
   if (params.requireActions) {
     if (coreCoverage) {
@@ -61,5 +67,7 @@ export function evidenceVerifyCommand(params: {
         "缺少完整补测建议：" + missing.map(row => row.caseId.split(/\s+/)[0]).join("、"));
     }
   }
-  return { ...report, coreCoverage };
+  const preview = existsSync(report.reportPath) ? pendingPreview(readFileSync(report.reportPath, "utf8")) : undefined;
+  if (preview) report.warnings.push("待补验证可从 " + preview.before + " 行合并到 " + preview.after + " 行，使用 --group-actions 预览。");
+  return { ...report, coreCoverage, reqCoverage, groupedActions: params.groupActions ? preview : undefined };
 }

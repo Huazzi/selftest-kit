@@ -211,7 +211,8 @@ export function runPaceCommand(params: Parameters<typeof runStatusCommand>[0] & 
     targetMin: params.targetMin,
   });
   if (!pace) throw new CliError("Need a step log with valid timestamps", 1);
-  return { ...pace, coreCoverage: reviewCore(runDir, params.round).coreCoverage };
+  const { coreCoverage, reqCoverage } = reviewCore(runDir, params.round);
+  return { ...pace, coreCoverage, reqCoverage };
 }
 
 export function runMetricsCommand(params: {

@@ -5,12 +5,14 @@ import {
   lintCharterMarkdown,
 } from "../core/charter-linter.js";
 import { loadConfig } from "../core/config.js";
+import { requirementCoverage } from "../core/core-coverage.js";
 import { findRunDir } from "../core/run-store.js";
 import { CliError } from "../utils/output.js";
 
 export interface CharterLintCommandResult extends CharterLintResult {
   runId: string;
   charterPath: string;
+  reqCoverage: ReturnType<typeof requirementCoverage>;
 }
 
 export function charterLintCommand(params: {
@@ -38,6 +40,7 @@ export function charterLintCommand(params: {
   return {
     runId: params.runId,
     charterPath,
+    reqCoverage: requirementCoverage(runDir, result),
     ...result,
   };
 }

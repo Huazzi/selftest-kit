@@ -23,6 +23,7 @@ export interface CharterLintResult {
   coveredReqs: string[];
   uncoveredReqs: string[];
   totalCases: number;
+  caseReqs?: Record<string, string[]>;
   plan?: {
     coreGroups: string[];
     coreCasesCount: number;
@@ -183,6 +184,7 @@ export function lintCharterMarkdown(
 
   const definedReqSet = new Set(definedReqs);
   const coveredReqSet = new Set<string>();
+  const caseReqs: Record<string, string[]> = Object.create(null);
   const groupIndex = headers.indexOf("执行组");
   const scopeIndex = headers.indexOf("安排");
   const conditionIndex = headers.indexOf("前提或暂缓原因");
@@ -238,6 +240,8 @@ export function lintCharterMarkdown(
       sourceRaw,
     ].join(" ");
     const reqMatches = reqScanText.match(/\bREQ-\d+\b/gi) ?? [];
+    const shortId = caseId.split(/\s+/)[0]!;
+    caseReqs[shortId] = [...new Set(reqMatches.map(r => r.toUpperCase()).filter(r => definedReqSet.has(r)))];
     const scope = cells[scopeIndex]?.trim();
     const group = cells[groupIndex]?.trim();
     if (hasPlan) {
@@ -317,6 +321,7 @@ export function lintCharterMarkdown(
     ok: errors.length === 0,
     totalReqs: definedReqs.length,
     coveredReqs,
+    caseReqs,
     uncoveredReqs,
     totalCases: rows.length,
     ...(hasPlan ? { plan: {

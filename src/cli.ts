@@ -2,6 +2,7 @@ import { resolve } from "node:path";
 import { Command } from "commander";
 import { apiRequestCommand } from "./commands/api.js";
 import { charterLintCommand } from "./commands/charter.js";
+import { coverageText } from "./core/core-coverage.js";
 import {
   cleanupGenCommand,
   cleanupMarkCleanedCommand,
@@ -452,6 +453,7 @@ export function buildProgram(): Command {
             r.externalWaitSec > 0 ? ` (excluded external wait: ${r.externalWaitSec.toFixed(1)}s)` : ""
           } · unaccounted in log: ${r.timeline.unaccountedSec.toFixed(1)}s` +
           (r.dbRecovery ? `\n  [DB] ${r.dbRecovery.message}` : "") +
+          (r.reqCoverage ? `\n  ${coverageText(r.reqCoverage)}` : "") +
           (r.coreCoverage?.warning ? `\n  [WARN] ${r.coreCoverage.warning}` : ""),
         g.json,
       );
@@ -805,6 +807,7 @@ export function buildProgram(): Command {
         (r) =>
           [
             `Charter Lint: ${r.ok ? "PASS" : "FAIL"} (${r.charterPath})`,
+            ...(r.reqCoverage ? [coverageText(r.reqCoverage)] : []),
             `  PRD Requirements: ${r.coveredReqs.length}/${r.totalReqs} mapped${
               r.uncoveredReqs.length > 0
                 ? ` (uncovered: ${r.uncoveredReqs.join(", ")})`
@@ -1215,6 +1218,7 @@ export function buildProgram(): Command {
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--report <file>", "Optional report filename inside runDir (default: report-<round>.md)")
     .option("--require-actions", "Require a matrix and actionable follow-ups for every unfinished case")
+    .option("--group-actions", "Preview a compact follow-up table without modifying the report")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = evidenceVerifyCommand({
@@ -1225,12 +1229,14 @@ export function buildProgram(): Command {
         round: opts.round,
         reportFile: opts.report,
         requireActions: Boolean(opts.requireActions),
+        groupActions: Boolean(opts.groupActions),
       });
       emitResult(
         res,
         (r) =>
           [
             `Evidence verify: ${r.ok ? "PASS" : "FAIL"} (${r.reportPath})`,
+            ...(r.reqCoverage ? [coverageText(r.reqCoverage)] : []),
             ...(r.coreCoverage ? [`  Core cases: ${r.coreCoverage.total} total, ${r.coreCoverage.passed} passed, ${r.coreCoverage.failed} failed, ${r.coreCoverage.unfinished.length} unfinished`] : []),
             `  Markdown files checked: ${r.checkedMarkdownFiles.length} (${r.checkedMarkdownFiles.join(", ")})`,
             `  Local links checked: ${r.totalLocalLinks} (unique valid: ${r.validLinks.length}, missing: ${r.missingLinks.length}, empty: ${r.emptyFiles.length}, escaped: ${r.escapedPaths.length})`,
@@ -1245,6 +1251,7 @@ export function buildProgram(): Command {
             ),
             `  Sanitize: ${r.sanitize.clean ? "PASS" : `FAIL (${r.sanitize.findings.length} finding(s))`} (${r.sanitize.scannedFiles} file(s) scanned)`,
             ...r.warnings.map((w) => `  [WARN] ${w}`),
+            ...(r.groupedActions ? [r.groupedActions.markdownTable] : []),
           ].join("\n"),
         g.json,
       );

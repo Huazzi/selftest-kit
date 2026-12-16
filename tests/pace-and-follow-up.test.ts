@@ -27,6 +27,54 @@ function setup() {
 
 const step = { round: "R1", phase: "exec" as const, action: "test", ok: true, retry: false };
 
+it("separates plan, core and proven REQs and keeps per-case acceptance in shared recovery", () => {
+  const args = setup();
+  const save = (name: string, body: string) => writeFileSync(join(args.runDir, name), body);
+  save("charter.md", `## PRD 需求点
+- REQ-01
+- REQ-02
+- REQ-03
+## 场景
+| 用例 | 预期来源 | 执行组 | 安排 | 前提或暂缓原因 |
+| --- | --- | --- | --- | --- |
+| SC-1 | REQ-01、REQ-02 | A | 核心 | 教师 |
+| SC-2 | REQ-02、REQ-03 | B | 条件 | 学生 |`);
+  save("proof.txt", "ok");
+  save("report-R1.md", `[明细](details-R1.md)
+## 3. 待补验证
+| 关联用例 | 原因 | 建议负责人 | 下一步 | 验收标准 |
+| --- | --- | --- | --- | --- |
+| SC-1 | 无数据 | 测试 | 建任务；执行：上传 | 教师可编辑 |
+| SC-2 | 无数据 | 测试 | 建任务；执行：播放 | 学生只读 |
+| SC-2 | 无数据 | 管理员 | 建任务 | 新角色就绪 |`);
+  const verify = () => evidenceVerifyCommand({ ...args, groupActions: true, requireActions: true });
+  const details = `## 1. 完整覆盖矩阵
+| 用例 | 结果 | 完整验证REQ | 部分验证REQ | 证据 |
+| --- | --- | --- | --- | --- |
+| SC-1 | 部分覆盖 | REQ-01 | REQ-02 | [证据](proof.txt) |
+| SC-2 | 部分覆盖 | — | REQ-02 | [证据](proof.txt) |`;
+  save("details-R1.md", details);
+  const result = verify();
+  expect(result).toMatchObject({ ok: true, reqCoverage: {
+    total: 3, planned: { percent: 100 }, corePlanned: { percent: 66.7 },
+    verified: { percent: 33.3, ids: ["REQ-01"], partialIds: ["REQ-02"] },
+  }, groupedActions: { before: 3, after: 2 } });
+  const preview = result.groupedActions!.markdownTable;
+  expect(preview).toContain("SC-1 教师可编辑；SC-2 学生只读");
+  expect(preview).toContain("建任务；SC-1 上传；SC-2 播放");
+  for (const invalid of [details.replace("REQ-01", "REQ-03"), details.replace("部分覆盖", "阻塞"), details.replace("proof.txt", "missing.txt")]) {
+    save("details-R1.md", invalid);
+    expect(verify()).toMatchObject({ ok: false, reqCoverage: { verified: null } });
+  }
+  save("details-R1.md", details.replace("完整验证REQ", "旧").replace("部分验证REQ", "旧"));
+  expect(verify().reqCoverage?.verified).toBeNull();
+  save("case-results-R1.json", JSON.stringify({ cases: [
+    { id: "SC-1", status: "fail", verifiedReqs: ["REQ-02"], evidence: ["evidence/R1/result.json"] },
+  ] }));
+  save("evidence/R1/result.json", "{}");
+  expect(verify().reqCoverage?.verified?.ids).toEqual(["REQ-02"]);
+});
+
 it("replays a sleep across a snapshot and two between commands without spending the budget", () => {
   const start = "2026-12-16T04:17:20.542Z";
   const end = "2026-12-16T05:11:55.673Z";

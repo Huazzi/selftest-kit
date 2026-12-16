@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
-import { resolveCoverageMatrix } from "../ui-server/report-parser.js";
-import { lintCharterMarkdown } from "./charter-linter.js";
+import { type CoverageMatrixRow, resolveCoverageMatrix } from "../ui-server/report-parser.js";
+import { type CharterLintResult, lintCharterMarkdown } from "./charter-linter.js";
 
 // The matrix may come from JSON even before the report exists.
 function hasLocalEvidence(root: string, target: string): boolean {
@@ -18,6 +18,53 @@ function hasLocalEvidence(root: string, target: string): boolean {
   }
 }
 
+// A case may cover just one assertion of a mapped requirement, even on pass.
+export function requirementCoverage(runDir: string, charter: CharterLintResult, rows: CoverageMatrixRow[] = []) {
+  const total = charter.totalReqs;
+  if (!total) return;
+  const rate = (count: number) => ({ count, percent: Math.round(1000 * count / total) / 10 });
+  const full = new Set<string>(), partial = new Set<string>(), seen = new Set<string>();
+  const issues: string[] = [];
+  const annotated = rows.some(r => r.verifiedReqs || r.partialReqs);
+  if (annotated) for (const row of rows) {
+    const id = row.caseId.split(/\s+/)[0]!;
+    const mapped = charter.caseReqs?.[id] ?? [];
+    const complete = row.verifiedReqs ?? [], some = row.partialReqs ?? [];
+    const claims = [...complete, ...some];
+    const tested = ["pass", "fail", "partial"].includes(row.normalizedStatus);
+    if (seen.has(id)) issues.push(id + " 用例重复");
+    seen.add(id);
+    if (!claims.length) {
+      if (tested && mapped.length) issues.push(id + " 缺少已验证 REQ 标注");
+      continue;
+    }
+    if (!tested || !row.evidenceLinks.some(link => hasLocalEvidence(realpathSync(runDir), link.target))) {
+      issues.push(id + " 的 REQ 标注缺少有效结果或本地证据");
+    } else if (claims.some(req => !mapped.includes(req)) || some.some(req => complete.includes(req))) {
+      issues.push(id + " 的 REQ 标注与清单不符或完整与部分重复");
+    } else {
+      complete.forEach(req => full.add(req));
+      some.forEach(req => partial.add(req));
+    }
+  }
+  full.forEach(req => partial.delete(req));
+  return {
+    total, planned: rate(charter.coveredReqs.length),
+    corePlanned: charter.plan ? rate(charter.plan.coreReqs.length) : null,
+    verified: annotated && !issues.length
+      ? { ...rate(full.size), ids: [...full], partialIds: [...partial] } : null,
+    issues,
+  };
+}
+
+export function coverageText(c: ReturnType<typeof requirementCoverage>) {
+  if (!c) return "";
+  const show = (v: typeof c.planned | null) => v ? v.count + "/" + c.total + " (" + v.percent + "%)" : "未标注";
+  return "REQ 计划 " + show(c.planned) + " · 核心计划 " + show(c.corePlanned) +
+    " · 实际完整验证 " + (c.issues.length ? "标注无效" : show(c.verified)) +
+    (c.verified ? " · 部分验证 " + c.verified.partialIds.length : "");
+}
+
 // Compare the plan against reported results, never against command exit codes.
 export function reviewCore(runDir: string, round: string, reportPath = join(runDir, `report-${round}.md`)) {
   const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : null;
@@ -26,8 +73,10 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
     detailsMarkdown: read(join(runDir, `details-${round}.md`)),
   });
   const charter = read(join(runDir, "charter.md"));
-  const plan = charter ? lintCharterMarkdown(charter).plan : undefined;
-  if (!plan?.coreCases.length) return { matrix };
+  const lint = charter ? lintCharterMarkdown(charter) : undefined;
+  const plan = lint?.plan;
+  const reqCoverage = lint && requirementCoverage(runDir, lint, matrix.rows);
+  if (!plan?.coreCases.length) return { matrix, reqCoverage };
   const root = realpathSync(runDir);
 
   const missing: string[] = [];
@@ -61,7 +110,7 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
   const warning = unfinished.length
     ? `核心验证不足，${total} 项中通过 ${passed}、失败 ${failed}、部分覆盖 ${partial}。请核对 ${unfinished.join("、")}，优先补测可执行断言，仍有缺口时报告受限结论。`
     : undefined;
-  return { matrix, coreCoverage: {
+  return { matrix, reqCoverage, coreCoverage: {
     total, passed, failed, partial, unfinished, missing, invalid, withoutEvidence, untouchedGroups,
     independentChecks, warning,
   } };

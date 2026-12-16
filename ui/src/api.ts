@@ -337,6 +337,7 @@ export interface RunDetailResponse {
   addendums: Array<{ fileName: string; content: string }>;
   coverageSource: "case-results-json" | "details-md" | "report-md" | "none";
   coverageRows: CoverageRow[];
+  reqCoverageText?: string;
   coverageCounts: CoverageCounts;
   visualComparisons: VisualComparisonItem[];
   externalResources: { filePath: string; data: Record<string, unknown> } | null;
