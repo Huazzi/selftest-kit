@@ -140,8 +140,12 @@ selftest dispatch analyze [--base origin/main]
 selftest run start --slug order-submit [--title "订单提交"] [--prd <path>...]
 selftest charter lint --run <runId> [--json]
 selftest run next-round --run <runId> [--driver playwright-mcp|ego-browser] [--prd <path>...]
+selftest run case --run <runId> --round R1 --id SC-01 --status 通过 --source "PRD §2.1" --verified-reqs REQ-01 --summary "主流程闭环" --evidence "截图=evidence/R1/SC-01.png" --json
+selftest report render --run <runId> --round R1 --write --json
 selftest api request --run <runId> --round R1 --case API-01 --label API-01_create --role admin --method POST --path /orders --body '{"name":"<runId>_A"}' --expect-http 200 --expect-json "code=200" --record-table orders --record-id-path data.id --capture orderId=data.id --json
 selftest exec --run <runId> --round R1 --phase recover --role admin -- agent-browser verify "订单管理"
+selftest exec --run <runId> --round R1 --role admin -- agent-browser wait-ready --text "订单管理"
+selftest exec --run <runId> --round R1 --role admin -- agent-browser batch "open https://..." "wait --text 订单" "screenshot evidence/R1/SC-01.png"
 selftest exec --run <runId> --round R1 --role admin -- agent-browser snapshot -i
 selftest exec --run <runId> --round R1 --role admin -- agent-browser discover
 selftest api request --run <runId> --round R1 --role admin --path /orders --pick data.items --where status=paid --max-items 3 --json

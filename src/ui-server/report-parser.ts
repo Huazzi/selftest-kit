@@ -353,16 +353,20 @@ export function parseCoverageFromCaseResultsJson(
       const seen = new Set<string>();
       for (const ev of c.evidence ?? []) {
         if (typeof ev === "string") {
-          const target = ev.includes("/") ? ev : `evidence/${roundName}/${ev}`;
+          const target =
+            ev.includes("/") || existsSync(join(runDir, ev))
+              ? ev
+              : `evidence/${roundName}/${ev}`;
           if (seen.has(target)) continue;
           seen.add(target);
           evidenceLinks.push({ label: basename(ev), target });
         } else if (ev && typeof ev === "object") {
           const rawTarget = (ev.path ?? ev.target ?? "").trim();
           if (!rawTarget) continue;
-          const target = rawTarget.includes("/")
-            ? rawTarget
-            : `evidence/${roundName}/${rawTarget}`;
+          const target =
+            rawTarget.includes("/") || existsSync(join(runDir, rawTarget))
+              ? rawTarget
+              : `evidence/${roundName}/${rawTarget}`;
           if (seen.has(target)) continue;
           seen.add(target);
           evidenceLinks.push({

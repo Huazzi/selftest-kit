@@ -32,6 +32,10 @@ import {
   recordUnregisteredCommand,
 } from "./commands/record.js";
 import {
+  reportRenderCommand,
+  runRecordCaseCommand,
+} from "./commands/report.js";
+import {
   runAmendCommand,
   runCompareCommand,
   runLogStepCommand,
@@ -612,6 +616,107 @@ export function buildProgram(): Command {
       );
     });
 
+  runCmd
+    .command("case")
+    .description("Incrementally upsert a scenario result into case-results-R<n>.json and show live core closure progress")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .requiredOption("--id <caseId>", "Scenario / case ID (e.g. SC-01)")
+    .requiredOption("--status <status>", "Canonical 6-state status: 通过 | 失败 | 部分覆盖 | 阻塞 | 未执行 | 待确认")
+    .option("--title <title>", "Optional short scenario title")
+    .option("--layer <layer>", "Optional layer (ui | api | db | other)")
+    .option("--source <source>", "Independent expectation source (e.g. PRD §2.1 | EXP-xxx | 待确认)")
+    .option("--verified-reqs <list>", "Comma/ideographic-comma separated fully evidenced REQ IDs")
+    .option("--partial-reqs <list>", "Comma/ideographic-comma separated partially evidenced REQ IDs")
+    .option("--summary <text>", "Verified assertions and remaining gaps summary")
+    .option("--evidence <label=path>", "Semantic evidence link (repeatable; e.g. '上传截图=evidence/R1/SC-01.png')", collectOption, [])
+    .option("--reason <text>", "Follow-up gap reason (for unfinished cases)")
+    .option("--owner <text>", "Follow-up suggested owner (for unfinished cases)")
+    .option("--next <text>", "Follow-up next action (for unfinished cases)")
+    .option("--done <text>", "Follow-up acceptance criteria (for unfinished cases)")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = runRecordCaseCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        id: opts.id,
+        title: opts.title,
+        layer: opts.layer,
+        status: opts.status,
+        source: opts.source,
+        verifiedReqs: opts.verifiedReqs,
+        partialReqs: opts.partialReqs,
+        summary: opts.summary,
+        evidence: opts.evidence,
+        reason: opts.reason,
+        owner: opts.owner,
+        next: opts.next,
+        done: opts.done,
+      });
+      emitResult(
+        res,
+        (r) =>
+          [
+            `${r.replaced ? "Updated" : "Recorded"} ${r.item.id} (${r.item.status}) -> ${r.filePath} (${r.totalRecordedCases} case(s) total)`,
+            ...(r.coreCoverage
+              ? [
+                  `  Core closure: ${r.coreCoverage.passed} pass / ${r.coreCoverage.failed} fail / ${r.coreCoverage.partial} partial / ${r.coreCoverage.unfinished.length} unfinished${
+                    r.coreCoverage.unfinished.length > 0
+                      ? ` (remaining: ${r.coreCoverage.unfinished.join(", ")})`
+                      : ""
+                  }`,
+                ]
+              : []),
+            ...(r.reqCoverage ? [`  ${coverageText(r.reqCoverage)}`] : []),
+          ].join("\n"),
+        g.json,
+      );
+    });
+
+  // --- report ---
+  const reportCmd = program
+    .command("report")
+    .description("Deterministically render report-R<n>.md and details-R<n>.md data sections from structured run artifacts");
+
+  reportCmd
+    .command("render")
+    .description("Render deterministic coverage matrix, REQ stats, grouped pending actions, DB ledger, and timing sections")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .option("--write", "Write generated report-R<n>.md and details-R<n>.md (skips existing files unless --force)")
+    .option("--force", "Overwrite existing report/details files when used with --write")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = reportRenderCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        write: Boolean(opts.write),
+        force: Boolean(opts.force),
+      });
+      emitResult(
+        res,
+        (r) =>
+          [
+            `Report Render (${r.runId} ${r.round}): ${r.stats.totalCases} cases | DB ${r.stats.dbTables} tables / ${r.stats.dbRows} rows (unregistered: ${r.stats.unregisteredRows})`,
+            ...(r.stats.reqCoverageText ? [`  ${r.stats.reqCoverageText}`] : []),
+            ...(r.written.length > 0 ? [`  Written: ${r.written.join(", ")}`] : []),
+            ...(r.skipped.length > 0
+              ? [`  Skipped existing (use --force to overwrite): ${r.skipped.join(", ")}`]
+              : []),
+            ...(r.written.length === 0 && r.skipped.length === 0
+              ? ["", "--- report ---", r.reportMarkdown]
+              : []),
+          ].join("\n"),
+        g.json,
+      );
+    });
+
   // --- exec ---
   program
     .command("exec")
@@ -621,7 +726,7 @@ export function buildProgram(): Command {
     .option("--phase <phase>", "Step phase: prep | exec | evidence | recover", "exec")
     .option("--driver <driver>", "Browser driver (agent-browser | playwright-mcp | ego-browser)")
     .option("--retry", "Mark this command as a retry")
-    .option("--role <role>", "Bind agent-browser to the round's role session and state. Supports verify <text> and discover")
+    .option("--role <role>", "Bind agent-browser to the round's role session and state. Supports verify <text>, wait-ready, batch, and discover")
     .option("--note <text>", "Optional note for step-log")
     .argument("<cmd...>", "Command and arguments to execute (place after --)")
     .action((cmdArgs: string[], opts, cmd) => {
@@ -1054,6 +1159,7 @@ export function buildProgram(): Command {
     .option("--timeout-ms <n>", "Request timeout in milliseconds", "15000")
     .option("--expect-http <code>", "Assert exact HTTP status code")
     .option("--expect-json <expr>", "Assert JSON path (path=val | path!=val | path~substr; repeatable)", collectOption, [])
+    .option("--no-default-assertions", "Skip backend.api_success_assertions from config.yaml for this request")
     .option("--run <runId>", "Target runId (enables evidence saving, step-log, --capture, and --record-table)")
     .option("--round <round>", "Target round (e.g. R1)")
     .option("--phase <phase>", "Step-log phase: prep | exec | evidence | recover", "exec")
@@ -1103,6 +1209,7 @@ export function buildProgram(): Command {
             ? parseIntOpt(opts.expectHttp, "--expect-http")
             : undefined,
         expectJson: opts.expectJson,
+        noDefaultAssertions: opts.defaultAssertions === false,
         recordTable: opts.recordTable,
         recordIdPath: opts.recordIdPath,
         recordParent: opts.recordParent,
@@ -1138,6 +1245,7 @@ export function buildProgram(): Command {
               ? [`  [VARS] Captured: ${r.capturedKeys.join(", ")}`]
               : []),
             ...(r.evidencePath ? [`  [EVIDENCE] ${r.evidencePath}`] : []),
+            ...(r.warnings?.map((w) => `  [WARN] ${w}`) ?? []),
             ...(r.pace
               ? [
                   `  [PACE] ${r.pace.elapsedMin}/${r.pace.targetMin}min -> ${r.pace.action} (remaining ${r.pace.remainingMin}min${

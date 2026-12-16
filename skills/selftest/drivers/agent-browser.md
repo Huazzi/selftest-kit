@@ -10,7 +10,8 @@
 | --- | --- |
 | `LOAD_AUTH(role)` | `selftest exec --run <id> --round R1 --phase recover --role <role> -- agent-browser verify "<角色页面特有可见文本>"`。验证配置的具体 `verify_url`、过期标志及文本后，用同一前缀执行 `snapshot -i` 核实账号、身份、单位。更换状态文件或需重新加载时先在该角色会话执行 `close` 再 `verify`。失败停止该角色操作，核对在途写入，禁止盲重放。 |
 | `NAVIGATE(url)` | 基于 `env.frontend_base_url` 打开目标页面：<br>`agent-browser open "<url>"`<br>`agent-browser snapshot -i`（获取带 `@e1`、`@e2` 的可交互无障碍树引用）。 |
-| `INTERACT(step)` | 优先用无障碍树引用操作（`click @e3`、`fill @e5 "<runId>_测试数据"`、`select @e7 "..."`）。连续稳定步骤可用 `agent-browser batch` 减少对话轮数与 token 消耗；每次 DOM 重大变化后重新 `snapshot -i`。 |
+| `INTERACT(step)` | 优先用无障碍树引用操作（`click @e3`、`fill @e5 "<runId>_测试数据"`、`select @e7 "..."`）。连续确定性步骤优先用 `selftest exec --run <id> --round R1 --role <role> -- agent-browser batch "open <url>" "wait --text ..." "screenshot <path>"`（CLI 自动附加 `--bail` 失败即停并强制角色隔离，也支持 stdin JSON 管道），减少对话往返；每次 DOM 重大变化后重新 `snapshot -i`。 |
+| `WAIT_READY([text])` | 页面跳转、弹窗打开或列表刷新后，使用 `selftest exec --run <id> --round R1 --role <role> -- agent-browser wait-ready [--text "<可见文本>"]`：自动等待网络空闲、`browser.loading_mask_selectors` 全部消失、可选文本就绪，并顺手核对未命中 `expired_indicator`。 |
 | `ASSERT_DOM(expect)` | 通过 `snapshot -i` 或 `get text` / `is visible` 做机械核对。禁止仅靠肉眼臆测。 |
 | `CHECK_HEALTH()` | 每次导航和关键提交后执行：<br>`agent-browser console`<br>`agent-browser errors`<br>必要时录制网络：`agent-browser network har start` / `stop <runDir>/evidence/<round>/<case>.har`。 |
 | `DISCOVER_API()` | 在目标页面完成一次查询后，同一包装前缀执行 `agent-browser discover`，从该会话已观察的请求中提取配置服务下的候选方法和相对路径。动态段需核实，命令不发送业务请求。 |

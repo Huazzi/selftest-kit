@@ -23,7 +23,14 @@
 4. **（可选）为已确认的黑盒缺陷补充源码排查线索**：
    - 仅针对**已从黑盒实测证实违反 PRD 或已确认预期的产品缺陷**，且仅当 `project.repo_mode !== "none"`（配置了本地代码仓库）时，允许只读查阅相关业务源码，在缺陷短卡片的「排查线索（给研发）」栏补充简短的源码入口与根因假设（显式区分已核实事实与推断）。
    - 若为纯黑盒模式（`repo_mode: none`），该栏写「纯黑盒模式，未接入本地源码」，绝不臆测代码。
-5. **编写主报告 `<runDir>/report-R<n>.md` 与执行明细 `<runDir>/details-R<n>.md`**
+5. **一键渲染数据骨架 + 补全产品结论（减少手算误差与收尾耗时）**：
+   - 先运行确定性渲染命令，从 `charter.md`、`case-results-R<n>.json`、`run.json` 与 `step-log-R<n>.jsonl` 自动生成覆盖矩阵、REQ 覆盖统计、归并后的待补验证表、DB 精确 ID 账本和耗时指标：
+     ```bash
+     selftest report render --run <runId> --round <R1> --write --json
+     ```
+   - 模型只需专注补全主报告的「提测建议与直接理由」、独立缺陷短卡片（`[BUG-01]`）、风险观察及必要的明细文字说明，无需手算 REQ 编号或手抄 68 条 DB 主键。
+   - **按需增量更新项目经验备忘**：若本轮新发现了账号跨单位约束、已验证入口/接口路径、共享容器副作用（如发布清空选题篮）或表级联关系，向 `selftest/project-notes.md` 增量补充 2–5 行（脱敏、禁写密码/Cookie/Token，总篇幅保持 ≤ 150 行）。
+   - **编写主报告 `<runDir>/report-R<n>.md` 与执行明细 `<runDir>/details-R<n>.md` 规范**：
    - 严格参考 Skill 内置模板 [../templates/report.md.tmpl](../templates/report.md.tmpl) 与 [../templates/details.md.tmpl](../templates/details.md.tmpl)。
    - 主报告固定 5 块（产品黑盒视角，篇幅随缺陷数线性增长）：
      1. **顶部状态块 + 一行元信息**（`<!-- selftest:status:start -->` ~ `<!-- selftest:status:end -->` 仅保留“首次执行报告，暂无后续更正”，供 `selftest run amend` 自动刷新）。
