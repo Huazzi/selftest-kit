@@ -199,7 +199,7 @@
         <div class="section-head">
           <h2>3. 待补验证</h2>
           <span v-if="sr.pendingTable" class="badge warn">
-            {{ sr.pendingTable.rows.length }} 项覆盖缺口
+            {{ sr.pendingTable.rows.length }} 组补测建议
           </span>
         </div>
 
