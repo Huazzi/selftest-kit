@@ -31,7 +31,6 @@ import {
   summarizeStepLog,
 } from "../core/step-log.js";
 import { CliError } from "../utils/output.js";
-import { recentSleep } from "../core/sleep.js";
 import { reviewCore } from "../core/core-coverage.js";
 
 function parseDriver(raw?: string): BrowserDriver | undefined {
@@ -200,12 +199,6 @@ export function runPaceCommand(params: Parameters<typeof runStatusCommand>[0] & 
     throw new CliError("Expected --target-min to be an integer between 5 and 120 (recommended: 15 or 30)", 2);
   }
   const steps = readStepLog(runDir, params.round);
-  // pace is read-only. Include a wake since the last logged step without persisting it.
-  if (round.status === "open" && steps.length) {
-    const recent = recentSleep(steps, Date.now());
-    const last = steps.at(-1)!;
-    if (recent.length) last.sleepIntervals = [...(last.sleepIntervals ?? []), ...recent];
-  }
   const pace = computeRoundPace(steps, {
     live: round.status === "open",
     targetMin: params.targetMin,
@@ -282,7 +275,6 @@ export function runLogStepCommand(params: {
   phase: string;
   action: string;
   activity?: boolean;
-  endedAt?: string;
   targetMin?: number;
   ok: boolean;
   durationMs: number;
@@ -330,15 +322,6 @@ export function runLogStepCommand(params: {
       throw new CliError("db-ready requires a successful db-probe and ledger reconciliation", 2);
     }
   }
-  const isSleep = params.activity && params.action === "sleep";
-  if (params.endedAt !== undefined && !isSleep) {
-    throw new CliError("--ended-at is only valid with --activity --action sleep", 2);
-  }
-  if (isSleep && (!params.endedAt || !/(Z|[+-]\d\d:\d\d)$/.test(params.endedAt) ||
-      !Number.isFinite(Date.parse(params.endedAt)) || Date.parse(params.endedAt) > Date.now() ||
-      params.durationMs <= 0 || !params.note?.trim())) {
-    throw new CliError("Sleep needs --ended-at <past ISO timestamp with zone>, positive --duration-ms and --note <source>", 2);
-  }
   const noteParts: string[] = [];
   if (params.targetMin !== undefined && params.activity && params.action === "start") {
     noteParts.push(`targetMin=${params.targetMin}`);
@@ -349,9 +332,7 @@ export function runLogStepCommand(params: {
   const mergedNote = noteParts.length > 0 ? noteParts.join("; ") : undefined;
 
   const logged = appendStepLog(runDir, {
-    ts: params.endedAt ? new Date(params.endedAt).toISOString() : new Date().toISOString(),
-    ...(params.activity && params.action === "start" && process.platform === "darwin"
-      ? { monitorSleep: true } : {}),
+    ts: new Date().toISOString(),
     ...(params.activity ? { kind: "cmd" as const } : {}),
     round: params.round,
     phase: phaseRes.data,

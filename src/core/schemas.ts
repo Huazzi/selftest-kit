@@ -174,9 +174,6 @@ export const StepLogEntrySchema = z.object({
   ok: z.boolean(),
   exitCode: z.number().int().optional(),
   durationMs: z.number().nonnegative(),
-  activeDurationMs: z.number().nonnegative().optional(),
-  monitorSleep: z.boolean().optional(),
-  sleepIntervals: z.array(z.object({ start: z.number(), end: z.number() })).optional(),
   retry: z.boolean().default(false),
   note: z.string().optional(),
 });
@@ -195,8 +192,6 @@ export const RoundMetricsSchema = z.object({
     firstStart: z.string(),
     lastEnd: z.string(),
     spanSec: z.number().nonnegative(),
-    sleepSec: z.number().nonnegative().optional(),
-    activeSec: z.number().nonnegative().optional(),
     recordedSec: z.number().nonnegative(),
     unaccountedSec: z.number().nonnegative(),
     gapsOver120Count: z.number().int().nonnegative(),

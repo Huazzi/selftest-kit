@@ -106,7 +106,7 @@ selftest init --blackbox
 
 - 清单保留全部 REQ。新增「数据安排」和「可独立验证」两列。状态变化需要受控前后态时直接新建并登记，查看类断言可复用已核实的已有样例。没有造数上限。旧表仍可读取。
 - 确认后执行一次 `selftest run log-step --run <id> --round R1 --activity --action start --target-min 30`，恢复时沿用原起点。用 `selftest run pace --run <id> --round R1 --json` 查看预算。有效时间到 50% 聚焦核心，80% 核对缺口并收尾。
-- macOS 新轮次在唤醒后从本机电源日志识别已结束的 Sleep 区间，只存起止时间。墙钟时长 rawElapsedSec 扣除 sleepSec 与不重叠的 externalWaitSec 得到 elapsedSec。缺少系统记录时保留原耗时。其他平台或旧日志可凭证据补记 `--activity --action sleep --ended-at <ISO时间带时区> --duration-ms <毫秒> --note "<来源>"`。相同区间只扣一次。原始步骤 durationMs 保留墙钟值，`run metrics --from-log` 统计扣除睡眠后的命令耗时。
+- 墙钟时长 `rawElapsedSec` 扣除重叠去重后的 `externalWaitSec`（等待人工/外部支持）得到有效执行时间 `elapsedSec`；`run metrics --from-log` 统计各阶段命令耗时与 `timeline` 日志覆盖。
 - [DBHub 恢复](skills/selftest/stages/02-api-db.md)使用 `run log-step --activity` 记录 db-down、db-probe、db-ready。Agent 在指定测试源限次复验并对账，CLI 持续显示下一步，不重发业务写入。
 - 按组填写结果矩阵。`run pace` 和 `evidence verify` 通过 coreCoverage 区分已通过、已失败、部分覆盖、未完成编号及无实测结果的核心组。`--require-actions` 还会拒绝核心行缺失、重复、无法识别或实测断言没有证据链接的报告。未完成项如实列明且有补测动作时可以交付受限报告，CLI 会保留覆盖告警。
 - 场景覆盖矩阵统一为六态：**通过、失败、部分覆盖、阻塞、未执行、待确认**（不符合 PRD 或已确认业务预期 `EXP-xxx` 统一归入「失败」，「预期来源」作为独立字段标注 `PRD` / `EXP-xxx`）。主报告「3. 待补验证」表按模板列出关联用例、原因、建议负责人、下一步、验收标准，UI 通过完整编号映射到矩阵，支持搜索负责人、原因或预期来源。旧版混合状态保留为未细分。历史报告可在同目录加 `report-R1-actions.md`，沿用该节标题和表头补充操作建议，不改原判定。

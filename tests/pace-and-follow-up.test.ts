@@ -10,8 +10,7 @@ import { runLogStepCommand, runPaceCommand, runStartCommand } from "../src/comma
 import { lintCharterMarkdown } from "../src/core/charter-linter.js";
 import { coverageText, requirementCoverage } from "../src/core/core-coverage.js";
 import { appendStepLog, buildPaceHint, computeRoundPace, readStepLog, summarizeStepLog } from "../src/core/step-log.js";
-import { parsePowerLog } from "../src/core/sleep.js";
-import { resolveCoverageMatrix } from "../src/ui-server/report-parser.js";
+import { groupPending, resolveCoverageMatrix, splitPrepAndAction } from "../src/ui-server/report-parser.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -76,46 +75,20 @@ it("separates plan, core and proven REQs and keeps per-case acceptance in shared
   expect(verify().reqCoverage?.verified?.ids).toEqual(["REQ-02"]);
 });
 
-it("replays a sleep across a snapshot and two between commands without spending the budget", () => {
-  const start = "2026-12-16T04:17:20.542Z";
-  const end = "2026-12-16T05:11:55.673Z";
-  const log = `2026-12-16 12:17:49 +0800 Sleep   Entering DarkWake state due to 'Clamshell Sleep' 1 secs
-2026-12-16 12:18:04 +0800 Sleep   Entering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=active Using AC (Charge:72%) 901 secs
-2026-12-16 12:33:05 +0800 DarkWake   DarkWake from Deep Idle 45 secs
-2026-12-16 12:33:50 +0800 Sleep   Entering Sleep state due to 'Maintenance Sleep' 900 secs
-2026-12-16 12:54:47 +0800 Sleep   Entering Sleep state due to 'Maintenance Sleep' 900 secs
-2026-12-16 13:54:47 +0800 Sleep   Entering Sleep state due to 'Maintenance Sleep' 900 secs`;
-  const sleep = parsePowerLog(log, Date.parse(start), Date.parse(end));
-  const entries = [
-    { ...step, ts: start, kind: "cmd" as const, action: "start", durationMs: 0 },
-    { ...step, ts: "2026-12-16T04:33:08.114Z", durationMs: 904413, sleepIntervals: sleep.slice(0, 1) },
-    { ...step, ts: end, kind: "cmd" as const, action: "report", durationMs: 0, sleepIntervals: sleep.slice(1) },
-  ];
-  expect(computeRoundPace(entries, { live: false })).toMatchObject({
-    rawElapsedSec: 3275.131, sleepSec: 2701, elapsedSec: 574.131, action: "continue",
-    timeline: { recordedSec: 3.413, unaccountedSec: 570.718 },
-  });
-  expect(summarizeStepLog(entries).durationSec).toBe(3.4);
-  const noEvidence = entries.map(entry => ({ ...entry, sleepIntervals: undefined }));
-  expect(computeRoundPace(noEvidence, { live: false })?.action).toBe("over-limit");
-});
-
-it("deduplicates manual sleep, concurrent API work and overlapping external waits", () => {
+it("deduplicates overlapping external waits against wall-clock execution budget", () => {
   const args = setup();
   const at = (sec: number) => new Date(Date.UTC(2020, 0, 1, 0, 0, sec)).toISOString();
   appendStepLog(args.runDir, { ...step, ts: at(10), kind: "cmd", action: "start", durationMs: 0 });
   appendStepLog(args.runDir, { ...step, ts: at(10), kind: "api", durationMs: 30000 });
+  // Two overlapping 10s external waits: [12,22] and [15,25] -> merged union is [12,25] = 13s!
   for (const sec of [22, 25]) {
     appendStepLog(args.runDir, { ...step, ts: at(sec), kind: "cmd", action: "external", durationMs: 10000 });
   }
-  const input = { ...args, ...step, activity: true, action: "sleep", durationMs: 15000, endedAt: at(20) };
-  expect(() => runLogStepCommand(input)).toThrow(/source/);
-  for (let i = 0; i < 2; i++) runLogStepCommand({ ...input, note: "power event" });
   const entries = readStepLog(args.runDir, args.round);
   expect(computeRoundPace(entries, { live: false })).toMatchObject({
-    rawElapsedSec: 30, sleepSec: 10, externalWaitSec: 5, elapsedSec: 15,
+    rawElapsedSec: 30, externalWaitSec: 13, elapsedSec: 17,
   });
-  expect(summarizeStepLog(entries)).toMatchObject({ apiDurationSec: 20, uiStepsTotal: 0 });
+  expect(summarizeStepLog(entries)).toMatchObject({ apiDurationSec: 30, uiStepsTotal: 0 });
 });
 
 it("merges concurrent commands using API start and UI end timestamps; separates external activity", () => {
@@ -444,4 +417,42 @@ it("matches spaced REQ headers, keeps valid REQ stats alongside annotation error
   expect(reqCov?.validVerified).toMatchObject({ count: 1, percent: 50, ids: ["REQ-01"] });
   expect(reqCov?.issues).toHaveLength(1);
   expect(coverageText(reqCov)).toContain("1/2 (50%)（含 1 项标注异常）");
+});
+
+it("groups pending actions across natural Chinese phrasings while preventing false merges", () => {
+  expect(splitPrepAndAction("先构造关联重练，再核对原任务同步")).toEqual({
+    prep: "构造关联重练",
+    action: "核对原任务同步",
+  });
+  expect(splitPrepAndAction("前置：申请总部权限；验证：分发详情只读")).toEqual({
+    prep: "申请总部权限",
+    action: "分发详情只读",
+  });
+
+  const grouped = groupPending({
+    headers: ["关联用例", "缺口原因", "负责人", "下一步操作", "验收标准"],
+    rows: [
+      // Natural Chinese variations sharing same prep -> merged!
+      ["SC-06", "缺关联重练", "测试", "先构造关联重练，再核对原任务与重练同步", "SC-06 双向同步"],
+      ["SC-29", "缺关联重练", "测试", "构造关联重练后，分别验证学生作答隐藏与回顾", "学生作答隐藏"],
+      // Level-2 shared lead clause (>= 4 chars) within same (reason, owner) -> merged!
+      ["SC-T23", "缺行政班数据", "测试", "准备授权测试行政班样例，检查班级错题本", "展示班级错题"],
+      ["SC-T24", "缺行政班数据", "测试", "准备授权测试行政班样例，检查知识点共性错题", "展示共性错题"],
+      // Anti-false-merge: same (reason, owner) but unrelated preps -> MUST stay separate!
+      ["SC-X1", "缺样例", "测试", "导入专用解析草稿并核对无入口", "草稿无按钮"],
+      ["SC-X2", "缺样例", "测试", "上传超限大文件验证报错保留原值", "报错且原值不变"],
+    ],
+  });
+
+  expect(grouped.rows).toHaveLength(4);
+  // Row 0: merged SC-06 + SC-29 without duplicating "SC-06" prefix in acceptance criteria
+  expect(grouped.rows[0]?.[0]).toBe("SC-06、SC-29");
+  expect(grouped.rows[0]?.[3]).toBe("构造关联重练；SC-06 核对原任务与重练同步；SC-29 验证学生作答隐藏与回顾");
+  expect(grouped.rows[0]?.[4]).toBe("SC-06 双向同步；SC-29 学生作答隐藏");
+  // Row 1: Level-2 shared lead clause merged
+  expect(grouped.rows[1]?.[0]).toBe("SC-T23、SC-T24");
+  expect(grouped.rows[1]?.[3]).toContain("准备授权测试行政班样例");
+  // Rows 2 & 3: unrelated rows stayed separate
+  expect(grouped.rows[2]?.[0]).toBe("SC-X1");
+  expect(grouped.rows[3]?.[0]).toBe("SC-X2");
 });

@@ -450,7 +450,7 @@ export function buildProgram(): Command {
       emitResult(
         res,
         (r) =>
-          `${r.live ? "Live" : "Logged"}: ${r.elapsedSec.toFixed(1)}s / ${r.targetSec}s · wall ${r.rawElapsedSec.toFixed(1)}s · sleep ${r.sleepSec.toFixed(1)}s · ${r.action}${
+          `${r.live ? "Live" : "Logged"}: ${r.elapsedSec.toFixed(1)}s / ${r.targetSec}s · wall ${r.rawElapsedSec.toFixed(1)}s · ${r.action}${
             r.externalWaitSec > 0 ? ` (excluded external wait: ${r.externalWaitSec.toFixed(1)}s)` : ""
           } · unaccounted in log: ${r.timeline.unaccountedSec.toFixed(1)}s` +
           (r.dbRecovery ? `\n  [DB] ${r.dbRecovery.message}` : "") +
@@ -528,8 +528,7 @@ export function buildProgram(): Command {
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--phase <phase>", "Step phase: prep | exec | evidence | recover", "exec")
     .requiredOption("--action <summary>", "Short action summary")
-    .option("--activity", "Non-UI interval: --action start|db|db-down|db-probe|db-ready|fixture|recovery|external|sleep|analysis|report")
-    .option("--ended-at <iso>", "Verified sleep end with timezone (sleep only, requires --note and --duration-ms)")
+    .option("--activity", "Non-UI interval: --action start|db|db-down|db-probe|db-ready|fixture|recovery|external|analysis|report")
     .option("--target-min <n>", "With --activity --action start: persist round target budget (5-120 min) for automatic pace hints")
     .option("--ok <bool>", "Whether the step succeeded (true|false; required for db-probe)")
     .option("--duration-ms <n>", "Duration in milliseconds", "0")
@@ -551,7 +550,6 @@ export function buildProgram(): Command {
         phase: opts.phase,
         action: opts.action,
         activity: Boolean(opts.activity),
-        endedAt: opts.endedAt,
         targetMin:
           opts.targetMin !== undefined
             ? parseIntOpt(opts.targetMin, "--target-min")
@@ -647,7 +645,7 @@ export function buildProgram(): Command {
         process.stderr.write(`${JSON.stringify(res, null, 2)}\n`);
       } else if (res.pace && (res.pace.action !== "continue" || res.pace.dbRecovery)) {
         process.stderr.write(
-          `[selftest pace] ${res.pace.elapsedMin}/${res.pace.targetMin}min -> ${res.pace.action} (remaining ${res.pace.remainingMin}min, sleep ${res.pace.sleepMin}min${
+          `[selftest pace] ${res.pace.elapsedMin}/${res.pace.targetMin}min -> ${res.pace.action} (remaining ${res.pace.remainingMin}min${
             res.pace.externalWaitMin > 0
               ? `, excluded external wait ${res.pace.externalWaitMin}min`
               : ""
@@ -1142,7 +1140,7 @@ export function buildProgram(): Command {
             ...(r.evidencePath ? [`  [EVIDENCE] ${r.evidencePath}`] : []),
             ...(r.pace
               ? [
-                  `  [PACE] ${r.pace.elapsedMin}/${r.pace.targetMin}min -> ${r.pace.action} (remaining ${r.pace.remainingMin}min, sleep ${r.pace.sleepMin}min${
+                  `  [PACE] ${r.pace.elapsedMin}/${r.pace.targetMin}min -> ${r.pace.action} (remaining ${r.pace.remainingMin}min${
                     r.pace.externalWaitMin > 0
                       ? `, excluded external wait ${r.pace.externalWaitMin}min`
                       : ""

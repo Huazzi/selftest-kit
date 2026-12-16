@@ -14,7 +14,7 @@
      --auth-failures <登录失败次数> \
      --notes "<稳定性或异常简注>" --json
    ```
-   若本轮未产生步骤日志，显式传入实测值，不编造未采集的总步数。交付时分别列出目标、确认后墙钟时间、系统睡眠、扣除睡眠重叠后的外部等待、有效执行时间和建轮总历时。步骤的 durationMs 保留原始跨度，UI/API 指标按睡眠区间去重修正。timeline 的 recordedSec 与 unaccountedSec 是扣除睡眠后的日志覆盖和间隔，其中可能含已登记的外部等待。
+   若本轮未产生步骤日志，显式传入实测值，不编造未采集的总步数。交付时分别列出目标、确认后墙钟时间、外部等待、有效执行时间和建轮总历时。`timeline` 的 `recordedSec` 与 `unaccountedSec` 反映日志实际覆盖与未归因间隔。
 2. **汇总账本数据**：运行 `selftest record list --run <runId> --round <R1> --json`，确保报告与明细中的数据登记条数与 `run.json` 完全一致。
 3. **预生成本轮清理 SQL**（只生成，不执行）：
    ```bash
