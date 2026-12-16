@@ -84,6 +84,103 @@ const JWT_VALUE_RE =
   /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/;
 const BEARER_VALUE_RE = /^Bearer\s+[A-Za-z0-9._~+/=-]{16,}$/i;
 
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+
+/**
+ * Parses JSON while preserving 64-bit integers outside JS Number.MAX_SAFE_INTEGER
+ * (e.g. Java Long / Snowflake primary keys) as exact strings instead of losing precision.
+ * Lexically skips JSON strings so string contents are never altered.
+ */
+export function parseJsonLosslessBigInt(rawText: string): unknown {
+  let out = "";
+  let i = 0;
+  const n = rawText.length;
+
+  while (i < n) {
+    const ch = rawText[i]!;
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      while (i < n) {
+        const c = rawText[i]!;
+        if (c === "\\") {
+          i += 2;
+        } else if (c === '"') {
+          i += 1;
+          break;
+        } else {
+          i += 1;
+        }
+      }
+      out += rawText.slice(start, i);
+      continue;
+    }
+
+    if (ch === "-" || (ch >= "0" && ch <= "9")) {
+      const start = i;
+      if (ch === "-") i += 1;
+      while (i < n && rawText[i]! >= "0" && rawText[i]! <= "9") i += 1;
+      let isFloat = false;
+      if (i < n && rawText[i] === ".") {
+        isFloat = true;
+        i += 1;
+        while (i < n && rawText[i]! >= "0" && rawText[i]! <= "9") i += 1;
+      }
+      if (i < n && (rawText[i] === "e" || rawText[i] === "E")) {
+        isFloat = true;
+        i += 1;
+        if (i < n && (rawText[i] === "+" || rawText[i] === "-")) i += 1;
+        while (i < n && rawText[i]! >= "0" && rawText[i]! <= "9") i += 1;
+      }
+      const token = rawText.slice(start, i);
+      const digitLen = token.startsWith("-") ? token.length - 1 : token.length;
+      if (!isFloat && digitLen >= 16) {
+        try {
+          const bi = BigInt(token);
+          if (bi > MAX_SAFE_BIGINT || bi < MIN_SAFE_BIGINT) {
+            out += `"${token}"`;
+            continue;
+          }
+        } catch {
+          // fall through to JSON.parse for normal error handling
+        }
+      }
+      out += token;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return JSON.parse(out);
+}
+
+/**
+ * Detects obvious business-level rejection signals inside an HTTP 2xx JSON body
+ * when the caller omitted explicit --expect-json assertions.
+ */
+export function detectBizFailureSignal(jsonBody: unknown): string | null {
+  if (!jsonBody || typeof jsonBody !== "object" || Array.isArray(jsonBody)) {
+    return null;
+  }
+  const obj = jsonBody as Record<string, unknown>;
+  const signals: string[] = [];
+  if (obj.success === false) signals.push("success=false");
+  if (obj.ok === false) signals.push("ok=false");
+  if (obj.code !== undefined && obj.code !== null) {
+    const codeStr = String(obj.code).trim();
+    if (
+      codeStr !== "" &&
+      !/^(?:0|200|201|204|ok|success)$/i.test(codeStr)
+    ) {
+      signals.push(`code=${codeStr}`);
+    }
+  }
+  return signals.length > 0 ? signals.join(", ") : null;
+}
+
 export function buildTargetUrl(params: {
   apiBaseUrl?: string;
   pathOrUrl: string;

@@ -73,6 +73,7 @@ export const ConfigSchema = z.object({
       test_cmd: z.string().optional(),
       test_output_dir: z.string().default("src/test/java"),
       openapi_url: z.string().url().optional(),
+      api_success_assertions: z.array(z.string().min(1)).default([]),
       backend_globs: z
         .array(z.string().min(1))
         .default(["**/*.java", "**/pom.xml", "**/build.gradle*", "src/main/**"]),

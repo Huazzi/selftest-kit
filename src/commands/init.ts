@@ -148,6 +148,14 @@ export function runInit(params: {
     "{{E2E_OUTPUT_DIR}}": `${relWorkspace}/e2e`,
   });
 
+  writeFromTemplate(
+    "project-notes.md.tmpl",
+    join(workspaceRoot, "project-notes.md"),
+    {
+      "{{PROJECT_NAME}}": projectName,
+    },
+  );
+
   let skillInstalled: { destination: string; scope: string } | null = null;
   const excludeEntries: string[] = [];
 

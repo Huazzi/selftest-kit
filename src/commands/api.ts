@@ -4,12 +4,14 @@ import {
   type AssertionResult,
   buildTargetUrl,
   compactJsonBody,
+  detectBizFailureSignal,
   evaluateAssertions,
   extractDiagnosticResponseHeaders,
   filterRequestHeadersForEvidence,
   getJsonPath,
   interpolateVars,
   loadRoundVars,
+  parseJsonLosslessBigInt,
   pickJsonFields,
   redactSensitiveData,
   resolveRoleAuth,
@@ -51,6 +53,7 @@ export interface ApiRequestParams {
   timeoutMs?: number;
   expectHttp?: number;
   expectJson?: string[];
+  noDefaultAssertions?: boolean;
   recordTable?: string;
   recordIdPath?: string;
   recordParent?: string;
@@ -117,6 +120,7 @@ export interface ApiRequestCommandResult {
   };
   capturedKeys: string[];
   responseBody: unknown;
+  warnings?: string[];
   pace?: PaceHint;
 }
 
@@ -306,7 +310,7 @@ export async function apiRequestCommand(
   let isJson = false;
   if (rawResponseText.trim().length > 0) {
     try {
-      rawJsonBody = JSON.parse(rawResponseText);
+      rawJsonBody = parseJsonLosslessBigInt(rawResponseText);
       isJson = true;
     } catch {
       isJson = false;
@@ -324,13 +328,36 @@ export async function apiRequestCommand(
   const sessionExpired =
     Boolean(params.role) && (res.status === 401 || isRedirectToLogin);
 
+  // Use explicit --expect-json if provided; otherwise fall back to config backend.api_success_assertions
+  const effectiveExpectJson =
+    params.expectJson && params.expectJson.length > 0
+      ? params.expectJson
+      : !params.noDefaultAssertions &&
+          loaded.config.backend.api_success_assertions.length > 0
+        ? loaded.config.backend.api_success_assertions
+        : [];
+
   // Evaluate assertions against raw parsed JSON BEFORE redaction/compaction
   const assertions = evaluateAssertions({
     httpStatus: res.status,
     jsonBody: rawJsonBody,
     expectHttp: params.expectHttp,
-    expectJson: params.expectJson,
+    expectJson: effectiveExpectJson,
   });
+  const warnings: string[] = [];
+  if (
+    isJson &&
+    res.status >= 200 &&
+    res.status < 300 &&
+    effectiveExpectJson.length === 0
+  ) {
+    const bizSignal = detectBizFailureSignal(rawJsonBody);
+    if (bizSignal) {
+      warnings.push(
+        `HTTP ${res.status} 但响应体含疑似业务失败信号（${bizSignal}）。请补充 --expect-json（或在 config.yaml 配置 backend.api_success_assertions）明确预期业务成功或拒绝。`,
+      );
+    }
+  }
   if (where.length && !Array.isArray(getJsonPath(rawJsonBody, params.pick![0]!))) {
     assertions.push({ kind: "json", expression: params.pick![0] + " is an array", passed: false, expected: "array", actual: "missing or non-array" });
   }
@@ -539,6 +566,7 @@ export async function apiRequestCommand(
     ...(ledger ? { ledger } : {}),
     capturedKeys,
     responseBody: evidenceBody,
+    ...(warnings.length > 0 ? { warnings } : {}),
     ...(pace ? { pace } : {}),
   };
 }

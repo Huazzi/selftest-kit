@@ -85,6 +85,43 @@ export function isMatchingVerifyRoute(
   return { ok: true };
 }
 
+const FORBIDDEN_BATCH_ITEM_RE =
+  /(?:^|\s)(?:--(?:session|session-name|state|restore|profile|cdp|auto-connect)(?:=|\s|$)|state\s+load(?:\s|$)|(?:close|quit|exit)\s+--all(?:\s|$))/i;
+
+export function normalizeRoleBatchArgs(args: string[]): {
+  normalizedArgs: string[];
+  stepCount: number;
+} {
+  const rest = args.slice(1);
+  let hasBail = false;
+  let stepCount = 0;
+
+  for (const token of rest) {
+    if (token === "--bail") {
+      hasBail = true;
+      continue;
+    }
+    if (FORBIDDEN_BATCH_ITEM_RE.test(token)) {
+      throw new CliError(
+        "Batch item must not override role session/state or close all sessions.",
+        2,
+      );
+    }
+    if (token === "--json" || token === "--omit-command") continue;
+    stepCount += 1;
+  }
+
+  return {
+    normalizedArgs: hasBail ? ["batch", ...rest] : ["batch", "--bail", ...rest],
+    stepCount,
+  };
+}
+
+export function buildWaitReadyMaskFn(selectors: string[]): string {
+  const serialized = JSON.stringify(selectors);
+  return `(() => ${serialized}.every((s) => Array.from(document.querySelectorAll(s)).every((el) => { const st = window.getComputedStyle(el); const r = el.getBoundingClientRect(); return st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0 || (r.width === 0 && r.height === 0); })))()`;
+}
+
 export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string, round: string, role: string, args: string[]) {
   const cfg = loaded.config.browser.roles[role];
   if (!/^[\p{L}\p{N}_-]+$/u.test(role) || !cfg?.state_file) throw new CliError("Expected a configured role with state_file", 2);
@@ -141,6 +178,56 @@ export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string,
     } catch {
       return { exitCode: 1, note: "Unable to read agent-browser network requests" };
     }
+  }
+  if (args[0] === "wait-ready") {
+    let textMarker: string | undefined;
+    for (let i = 1; i < args.length; i += 1) {
+      if (args[i] === "--text" && args[i + 1]) {
+        textMarker = args[i + 1]!.trim();
+        i += 1;
+      } else {
+        throw new CliError("Usage: agent-browser wait-ready [--text <visible text>]", 2);
+      }
+    }
+    try {
+      // Best-effort networkidle (pages with SSE/polling may time out; do not hard-fail)
+      spawnSync("agent-browser", [...prefix, "wait", "--load", "networkidle"], {
+        cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"],
+      });
+      const maskSelectors = loaded.config.browser.loading_mask_selectors ?? [];
+      if (maskSelectors.length > 0) {
+        capture("wait", "--fn", buildWaitReadyMaskFn(maskSelectors));
+      }
+      if (textMarker) {
+        capture("wait", "--text", textMarker);
+      }
+      const currentHref = capture("get", "url");
+      if (cfg.expired_indicator && currentHref.includes(cfg.expired_indicator)) {
+        throw new Error(`hit expired_indicator "${cfg.expired_indicator}"`);
+      }
+      return {
+        exitCode: 0,
+        note: `Page ready${maskSelectors.length > 0 ? ` (${maskSelectors.length} mask selector(s) cleared)` : ""}${textMarker ? `, matched "${textMarker}"` : ""}`,
+      };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      return {
+        exitCode: 1,
+        note: `wait-ready failed (${detail}). Re-snapshot before interacting.`,
+      };
+    }
+  }
+  if (args[0] === "batch") {
+    const { normalizedArgs, stepCount } = normalizeRoleBatchArgs(args);
+    const child = spawnSync("agent-browser", [...prefix, ...normalizedArgs], {
+      cwd, stdio: "inherit", shell: false,
+    });
+    const note = child.error
+      ? child.error.message
+      : stepCount > 0
+        ? `batch (${stepCount} step(s), --bail)`
+        : "batch (stdin, --bail)";
+    return { exitCode: child.status ?? 1, note };
   }
   const child = spawnSync("agent-browser", [...prefix, ...args], { cwd, stdio: "inherit", shell: false });
   return { exitCode: child.status ?? 1, note: child.error?.message };
