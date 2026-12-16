@@ -4,6 +4,8 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import { observedRoutes } from "../src/core/role-browser.js";
+import { runExecCommand } from "../src/commands/exec.js";
 import {
   existsSync,
   mkdirSync,
@@ -191,6 +193,24 @@ browser:
 
   return dir;
 }
+
+it("keeps role-bound sessions isolated and discovers only matching service routes", () => {
+  const cwd = setupTempProject();
+  const { runId } = runStartCommand({ cwd, slug: "role" });
+  const run = (...args: string[]) => runExecCommand({
+    cwd, runId, round: "R1", driver: "agent-browser", role: "teacher_a", commandArgs: ["agent-browser", ...args],
+  });
+  expect(() => run("--session=other", "snapshot")).toThrow(/role session/);
+  expect(() => run("open", "--state", "other")).toThrow(/role session/);
+  expect(() => run("state", "load", "other")).toThrow(/role session/);
+  expect(() => run("verify", "Teacher")).toThrow(/verify_url/);
+  const request = { method: "GET", resourceType: "Fetch", headers: { Cookie: "secret" } };
+  expect(observedRoutes("https://demo.test/api/v1", [
+    ...["/api/v1/tasks/12?q=abc", "/api/v1/tasks/13", "/api/v10/other"].map(path => ({ ...request, url: "https://demo.test" + path })),
+    { ...request, url: "https://another.test/api/v1/tasks" },
+    { ...request, resourceType: "Image", url: "https://demo.test/api/v1/image" },
+  ])).toEqual(["GET /tasks/:id"]);
+});
 
 describe("selftest api request (direct HTTP probe)", () => {
   it("runs without browser, filters RFC 6265 cookies in memory, auto-records, captures vars, produces lean precision-redacted evidence, and keeps API metrics separate from UI", async () => {

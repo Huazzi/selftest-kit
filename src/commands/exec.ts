@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { loadConfig } from "../core/config.js";
+import { runRoleBrowser } from "../core/role-browser.js";
 import { findRunDir, loadRunFile } from "../core/run-store.js";
 import {
   type BrowserDriver,
@@ -37,6 +38,7 @@ export interface ExecCommandResult {
   logFile: string;
   entry: StepLogEntry;
   pace?: PaceHint;
+  routes?: string[];
 }
 
 export function runExecCommand(params: {
@@ -47,6 +49,7 @@ export function runExecCommand(params: {
   round: string;
   phase?: string;
   driver?: string;
+  role?: string;
   retry?: boolean;
   note?: string;
   commandArgs: string[];
@@ -96,28 +99,27 @@ export function runExecCommand(params: {
   }
 
   const [cmd, ...args] = params.commandArgs;
+  if (params.role !== undefined && (cmd !== "agent-browser" || (driver ?? roundObj.browserDriver) !== "agent-browser")) {
+    throw new CliError("--role requires the agent-browser driver and command", 2);
+  }
   const startedMs = Date.now();
-  const child = spawnSync(cmd!, args, {
-    cwd: params.cwd,
-    stdio: "inherit",
-    shell: false,
-  });
+  const outcome = params.role !== undefined
+    ? runRoleBrowser(loaded, params.cwd, runFile.runId, params.round, params.role, args)
+    : (() => {
+        const child = spawnSync(cmd!, args, { cwd: params.cwd, stdio: "inherit", shell: false });
+        return { exitCode: child.status ?? 1, note: child.error && "spawn error: " + child.error.message };
+      })();
   const durationMs = Math.max(0, Date.now() - startedMs);
-
-  const exitCode =
-    child.error !== undefined ? 1 : (child.status ?? (child.signal ? 1 : 0));
+  const { exitCode } = outcome;
   const ok = exitCode === 0;
-
-  const note = child.error
-    ? `${params.note ? `${params.note}; ` : ""}spawn error: ${child.error.message}`
-    : params.note;
+  const note = [params.note, outcome.note].filter(Boolean).join(" · ");
 
   const logged = appendStepLog(runDir, {
     ts: new Date().toISOString(),
     round: params.round,
     phase,
     driver: driver ?? roundObj.browserDriver,
-    action: sanitizeActionText(params.commandArgs),
+    action: params.role ? sanitizeActionText(["agent-browser", "[" + params.role + "]", args[0]!]) : sanitizeActionText(params.commandArgs),
     ok,
     exitCode,
     durationMs,
@@ -140,6 +142,7 @@ export function runExecCommand(params: {
     exitCode,
     logFile: logged.filePath,
     entry: logged.entry,
+    ...("routes" in outcome && Array.isArray(outcome.routes) ? { routes: outcome.routes } : {}),
     ...(pace ? { pace } : {}),
   };
 }

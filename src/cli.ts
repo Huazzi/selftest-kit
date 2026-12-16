@@ -622,6 +622,7 @@ export function buildProgram(): Command {
     .option("--phase <phase>", "Step phase: prep | exec | evidence | recover", "exec")
     .option("--driver <driver>", "Browser driver (agent-browser | playwright-mcp | ego-browser)")
     .option("--retry", "Mark this command as a retry")
+    .option("--role <role>", "Bind agent-browser to the round's role session and state. Supports verify <text> and discover")
     .option("--note <text>", "Optional note for step-log")
     .argument("<cmd...>", "Command and arguments to execute (place after --)")
     .action((cmdArgs: string[], opts, cmd) => {
@@ -637,7 +638,10 @@ export function buildProgram(): Command {
         retry: Boolean(opts.retry),
         note: opts.note,
         commandArgs: cmdArgs,
+        role: opts.role,
       });
+      if (!g.json && res.routes) process.stdout.write(res.routes.join("\n") + "\n");
+      if (!g.json && opts.role && res.entry.note) process.stderr.write(res.entry.note + "\n");
       if (g.json) {
         process.stderr.write(`${JSON.stringify(res, null, 2)}\n`);
       } else if (res.pace && (res.pace.action !== "continue" || res.pace.dbRecovery)) {

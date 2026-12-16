@@ -31,6 +31,7 @@
    - `ego-browser` 若尚未填 `profile_id` 而用户已说明，先调用 `selftest config set-ego-profile` 并运行 `ego-browser skill` 加载本机指南。
    - **驱动就绪后的真实能力核验（不可跳过）**：CLI 的 `ui.auth.<role>` 仅证明 JSON 语法合法，不代表登录态有效。阶段 0 必须对本次用到的每个角色：
      1. 用浏览器加载登录态打开 `verify_url`（或纯接口模式下用 `selftest api request --role <role>`），核实未跳转 `expired_indicator`；
+        agent-browser 使用[角色会话及页面核验](../drivers/agent-browser.md)，每次恢复都检查页面标志和实际身份。
      2. 核实实际登录身份与预期角色一致（防串号或错误权限）；
      3. 暂停过期或串号的会话，已获授权时用相应测试账号恢复一次并重新核验身份，凭据不得进入日志或证据。无法恢复再请用户协助。脱敏摘要在创建轮次目录后写入 `<runDir>/auth-preflight-summary.json`。
    - 根路径 404 时优先查已知入口、角色 verify_url、测试前端的健康检查路径及页面导航。用户明确允许从分支查入口时，仅查路由与应用前缀并在测试服验证，不从实现推导预期。缓存已验证的角色、单位、路径及数据范围。可选分支缺权限或缺终端时在清单列明依赖，避免用同一错误反复探测。
