@@ -38,10 +38,20 @@ export const RepoTargetSchema = z.object({
 });
 export type RepoTarget = z.infer<typeof RepoTargetSchema>;
 
+export const RepoModeSchema = z.enum(["none", "single", "multi"]);
+export type RepoMode = z.infer<typeof RepoModeSchema>;
+
+export const PrdFingerprintSchema = z.object({
+  path: z.string().min(1),
+  sha256: z.string().min(1),
+});
+export type PrdFingerprint = z.infer<typeof PrdFingerprintSchema>;
+
 export const ConfigSchema = z.object({
   project: z.object({
     name: z.string().min(1),
     workspace_root: z.string().min(1).default("./selftest"),
+    repo_mode: RepoModeSchema.optional(),
     base_branch: z.string().min(1).default("origin/main"),
     repos: z
       .object({
@@ -59,6 +69,7 @@ export const ConfigSchema = z.object({
     .default({}),
   backend: z
     .object({
+      run_unit_tests: z.boolean().default(false),
       test_cmd: z.string().optional(),
       test_output_dir: z.string().default("src/test/java"),
       openapi_url: z.string().url().optional(),
@@ -128,6 +139,18 @@ export const ConfigSchema = z.object({
       roles: z.record(z.string(), RoleConfigSchema).default({}),
     })
     .default({}),
+}).superRefine((cfg, ctx) => {
+  if (
+    cfg.project.repo_mode === "none" &&
+    (cfg.project.repos?.backend || cfg.project.repos?.frontend)
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["project", "repos"],
+      message:
+        'project.repo_mode is "none" (pure black-box mode), so project.repos must not be configured.',
+    });
+  }
 });
 
 export type SelftestConfig = z.infer<typeof ConfigSchema>;
@@ -165,6 +188,17 @@ export const PhaseMetricBucketSchema = z.object({
 export type PhaseMetricBucket = z.infer<typeof PhaseMetricBucketSchema>;
 
 export const RoundMetricsSchema = z.object({
+  timeline: z.object({
+    firstStart: z.string(),
+    lastEnd: z.string(),
+    spanSec: z.number().nonnegative(),
+    recordedSec: z.number().nonnegative(),
+    unaccountedSec: z.number().nonnegative(),
+    gapsOver120Count: z.number().int().nonnegative(),
+    gapsOver120Sec: z.number().nonnegative(),
+    longestGaps: z.array(z.object({ from: z.string(), to: z.string(), seconds: z.number() })),
+    activitySec: z.record(z.number().nonnegative()),
+  }).optional(),
   browserDriver: BrowserDriverSchema.optional(),
   durationSec: z.number().nonnegative().optional(),
   authFailures: z.number().int().nonnegative().optional(),
@@ -218,6 +252,7 @@ export const RunRoundSchema = z.object({
       executedAt: z.string().nullable().default(null),
     })
     .default({ sqlFile: null, executedAt: null }),
+  prdFingerprints: z.array(PrdFingerprintSchema).optional(),
   metrics: RoundMetricsSchema.optional(),
   amendments: z.array(RoundAmendmentSchema).default([]),
 });
@@ -299,8 +334,9 @@ export const ExpectationItemSchema = z.object({
     .object({
       paths: z.array(z.string().min(1)).default([]),
       requirement_version: z.string().optional(),
+      prd_sources: z.array(PrdFingerprintSchema).default([]),
     })
-    .default({ paths: [] }),
+    .default({ paths: [], prd_sources: [] }),
   last_verified: z
     .object({
       run: z.string().min(1),

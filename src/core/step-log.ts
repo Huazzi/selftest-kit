@@ -53,6 +53,142 @@ export function readStepLog(runDir: string, round: string): StepLogEntry[] {
   return entries;
 }
 
+// The API logger timestamps requests at start, exec and log-step at completion.
+// Merge intervals: concurrent role sessions must not inflate wall-clock coverage.
+export function stepTimeline(entries: StepLogEntry[]): RoundMetrics["timeline"] {
+  const intervals = entries.map(({ ts, durationMs, kind }) => {
+    const start = Date.parse(ts) - (kind === "api" ? 0 : durationMs);
+    return { start, end: start + durationMs };
+  }).sort((a, b) => a.start - b.start);
+  if (!intervals.length || intervals.some(i => !Number.isFinite(i.start))) return;
+
+  const first = intervals[0]!.start;
+  let end = first;
+  let idle = 0;
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const gaps = [];
+  for (const i of intervals) {
+    const gap = i.start - end;
+    if (gap > 0) idle += gap;
+    if (gap >= 120000) gaps.push({ from: iso(end), to: iso(i.start), seconds: gap / 1000 });
+    end = Math.max(end, i.end);
+  }
+  const activitySec: Record<string, number> = {};
+  for (const e of entries) {
+    if (e.kind !== "cmd") continue;
+    const label = activityNames.find(name => name === e.action) ?? "other";
+    activitySec[label] = (activitySec[label] ?? 0) + e.durationMs / 1000;
+  }
+  return {
+    firstStart: iso(first), lastEnd: iso(end), spanSec: (end - first) / 1000,
+    recordedSec: (end - first - idle) / 1000, unaccountedSec: idle / 1000,
+    gapsOver120Count: gaps.length,
+    gapsOver120Sec: gaps.reduce((sum, gap) => sum + gap.seconds, 0),
+    longestGaps: gaps.sort((a, b) => b.seconds - a.seconds).slice(0, 5),
+    activitySec,
+  };
+}
+
+export const activityNames = ["start", "db", "fixture", "recovery", "external", "analysis", "report"];
+
+export type PaceAction = "continue" | "core-only" | "report" | "over-limit";
+
+export interface PaceHint {
+  elapsedMin: number;
+  targetMin: number;
+  remainingMin: number;
+  externalWaitMin: number;
+  action: PaceAction;
+}
+
+export interface ComputedPace {
+  live: boolean;
+  start: string;
+  targetMin: number;
+  elapsedSec: number;
+  rawElapsedSec: number;
+  externalWaitSec: number;
+  targetSec: number;
+  remainingSec: number;
+  action: PaceAction;
+  timeline: NonNullable<RoundMetrics["timeline"]>;
+}
+
+export function extractTargetMinFromStartMarker(
+  entries: StepLogEntry[],
+): number | undefined {
+  const marker = entries.find((e) => e.kind === "cmd" && e.action === "start");
+  const match = marker?.note?.match(/\btargetMin=(\d+)\b/);
+  if (!match?.[1]) return undefined;
+  const n = Number(match[1]);
+  return Number.isInteger(n) && n >= 5 && n <= 120 ? n : undefined;
+}
+
+export function computeRoundPace(
+  entries: StepLogEntry[],
+  options: { live: boolean; targetMin?: number; nowMs?: number },
+): ComputedPace | null {
+  const timeline = stepTimeline(entries);
+  if (!timeline) return null;
+
+  const targetMin =
+    options.targetMin ?? extractTargetMinFromStartMarker(entries) ?? 30;
+  const marker = entries.find((e) => e.kind === "cmd" && e.action === "start");
+  const start = marker?.ts ?? timeline.firstStart;
+  const startMs = Date.parse(start);
+  const endMs = options.live
+    ? (options.nowMs ?? Date.now())
+    : Date.parse(timeline.lastEnd);
+  const rawElapsedSec = Math.max(0, endMs - startMs) / 1000;
+
+  // Exclude logged external/human wait durations that occurred after execution start
+  let externalWaitMs = 0;
+  for (const e of entries) {
+    if (e.kind !== "cmd" || e.action !== "external") continue;
+    const entryEnd = Date.parse(e.ts);
+    const entryStart = entryEnd - e.durationMs;
+    if (entryEnd <= startMs) continue;
+    const effectiveStart = Math.max(startMs, entryStart);
+    externalWaitMs += Math.max(0, entryEnd - effectiveStart);
+  }
+  const externalWaitSec = Math.min(rawElapsedSec, externalWaitMs / 1000);
+  const elapsedSec = Math.max(0, rawElapsedSec - externalWaitSec);
+
+  const targetSec = targetMin * 60;
+  const overLimitSec = Math.max(50 * 60, targetSec);
+  const action: PaceAction =
+    elapsedSec >= overLimitSec
+      ? "over-limit"
+      : elapsedSec >= targetSec * 0.8
+        ? "report"
+        : elapsedSec >= targetSec * 0.5
+          ? "core-only"
+          : "continue";
+
+  return {
+    live: options.live,
+    start,
+    targetMin,
+    elapsedSec,
+    rawElapsedSec,
+    externalWaitSec,
+    targetSec,
+    remainingSec: Math.max(0, targetSec - elapsedSec),
+    action,
+    timeline,
+  };
+}
+
+export function buildPaceHint(pace: ComputedPace): PaceHint {
+  return {
+    elapsedMin: Number((pace.elapsedSec / 60).toFixed(1)),
+    targetMin: pace.targetMin,
+    remainingMin: Number((pace.remainingSec / 60).toFixed(1)),
+    externalWaitMin: Number((pace.externalWaitSec / 60).toFixed(1)),
+    action: pace.action,
+  };
+}
+
 export function summarizeStepLog(entries: StepLogEntry[]): RoundMetrics {
   const phases: StepPhase[] = ["prep", "exec", "evidence", "recover"];
   const msByPhase: Record<StepPhase, number> = {
@@ -74,6 +210,7 @@ export function summarizeStepLog(entries: StepLogEntry[]): RoundMetrics {
   let apiMs = 0;
 
   for (const e of entries) {
+    if (e.kind === "cmd") continue;
     if (e.kind === "api") {
       if (e.phase !== "prep") {
         apiStepsTotal += 1;
@@ -114,6 +251,7 @@ export function summarizeStepLog(entries: StepLogEntry[]): RoundMetrics {
   const execMs = execPhases.reduce((sum, p) => sum + msByPhase[p], 0);
 
   return {
+    timeline: stepTimeline(entries),
     ...(detectedDriver ? { browserDriver: detectedDriver } : {}),
     durationSec: Number((execMs / 1000).toFixed(1)),
     uiStepsTotal,

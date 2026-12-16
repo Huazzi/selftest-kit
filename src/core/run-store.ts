@@ -6,6 +6,7 @@ import { CliError } from "../utils/output.js";
 import { syncReportStatusBlock } from "./report-status.js";
 import {
   type BrowserDriver,
+  type PrdFingerprint,
   type RepoSnapshot,
   type RoundAmendment,
   type RoundMetrics,
@@ -137,19 +138,22 @@ function renderCharterTemplate(params: {
     // fallback inline template below
   }
 
-  return `# 自测清单：${params.title}
+  return `# 产品验收自测清单：${params.title}
 - runId：${params.runId}  目录：${params.dirName}  分支：${params.branch}  环境：${params.env}
 
-## 调度
-- 改动类型：待填写（纯后端 / 接口变更 / 纯前端 / 全栈）
-- 判定依据：<diff 触及的关键文件>
-- 保守升档：是 / 否（原因：<>）
-- 默认起点：已有单测 / 接口用例 / 浏览器
-- 按需能力：DBHub [ ]  浏览器 [ ]（驱动：<>）  角色登录态 [ ]（角色：<>）  视觉项 [ ]（页面：<>）  IDEA MCP [ ]
+## 调度与测试范围
+- 测试视角：产品黑盒优先（PRD 驱动，禁止先读源码反推预期）
+- 执行策略：真实 UI 场景为主 + 黑盒接口补全边界 + 后台 DB 只读对账与清理记账
+- 按需能力：浏览器 [x]（驱动：<>）  黑盒接口 [ ]  DBHub 只读对账 [ ]  角色登录态 [ ]（角色：<>）  已有单测 [ ]（默认关闭）
+- 代码回归参考（可选）：无 / <仅用于补充老功能 CONS 回归场景>
 
-## 用例
-| 用例 | 层级 | 步骤要点 | 预期 | 预期来源 | 涉及能力 | 写操作 |
-| --- | --- | --- | --- | --- | --- | --- |
+## PRD 需求点清单（REQ）
+| 需求点 | 来源章节 | 产品要求摘要 |
+| --- | --- | --- |
+
+## 业务场景用例（按 PRD 场景组织，5 维度做标签：FUNC / RULE / ERR / VIEW / CONS）
+| 用例 | 业务场景与步骤要点 | 对应需求点 | 维度标签 | 期望结果 | 预期来源 | 涉及能力 | 写操作 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
 
 ## 需复核（needs_review）
 - 无
@@ -172,6 +176,7 @@ export function startRun(params: {
   repoCommits?: Record<string, string>;
   env: string;
   browserDriver?: BrowserDriver;
+  prdFingerprints?: PrdFingerprint[];
   now?: Date;
 }): { runId: string; runDir: string; dirName: string; runFile: RunFile } {
   const now = params.now ?? new Date();
@@ -200,6 +205,9 @@ export function startRun(params: {
         ...(params.browserDriver ? { browserDriver: params.browserDriver } : {}),
         status: "open",
         cleanup: { sqlFile: null, executedAt: null },
+        ...(params.prdFingerprints && params.prdFingerprints.length > 0
+          ? { prdFingerprints: params.prdFingerprints }
+          : {}),
         amendments: [],
       },
     ],
@@ -229,6 +237,7 @@ export function nextRound(params: {
   commit: string;
   repoCommits?: Record<string, string>;
   browserDriver?: BrowserDriver;
+  prdFingerprints?: PrdFingerprint[];
   now?: Date;
 }): { runDir: string; round: string; runFile: RunFile } {
   const now = params.now ?? new Date();
@@ -256,6 +265,9 @@ export function nextRound(params: {
     ...(params.browserDriver ? { browserDriver: params.browserDriver } : {}),
     status: "open",
     cleanup: { sqlFile: null, executedAt: null },
+    ...(params.prdFingerprints && params.prdFingerprints.length > 0
+      ? { prdFingerprints: params.prdFingerprints }
+      : {}),
     amendments: [],
   });
 

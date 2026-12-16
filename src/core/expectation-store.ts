@@ -8,6 +8,7 @@ import {
   ExpectationFileSchema,
   type ExpectationItem,
   ExpectationItemSchema,
+  type PrdFingerprint,
 } from "./schemas.js";
 
 export interface LoadedExpectation {
@@ -93,6 +94,7 @@ export function checkExpectations(params: {
   expectationsDir: string;
   diffPaths: string[];
   requirementVersion?: string;
+  prdFingerprints?: PrdFingerprint[];
   dryRun?: boolean;
 }): ExpectCheckResult {
   const all = loadAllExpectations(params.expectationsDir);
@@ -144,6 +146,24 @@ export function checkExpectations(params: {
       reasons.push(
         `requirement_version changed (${item.invalidate_on.requirement_version} -> ${params.requirementVersion})`,
       );
+    }
+
+    // PRD file fingerprint invalidation (works in both zero-repo and repo modes!)
+    const currentPrds = params.prdFingerprints ?? [];
+    const boundPrds = item.invalidate_on?.prd_sources ?? [];
+    if (currentPrds.length > 0 && boundPrds.length > 0) {
+      for (const bound of boundPrds) {
+        const matchedCurrent = currentPrds.find(
+          (cp) =>
+            cp.path === bound.path ||
+            basename(cp.path) === basename(bound.path),
+        );
+        if (matchedCurrent && matchedCurrent.sha256 !== bound.sha256) {
+          reasons.push(
+            `PRD fingerprint changed for "${bound.path}" (${bound.sha256.slice(0, 8)} -> ${matchedCurrent.sha256.slice(0, 8)})`,
+          );
+        }
+      }
     }
 
     if (reasons.length > 0) {

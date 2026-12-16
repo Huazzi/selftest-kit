@@ -1,0 +1,321 @@
+export type ProductDimension = "FUNC" | "RULE" | "ERR" | "VIEW" | "CONS";
+
+export interface CharterLintIssue {
+  code:
+    | "MISSING_CASE_TABLE"
+    | "EMPTY_EXPECTATION_SOURCE"
+    | "SOURCE_CODE_AS_EXPECTATION"
+    | "UNKNOWN_REQ_REFERENCE"
+    | "MISSING_REQ_LIST"
+    | "MISSING_PLAN"
+    | "INVALID_PLAN"
+    | "CORE_SCOPE_OVER_BUDGET"
+    | "UNCOVERED_REQUIREMENT";
+  severity: "error" | "warning";
+  caseId?: string;
+  reqId?: string;
+  message: string;
+}
+
+export interface CharterLintResult {
+  ok: boolean;
+  totalReqs: number;
+  coveredReqs: string[];
+  uncoveredReqs: string[];
+  totalCases: number;
+  plan?: {
+    coreGroups: string[];
+    coreCasesCount: number;
+    conditionalGroups: string[];
+    coreReqs: string[];
+    outsideCoreReqs: string[];
+    targetMin: number;
+  };
+  dimensionCounts: Record<ProductDimension, number>;
+  pendingConfirmCases: Array<{ caseId: string; title: string }>;
+  errors: CharterLintIssue[];
+  warnings: CharterLintIssue[];
+}
+
+const VALID_DIMENSIONS: ProductDimension[] = [
+  "FUNC",
+  "RULE",
+  "ERR",
+  "VIEW",
+  "CONS",
+];
+
+// Detects source-code paths/symbols mistakenly cited as expectation source ("实现自证")
+const SOURCE_CODE_LEAK_RE =
+  /(?:^|[\s`(/])(?:src\/(?:main|test)\/|backend:|frontend:|com\/[a-z]+\/|[A-Za-z0-9_]+\.(?:java|kt|ts|tsx|js|jsx|vue|py|go|cs|xml|sql)(?::\d+)?|[A-Za-z0-9]+(?:Controller|ServiceImpl|Service|Mapper|Repository|Entity|DTO|VO)\b)/i;
+
+function splitMarkdownRow(row: string): string[] {
+  return row
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((c) => c.trim());
+}
+
+function extractDefinedReqs(markdown: string): string[] {
+  const lines = markdown.split(/\r?\n/);
+  const reqs = new Set<string>();
+  let inReqSection = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^##\s+/.test(trimmed)) {
+      inReqSection = /需求点|需求清单|需求追溯|PRD\s*需求/i.test(trimmed);
+      continue;
+    }
+    if (inReqSection) {
+      // Table row `| REQ-01 | ...` or bullet `- REQ-01：...` / `- **REQ-01** ...`
+      const m = trimmed.match(/^(?:\|\s*|\-\s+)?\*?\*?(REQ-\d+)\*?\*?/i);
+      if (m?.[1]) {
+        reqs.add(m[1].toUpperCase());
+      }
+    }
+  }
+
+  return Array.from(reqs).sort();
+}
+
+function findCaseTable(markdown: string): {
+  headers: string[];
+  rows: string[][];
+} | null {
+  const lines = markdown.split(/\r?\n/);
+  for (let i = 0; i < lines.length - 2; i += 1) {
+    const line = lines[i]!.trim();
+    if (!line.startsWith("|")) continue;
+    const sep = lines[i + 1]?.trim() ?? "";
+    if (!/^\|[\s:|-]+\|$/.test(sep)) continue;
+
+    const headers = splitMarkdownRow(line);
+    const hasCaseCol = headers.some((h) => /用例|编号|场景/.test(h));
+    const hasSourceCol = headers.some((h) => /预期来源|依据/.test(h));
+    if (!hasCaseCol || !hasSourceCol) continue;
+
+    const rows: string[][] = [];
+    for (let r = i + 2; r < lines.length; r += 1) {
+      const rowLine = lines[r]!.trim();
+      if (!rowLine.startsWith("|")) break;
+      const cells = splitMarkdownRow(rowLine);
+      if (cells.length > 0 && cells.some((c) => c.length > 0)) {
+        rows.push(cells);
+      }
+    }
+    return { headers, rows };
+  }
+  return null;
+}
+
+function detectTargetMinFromCharter(markdown: string): number {
+  for (const line of markdown.split(/\r?\n/)) {
+    if (!/(?:执行至交付目标|目标(?:执行)?时间)/.test(line)) continue;
+    // Ignore unedited template placeholder like "<15 / 30 / 自定义> 分钟"
+    if (/15\s*\/\s*30/.test(line)) continue;
+    const m = line.match(/(\d{1,3})\s*分钟/);
+    if (m?.[1]) {
+      const n = Number(m[1]);
+      if (Number.isInteger(n) && n >= 5 && n <= 120) return n;
+    }
+  }
+  return 30;
+}
+
+export function lintCharterMarkdown(
+  markdown: string,
+  options?: { targetMin?: number },
+): CharterLintResult {
+  const errors: CharterLintIssue[] = [];
+  const warnings: CharterLintIssue[] = [];
+  const dimensionCounts: Record<ProductDimension, number> = {
+    FUNC: 0,
+    RULE: 0,
+    ERR: 0,
+    VIEW: 0,
+    CONS: 0,
+  };
+  const pendingConfirmCases: Array<{ caseId: string; title: string }> = [];
+
+  const definedReqs = extractDefinedReqs(markdown);
+  if (definedReqs.length === 0) {
+    warnings.push({
+      code: "MISSING_REQ_LIST",
+      severity: "warning",
+      message:
+        "charter.md 未检测到编号需求点列表（REQ-01..REQ-N）。建议在清单前段拆解 PRD 需求点以建立完整需求追溯矩阵。",
+    });
+  }
+
+  const caseTable = findCaseTable(markdown);
+  if (!caseTable || caseTable.rows.length === 0) {
+    errors.push({
+      code: "MISSING_CASE_TABLE",
+      severity: "error",
+      message:
+        "charter.md 缺少包含「用例/编号」与「预期来源」列的用例表，无法执行机械校验。",
+    });
+    return {
+      ok: false,
+      totalReqs: definedReqs.length,
+      coveredReqs: [],
+      uncoveredReqs: definedReqs,
+      totalCases: 0,
+      dimensionCounts,
+      pendingConfirmCases,
+      errors,
+      warnings,
+    };
+  }
+
+  const { headers, rows } = caseTable;
+  const caseColIdx = Math.max(
+    0,
+    headers.findIndex((h) => /用例|编号/.test(h)),
+  );
+  const titleColIdx = headers.findIndex((h) => /场景|名称|步骤|要点|标题/.test(h));
+  const reqColIdx = headers.findIndex((h) => /需求点|对应\s*PRD|REQ/i.test(h));
+  const dimColIdx = headers.findIndex((h) => /维度|标签/.test(h));
+  const sourceColIdx = headers.findIndex((h) => /预期来源|依据/.test(h));
+
+  const definedReqSet = new Set(definedReqs);
+  const coveredReqSet = new Set<string>();
+  const groupIndex = headers.indexOf("执行组");
+  const scopeIndex = headers.indexOf("安排");
+  const conditionIndex = headers.indexOf("前提或暂缓原因");
+  const hasPlan = groupIndex >= 0 || scopeIndex >= 0;
+  const coreGroups = new Set<string>();
+  const conditionalGroups = new Set<string>();
+  const coreReqs = new Set<string>();
+  let coreCasesCount = 0;
+  const targetMin = options?.targetMin ?? detectTargetMinFromCharter(markdown);
+  if (!hasPlan) {
+    warnings.push({ code: "MISSING_PLAN", severity: "warning",
+      message: "旧清单未区分执行组和本轮安排，引用需求不代表本轮能验证。" });
+  }
+
+  for (const cells of rows) {
+    const caseId = (cells[caseColIdx] ?? "").replace(/\*\*/g, "").trim();
+    if (!caseId) continue;
+
+    const title =
+      titleColIdx >= 0 ? (cells[titleColIdx] ?? "").trim() : caseId;
+    const sourceRaw =
+      sourceColIdx >= 0 ? (cells[sourceColIdx] ?? "").replace(/\*\*/g, "").trim() : "";
+
+    // 1. Expectation source must not be empty
+    if (!sourceRaw || /^[-—–/\\]+$|^无$|^N\/A$/i.test(sourceRaw)) {
+      errors.push({
+        code: "EMPTY_EXPECTATION_SOURCE",
+        severity: "error",
+        caseId,
+        message: `用例 ${caseId} 缺少「预期来源」（必须填写 PRD 章节、REQ-xx、EXP-xxx 或标为「待确认」）。`,
+      });
+    } else {
+      // 2. Expectation source MUST NOT cite source code (prevents "实现自证")
+      if (SOURCE_CODE_LEAK_RE.test(sourceRaw)) {
+        errors.push({
+          code: "SOURCE_CODE_AS_EXPECTATION",
+          severity: "error",
+          caseId,
+          message: `用例 ${caseId} 的「预期来源」引用了代码实现（"${sourceRaw}"）。业务预期严禁以源码为依据，请改为 PRD 章节 / REQ-xx / EXP-xxx，无产品依据的标为「待确认」。`,
+        });
+      }
+
+      if (/待确认/.test(sourceRaw)) {
+        pendingConfirmCases.push({ caseId, title });
+      }
+    }
+
+    // 3. Requirement traceability check (REQ-xx)
+    const reqScanText = [
+      reqColIdx >= 0 ? (cells[reqColIdx] ?? "") : "",
+      sourceRaw,
+    ].join(" ");
+    const reqMatches = reqScanText.match(/\bREQ-\d+\b/gi) ?? [];
+    const scope = cells[scopeIndex]?.trim();
+    const group = cells[groupIndex]?.trim();
+    if (hasPlan) {
+      const valid = (v?: string) => v && !/^[-—<>]+$/.test(v);
+      if (!valid(group) || !valid(cells[conditionIndex]) ||
+          !["核心", "条件", "暂缓", "待确认"].includes(scope ?? "") ||
+          (/待确认/.test(sourceRaw) && scope !== "待确认")) {
+        errors.push({ code: "INVALID_PLAN", severity: "error", caseId,
+          message: `${caseId} 请填写执行组、安排（核心/条件/暂缓/待确认）及前提或暂缓原因，口径未定不能列为可执行。` });
+      } else if (scope === "核心") {
+        coreGroups.add(group!);
+        coreCasesCount += 1;
+        for (const req of reqMatches) coreReqs.add(req.toUpperCase());
+      } else if (scope === "条件") conditionalGroups.add(group!);
+    }
+    for (const rawReq of reqMatches) {
+      const reqId = rawReq.toUpperCase();
+      if (definedReqs.length > 0 && !definedReqSet.has(reqId)) {
+        errors.push({
+          code: "UNKNOWN_REQ_REFERENCE",
+          severity: "error",
+          caseId,
+          reqId,
+          message: `用例 ${caseId} 引用了未在需求点列表中定义的 ${reqId}。`,
+        });
+      } else {
+        coveredReqSet.add(reqId);
+      }
+    }
+
+    // 4. Dimension tags (FUNC / RULE / ERR / VIEW / CONS)
+    const dimText =
+      dimColIdx >= 0 ? (cells[dimColIdx] ?? "").toUpperCase() : caseId.toUpperCase();
+    for (const d of VALID_DIMENSIONS) {
+      if (new RegExp(`\\b${d}\\b`).test(dimText)) {
+        dimensionCounts[d] += 1;
+      }
+    }
+  }
+
+  const coveredReqs = definedReqs.filter((r) => coveredReqSet.has(r));
+  const uncoveredReqs = definedReqs.filter((r) => !coveredReqSet.has(r));
+
+  for (const reqId of uncoveredReqs) {
+    warnings.push({
+      code: "UNCOVERED_REQUIREMENT",
+      severity: "warning",
+      reqId,
+      message: `PRD 需求点 ${reqId} 尚未被任何用例覆盖，请在闸门 1 确认是否补测或显式声明排除范围。`,
+    });
+  }
+
+  if (hasPlan) {
+    const maxGroups = targetMin <= 15 ? 2 : 5;
+    const maxCases = targetMin <= 15 ? 12 : 25;
+    if (coreGroups.size > maxGroups || coreCasesCount > maxCases) {
+      warnings.push({
+        code: "CORE_SCOPE_OVER_BUDGET",
+        severity: "warning",
+        message: `核心范围偏大（当前 ${coreGroups.size} 组 / ${coreCasesCount} 条核心用例，目标 ${targetMin} 分钟建议 ≤ ${maxGroups} 组且 ≤ ${maxCases} 条）。请合并同类只读入口，将非主链路移入「条件」或「暂缓」，避免执行超时。`,
+      });
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    totalReqs: definedReqs.length,
+    coveredReqs,
+    uncoveredReqs,
+    totalCases: rows.length,
+    ...(hasPlan ? { plan: {
+      coreGroups: [...coreGroups],
+      coreCasesCount,
+      conditionalGroups: [...conditionalGroups],
+      coreReqs: definedReqs.filter(id => coreReqs.has(id)),
+      outsideCoreReqs: definedReqs.filter(id => !coreReqs.has(id)),
+      targetMin,
+    } } : {}),
+    dimensionCounts,
+    pendingConfirmCases,
+    errors,
+    warnings,
+  };
+}

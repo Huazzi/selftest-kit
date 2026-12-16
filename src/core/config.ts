@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { CliError } from "../utils/output.js";
-import { ConfigSchema, type SelftestConfig } from "./schemas.js";
+import { isGitRepo } from "./git.js";
+import { ConfigSchema, type RepoMode, type SelftestConfig } from "./schemas.js";
 
 export interface LoadedConfig {
   config: SelftestConfig;
@@ -90,10 +91,27 @@ export interface ResolvedRepoTarget {
   baseBranch: string;
 }
 
+export function resolveEffectiveRepoMode(loaded: LoadedConfig): RepoMode {
+  if (loaded.config.project.repo_mode) {
+    return loaded.config.project.repo_mode;
+  }
+  // Legacy fallback for config.yaml files created before repo_mode existed
+  const reposCfg = loaded.config.project.repos;
+  if (reposCfg?.backend || reposCfg?.frontend) {
+    return "multi";
+  }
+  return isGitRepo(loaded.repoRoot) ? "single" : "none";
+}
+
 export function resolveTargetRepos(
   loaded: LoadedConfig,
   baseRefOverride?: string,
 ): ResolvedRepoTarget[] {
+  const mode = resolveEffectiveRepoMode(loaded);
+  if (mode === "none") {
+    return [];
+  }
+
   const reposCfg = loaded.config.project.repos;
   const targets: ResolvedRepoTarget[] = [];
 
@@ -119,7 +137,7 @@ export function resolveTargetRepos(
     });
   }
 
-  if (targets.length === 0) {
+  if (targets.length === 0 && mode === "single") {
     targets.push({
       role: "single",
       path: loaded.repoRoot,
