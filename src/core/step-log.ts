@@ -233,10 +233,17 @@ export function computeRoundPace(
 }
 
 export function buildPaceHint(pace: ComputedPace, runDir: string, round: string): PaceHint {
+  let coreWarning: string | undefined;
+  if (pace.action === "report" || pace.action === "over-limit") {
+    const reviewed = reviewCore(runDir, round);
+    // Avoid noisy "0 passed" warnings during live execution before any coverage matrix is written
+    if (reviewed.matrix.rows.length > 0) {
+      coreWarning = reviewed.coreCoverage?.warning;
+    }
+  }
   return {
     dbRecovery: pace.dbRecovery,
-    coreWarning: pace.action === "report" || pace.action === "over-limit"
-      ? reviewCore(runDir, round).coreCoverage?.warning : undefined,
+    coreWarning,
     elapsedMin: Number((pace.elapsedSec / 60).toFixed(1)),
     targetMin: pace.targetMin,
     remainingMin: Number((pace.remainingSec / 60).toFixed(1)),

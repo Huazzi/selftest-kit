@@ -8,7 +8,8 @@ import { runExecCommand } from "../src/commands/exec.js";
 import { runInit } from "../src/commands/init.js";
 import { runLogStepCommand, runPaceCommand, runStartCommand } from "../src/commands/run.js";
 import { lintCharterMarkdown } from "../src/core/charter-linter.js";
-import { appendStepLog, computeRoundPace, readStepLog, summarizeStepLog } from "../src/core/step-log.js";
+import { coverageText, requirementCoverage } from "../src/core/core-coverage.js";
+import { appendStepLog, buildPaceHint, computeRoundPace, readStepLog, summarizeStepLog } from "../src/core/step-log.js";
 import { parsePowerLog } from "../src/core/sleep.js";
 import { resolveCoverageMatrix } from "../src/ui-server/report-parser.js";
 
@@ -385,4 +386,62 @@ it("unifies 偏离预期/deviated into fail and parses independent 预期来源 
   expect(result.rows[2]?.normalizedStatus).toBe("fail");
   expect(result.rows[2]?.expectationSource).toBe("EXP-legacy-002");
   expect(result.rows[1]?.summary).not.toContain("EXP-order-001");
+});
+
+it("matches spaced REQ headers, keeps valid REQ stats alongside annotation errors, and suppresses pre-report coreWarning noise", () => {
+  const args = setup();
+  const charter = `## PRD 需求点
+- REQ-01
+- REQ-02
+## 场景
+| 用例 | 预期来源 | 执行组 | 安排 | 前提或暂缓原因 |
+| --- | --- | --- | --- | --- |
+| SC-1 | REQ-01 | G1 | 核心 | 教师 |
+| SC-2 | REQ-02 | G1 | 核心 | 学生 |`;
+  writeFileSync(join(args.runDir, "charter.md"), charter);
+  writeFileSync(join(args.runDir, "proof.txt"), "ok");
+
+  // 1. Before any matrix/report is written, buildPaceHint at >=80% must NOT spam coreWarning
+  appendStepLog(args.runDir, {
+    ...step, kind: "cmd", action: "start", durationMs: 0, note: "targetMin=15",
+    ts: new Date(Date.now() - 13 * 60000).toISOString(),
+  });
+  const livePace = computeRoundPace(readStepLog(args.runDir, args.round), { live: true })!;
+  expect(livePace.action).toBe("report");
+  expect(buildPaceHint(livePace, args.runDir, args.round).coreWarning).toBeUndefined();
+
+  // 2. Spaced headers "完整验证 REQ" / "部分验证 REQ" are recognized; 1 bad row does not wipe valid stats in coverageText
+  writeFileSync(join(args.runDir, "details-R1.md"), `## 1. 完整覆盖矩阵
+| 用例 | 结果 | 完整验证 REQ | 部分验证 REQ | 证据 |
+| --- | --- | --- | --- | --- |
+| SC-1 | 通过 | REQ-01 | — | [证据](proof.txt) |
+| SC-2 | 阻塞 | REQ-02 | — | — |`);
+
+  // Once matrix exists, buildPaceHint DOES warn about unfinished SC-2
+  expect(buildPaceHint(livePace, args.runDir, args.round).coreWarning).toContain("SC-2");
+
+  const cov = resolveCoverageMatrix({
+    runDir: args.runDir,
+    roundName: args.round,
+    detailsMarkdown: null,
+    reportMarkdown: null,
+  });
+  // Read from details-R1.md explicitly
+  const detailsText = `## 1. 完整覆盖矩阵
+| 用例 | 结果 | 完整验证 REQ | 部分验证 REQ | 证据 |
+| --- | --- | --- | --- | --- |
+| SC-1 | 通过 | REQ-01 | — | [证据](proof.txt) |
+| SC-2 | 阻塞 | REQ-02 | — | — |`;
+  const resolved = resolveCoverageMatrix({
+    runDir: args.runDir,
+    roundName: args.round,
+    detailsMarkdown: detailsText,
+    reportMarkdown: null,
+  });
+  expect(cov.rows).toHaveLength(0);
+  const reqCov = requirementCoverage(args.runDir, lintCharterMarkdown(charter), resolved.rows);
+  expect(reqCov?.verified).toBeNull();
+  expect(reqCov?.validVerified).toMatchObject({ count: 1, percent: 50, ids: ["REQ-01"] });
+  expect(reqCov?.issues).toHaveLength(1);
+  expect(coverageText(reqCov)).toContain("1/2 (50%)（含 1 项标注异常）");
 });

@@ -48,11 +48,14 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
     }
   }
   full.forEach(req => partial.delete(req));
+  const validVerified = annotated
+    ? { ...rate(full.size), ids: [...full], partialIds: [...partial] }
+    : null;
   return {
     total, planned: rate(charter.coveredReqs.length),
     corePlanned: charter.plan ? rate(charter.plan.coreReqs.length) : null,
-    verified: annotated && !issues.length
-      ? { ...rate(full.size), ids: [...full], partialIds: [...partial] } : null,
+    verified: annotated && !issues.length ? validVerified : null,
+    validVerified,
     issues,
   };
 }
@@ -60,9 +63,13 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
 export function coverageText(c: ReturnType<typeof requirementCoverage>) {
   if (!c) return "";
   const show = (v: typeof c.planned | null) => v ? v.count + "/" + c.total + " (" + v.percent + "%)" : "未标注";
+  const actual = c.issues.length
+    ? (c.validVerified ? show(c.validVerified) + "（含 " + c.issues.length + " 项标注异常）" : "标注无效")
+    : show(c.verified);
+  const partialSummary = c.verified ?? c.validVerified;
   return "REQ 计划 " + show(c.planned) + " · 核心计划 " + show(c.corePlanned) +
-    " · 实际完整验证 " + (c.issues.length ? "标注无效" : show(c.verified)) +
-    (c.verified ? " · 部分验证 " + c.verified.partialIds.length : "");
+    " · 实际完整验证 " + actual +
+    (partialSummary ? " · 部分验证 " + partialSummary.partialIds.length : "");
 }
 
 // Compare the plan against reported results, never against command exit codes.

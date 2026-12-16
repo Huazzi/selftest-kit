@@ -3,6 +3,21 @@ import { existsSync } from "node:fs";
 import { type LoadedConfig, resolvePathFromRepo } from "./config.js";
 import { CliError } from "../utils/output.js";
 
+function isDynamicPathSegment(seg: string): boolean {
+  if (!seg) return false;
+  // Pure numeric IDs (e.g. 12, 10086, snowflake IDs)
+  if (/^\d+$/.test(seg)) return true;
+  // Standard UUIDs
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(seg)) return true;
+  // Long hex hashes / MongoDB ObjectIds (>= 16 hex chars)
+  if (/^[0-9a-f]{16,}$/i.test(seg)) return true;
+  // Long mixed alphanumeric IDs/tokens (>= 12 chars containing at least one digit)
+  if (seg.length >= 12 && /\d/.test(seg) && /^[a-z0-9_-]+$/i.test(seg)) return true;
+  // Overly long non-slug segments (> 30 chars)
+  if (seg.length > 30) return true;
+  return false;
+}
+
 // Only emit candidate routes observed on the configured service. Never print the network dump.
 export function observedRoutes(baseUrl: string, requests: unknown[]) {
   const base = new URL(baseUrl);
@@ -17,10 +32,57 @@ export function observedRoutes(baseUrl: string, requests: unknown[]) {
     try { u = new URL(url); } catch { continue; }
     if (u.origin !== base.origin || !u.pathname.startsWith(prefix)) continue;
     const parts = u.pathname.slice(prefix.length).split("/");
-    const path = parts.map(p => !p || /^[a-z][a-z._-]{0,29}$/i.test(p) ? p : ":id").join("/");
+    const path = parts.map(p => isDynamicPathSegment(p) ? ":id" : p).join("/");
     routes.add(method + " /" + path);
   }
   return [...routes].sort();
+}
+
+function normalizeRoutePath(p: string): string {
+  const trimmed = p.replace(/\/+$/, "");
+  return trimmed || "/";
+}
+
+function normalizeHashPath(hash: string): string {
+  const withoutQuery = hash.split("?")[0] ?? "";
+  return withoutQuery.replace(/\/+$/, "");
+}
+
+export function isMatchingVerifyRoute(
+  currentUrl: string,
+  targetUrl: string,
+  expiredIndicator?: string,
+): { ok: boolean; reason?: string } {
+  let current: URL;
+  let target: URL;
+  try {
+    current = new URL(currentUrl);
+    target = new URL(targetUrl);
+  } catch {
+    return { ok: false, reason: "invalid URL returned by browser" };
+  }
+  const safeCurrent = `${current.origin}${current.pathname}${normalizeHashPath(current.hash)}`;
+  if (expiredIndicator && current.href.includes(expiredIndicator)) {
+    return { ok: false, reason: `hit expired_indicator "${expiredIndicator}" at ${safeCurrent}` };
+  }
+  if (current.origin !== target.origin) {
+    return { ok: false, reason: `unexpected origin ${current.origin} (expected ${target.origin})` };
+  }
+  const curPath = normalizeRoutePath(current.pathname);
+  const tgtPath = normalizeRoutePath(target.pathname);
+  const pathOk = curPath === tgtPath || (tgtPath !== "/" && curPath.startsWith(tgtPath + "/"));
+  if (!pathOk) {
+    return { ok: false, reason: `route mismatch: got ${curPath}, expected ${tgtPath}` };
+  }
+  if (target.hash) {
+    const curHash = normalizeHashPath(current.hash);
+    const tgtHash = normalizeHashPath(target.hash);
+    const hashOk = curHash === tgtHash || curHash.startsWith(tgtHash + "/");
+    if (!hashOk) {
+      return { ok: false, reason: `hash route mismatch: got ${curHash || "(empty)"}, expected ${tgtHash}` };
+    }
+  }
+  return { ok: true };
 }
 
 export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string, round: string, role: string, args: string[]) {
@@ -51,10 +113,9 @@ export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string,
       throw new CliError("verify_url must be a concrete frontend route on the configured origin", 2);
     }
     const checkRoute = () => {
-      const current = new URL(capture("get", "url"));
-      if (current.origin !== target.origin || current.pathname !== target.pathname ||
-          (target.hash && target.hash !== current.hash) ||
-          (cfg.expired_indicator && current.href.includes(cfg.expired_indicator))) throw new Error("Unexpected route or expired login");
+      const currentHref = capture("get", "url");
+      const check = isMatchingVerifyRoute(currentHref, target.href, cfg.expired_indicator);
+      if (!check.ok) throw new Error(check.reason ?? "Unexpected route or expired login");
     };
     try {
       capture("open", target.href);
@@ -62,8 +123,12 @@ export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string,
       capture("wait", "--text", ready);
       checkRoute();
       return { exitCode: 0, note: "Verified route and visible page marker. Confirm account and organization." };
-    } catch {
-      return { exitCode: 1, note: "Role page check failed. Check login, route and visible page marker before continuing." };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      return {
+        exitCode: 1,
+        note: `Role page check failed (${detail}). Check login, route and visible page marker before continuing.`,
+      };
     }
   }
   if (args[0] === "discover") {

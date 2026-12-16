@@ -4,7 +4,7 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import { observedRoutes } from "../src/core/role-browser.js";
+import { isMatchingVerifyRoute, observedRoutes } from "../src/core/role-browser.js";
 import { runExecCommand } from "../src/commands/exec.js";
 import {
   existsSync,
@@ -275,6 +275,97 @@ it("keeps role-bound sessions isolated and discovers only matching service route
     { ...request, url: "https://another.test/api/v1/tasks" },
     { ...request, resourceType: "Image", url: "https://demo.test/api/v1/image" },
   ])).toEqual(["GET /tasks/:id"]);
+
+  // Preserves static alphanumeric segments like v2/k12/mp4 while collapsing UUIDs & hex tokens
+  expect(observedRoutes("https://demo.test/api", [
+    { ...request, url: "https://demo.test/api/v2/k12/mp4/550e8400-e29b-41d4-a716-446655440000" },
+    { ...request, url: "https://demo.test/api/v2/orders/65f1a2b3c4d5e6f7a8b9c0d1" },
+  ])).toEqual(["GET /v2/k12/mp4/:id", "GET /v2/orders/:id"]);
+
+  // Allows trailing slashes, SPA sub-routes, and hash query params while reporting diagnostic reasons
+  expect(isMatchingVerifyRoute("https://demo.test/front/teacher/task/list?tab=1", "https://demo.test/front/teacher/task", "/login")).toEqual({ ok: true });
+  expect(isMatchingVerifyRoute("https://demo.test/#/task/list?tab=2", "https://demo.test/#/task", "/login")).toEqual({ ok: true });
+  expect(isMatchingVerifyRoute("https://demo.test/login?redirect=/front", "https://demo.test/front/teacher/task", "/login")).toMatchObject({
+    ok: false,
+    reason: expect.stringContaining("expired_indicator"),
+  });
+  expect(isMatchingVerifyRoute("https://demo.test/other/page", "https://demo.test/front/teacher/task")).toMatchObject({
+    ok: false,
+    reason: expect.stringContaining("route mismatch"),
+  });
+
+  // exec --role works even when round.browserDriver is undefined (browser.enabled=false in config)
+  expect(() => runExecCommand({
+    cwd, runId, round: "R1", role: "teacher_a", commandArgs: ["agent-browser", "verify", "Teacher"],
+  })).toThrow(/verify_url/);
+});
+
+it("supports {{var:...}} inside api batch REST paths, != in --where, and pre-redaction --where matching", async () => {
+  const cwd = setupTempProject();
+  const { runId } = runStartCommand({ cwd, slug: "batch-path-var" });
+  const file = join(cwd, "batch-vars.json");
+  const steps = [
+    {
+      label: "create_book",
+      path: "/books",
+      expectHttp: 200,
+      expectJson: ["code=200"],
+      body: { name: "book" },
+      recordTable: "books",
+      recordIdPath: "data.id",
+      capture: ["bookId=data.id"],
+    },
+    {
+      label: "create_chapter",
+      path: "/books/{{var:bookId}}/chapters",
+      expectHttp: 200,
+      expectJson: ["code=200"],
+      body: { title: "ch1" },
+      recordTable: "chapters",
+      recordIdPath: "data.id",
+      recordParent: "books:{{var:bookId}}",
+      capture: [],
+    },
+  ];
+  const seenPaths: string[] = [];
+  writeFileSync(file, JSON.stringify(steps));
+  const res = await apiBatchCommand({
+    cwd, runId, round: "R1", role: "teacher_a", file,
+    fetchImpl: async (input) => {
+      const u = new URL(String(input));
+      seenPaths.push(u.pathname);
+      return Response.json({ code: 200, data: { id: seenPaths.length === 1 ? "77" : "88" } });
+    },
+  });
+  expect(res.ok).toBe(true);
+  expect(seenPaths).toEqual(["/api/v1/books", "/api/v1/books/77/chapters"]);
+
+  // Pre-validation catches undefined var in path before any HTTP call
+  writeFileSync(file, JSON.stringify([{ ...steps[1], label: "bad_var_path", path: "/books/{{var:missing}}/chapters" }]));
+  await expect(apiBatchCommand({
+    cwd, runId, round: "R1", role: "teacher_a", file,
+    fetchImpl: async () => Response.json({ code: 200 }),
+  })).rejects.toThrow(/Undefined/);
+
+  // --where supports != and filters raw objects before redacting matched output
+  const whereRes = await apiRequestCommand({
+    cwd, role: "teacher_a", pathOrUrl: "/items", pick: ["data.list"], maxItems: 5,
+    where: ["status!=DELETED", "accessToken~tok_987"],
+    fetchImpl: async () => Response.json({
+      code: 200,
+      data: {
+        list: [
+          { id: 1, status: "DELETED", accessToken: "secret_tok_987654" },
+          { id: 2, status: "ACTIVE", accessToken: "secret_tok_987654" },
+        ],
+      },
+    }),
+  });
+  expect(whereRes.ok).toBe(true);
+  const picked = (whereRes.responseBody as Record<string, { _matchedCount: number; items: Array<Record<string, unknown>> }>)["data.list"]!;
+  expect(picked._matchedCount).toBe(1);
+  expect(picked.items[0]?.id).toBe(2);
+  expect(picked.items[0]?.accessToken).toBe("[REDACTED]");
 });
 
 describe("selftest api request (direct HTTP probe)", () => {

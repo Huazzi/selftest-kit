@@ -99,7 +99,12 @@ export function runExecCommand(params: {
   }
 
   const [cmd, ...args] = params.commandArgs;
-  if (params.role !== undefined && (cmd !== "agent-browser" || (driver ?? roundObj.browserDriver) !== "agent-browser")) {
+  const effectiveDriver = driver ?? roundObj.browserDriver;
+  if (
+    params.role !== undefined &&
+    (cmd !== "agent-browser" ||
+      (effectiveDriver !== undefined && effectiveDriver !== "agent-browser"))
+  ) {
     throw new CliError("--role requires the agent-browser driver and command", 2);
   }
   const startedMs = Date.now();
@@ -118,8 +123,10 @@ export function runExecCommand(params: {
     ts: new Date().toISOString(),
     round: params.round,
     phase,
-    driver: driver ?? roundObj.browserDriver,
-    action: params.role ? sanitizeActionText(["agent-browser", "[" + params.role + "]", args[0]!]) : sanitizeActionText(params.commandArgs),
+    driver: effectiveDriver ?? (params.role ? "agent-browser" : undefined),
+    action: params.role
+      ? sanitizeActionText(["agent-browser", "[" + params.role + "]", ...args])
+      : sanitizeActionText(params.commandArgs),
     ok,
     exitCode,
     durationMs,

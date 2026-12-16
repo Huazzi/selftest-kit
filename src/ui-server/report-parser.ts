@@ -262,8 +262,8 @@ export function parseCoverageMatrixFromMarkdown(
   const resultColIdx = headers.findIndex((h) => /结果|状态/.test(h));
   const sourceColIdx = headers.findIndex((h) => /预期来源|预期依据/.test(h));
   const evidenceColIdx = headers.findIndex((h) => /证据/.test(h));
-  const full = headers.indexOf("完整验证REQ");
-  const partial = headers.indexOf("部分验证REQ");
+  const full = headers.findIndex((h) => /完整验证\s*REQ/i.test(h));
+  const partial = headers.findIndex((h) => /部分验证\s*REQ/i.test(h));
   const ids = (cell = "") => cell.trim().split(/[、,，\s]+/).filter(v => v && !/^[-—]+$/.test(v));
 
   const rows: CoverageMatrixRow[] = [];

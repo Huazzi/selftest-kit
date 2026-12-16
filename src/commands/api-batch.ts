@@ -8,10 +8,21 @@ import { dbRecovery, readStepLog } from "../core/step-log.js";
 import { CliError } from "../utils/output.js";
 import { apiRequestCommand, type ApiRequestParams, parseCaptureSpecs } from "./api.js";
 
+function isSafeBatchPath(p: string): boolean {
+  if (!p.startsWith("/")) return false;
+  const rawSegments = p.slice(1).split("/");
+  if (rawSegments.length > 0 && rawSegments[rawSegments.length - 1] === "") {
+    rawSegments.pop();
+  }
+  if (rawSegments.length === 0) return false;
+  const segRe = /^(?:[\w.-]+|\{\{var:[\w.-]+\}\})+$/;
+  return rawSegments.every((seg) => seg !== "." && seg !== ".." && segRe.test(seg));
+}
+
 // One controlled creation per request so every returned primary key has a ledger entry.
 const planSchema = z.array(z.object({
   label: z.string().regex(/^[\w-][\w.-]*$/),
-  path: z.string().regex(/^\/[\w-]+(?:\/[\w.-]+)*\/?$/).refine(s => !s.split("/").some(p => p === ".." || p === ".")),
+  path: z.string().refine(isSafeBatchPath, "Invalid relative API path"),
   method: z.enum(["POST", "PUT"]).default("POST"),
   body: z.record(z.string(), z.unknown()),
   expectHttp: z.number().int().min(200).max(299),
@@ -47,7 +58,7 @@ export async function apiBatchCommand(params: Pick<ApiRequestParams, "cwd" | "co
     }
     labels.add(item.label);
     evaluateAssertions({ httpStatus: 200, jsonBody: {}, expectJson: item.expectJson });
-    interpolateVars(JSON.stringify([item.body, item.recordParent, item.recordMarker]), known);
+    interpolateVars(JSON.stringify([item.path, item.body, item.recordParent, item.recordMarker]), known);
     for (const spec of parseCaptureSpecs(item.capture)) known[spec.name] = "";
   }
   const results = [];

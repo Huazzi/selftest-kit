@@ -188,8 +188,8 @@ export async function apiRequestCommand(
   const method = (params.method ?? "GET").trim().toUpperCase();
   const where = params.where ?? [];
   if (where.length && (params.pick?.length !== 1 || params.capture?.length || params.filterRunId || params.filterText ||
-      where.some(expr => !/^[\w.-]+(?:=|~).+$/.test(expr)) || (params.maxItems ?? 20) < 1)) {
-    throw new CliError("--where field=value or field~text requires one --pick array, positive --max-items and no capture or other filter", 2);
+      where.some(expr => !/^[\w.-]+(?:!=|=|~).+$/.test(expr)) || (params.maxItems ?? 20) < 1)) {
+    throw new CliError("--where field=value, field!=value or field~text requires one --pick array, positive --max-items and no capture or other filter", 2);
   }
   const pathOrUrl = interp(params.pathOrUrl)!;
   const query = interp(params.query);
@@ -411,12 +411,13 @@ export async function apiRequestCommand(
     const redacted = redactSensitiveData(rawJsonBody);
     if (!isFailureResponse && where.length) {
       const path = params.pick![0]!;
-      const list = getJsonPath(redacted, path);
-      const items = Array.isArray(list) ? list.filter(jsonBody =>
+      const rawList = getJsonPath(rawJsonBody, path);
+      const matched = Array.isArray(rawList) ? rawList.filter(jsonBody =>
         evaluateAssertions({ jsonBody, httpStatus: res.status, expectJson: where }).every(r => r.passed)) : [];
+      const redactedMatched = redactSensitiveData(matched.slice(0, maxArrayItems));
       evidenceBody = { [path]: {
-        _totalCount: Array.isArray(list) ? list.length : null, _matchedCount: items.length,
-        _shownCount: Math.min(items.length, maxArrayItems), items: compactJsonBody(items.slice(0, maxArrayItems), { maxArrayItems }),
+        _totalCount: Array.isArray(rawList) ? rawList.length : null, _matchedCount: matched.length,
+        _shownCount: Math.min(matched.length, maxArrayItems), items: compactJsonBody(redactedMatched, { maxArrayItems }),
       } };
     } else if (!isFailureResponse && params.pick && params.pick.length > 0) {
       const picked = pickJsonFields(redacted, params.pick);
