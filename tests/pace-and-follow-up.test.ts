@@ -8,7 +8,8 @@ import { runExecCommand } from "../src/commands/exec.js";
 import { runInit } from "../src/commands/init.js";
 import { runLogStepCommand, runPaceCommand, runStartCommand } from "../src/commands/run.js";
 import { lintCharterMarkdown } from "../src/core/charter-linter.js";
-import { appendStepLog, summarizeStepLog } from "../src/core/step-log.js";
+import { appendStepLog, computeRoundPace, readStepLog, summarizeStepLog } from "../src/core/step-log.js";
+import { parsePowerLog } from "../src/core/sleep.js";
 import { resolveCoverageMatrix } from "../src/ui-server/report-parser.js";
 
 const dirs: string[] = [];
@@ -25,6 +26,48 @@ function setup() {
 }
 
 const step = { round: "R1", phase: "exec" as const, action: "test", ok: true, retry: false };
+
+it("replays a sleep across a snapshot and two between commands without spending the budget", () => {
+  const start = "2026-12-16T04:17:20.542Z";
+  const end = "2026-12-16T05:11:55.673Z";
+  const log = `2026-12-16 12:17:49 +0800 Sleep   Entering DarkWake state due to 'Clamshell Sleep' 1 secs
+2026-12-16 12:18:04 +0800 Sleep   Entering Sleep state due to 'Clamshell Sleep':TCPKeepAlive=active Using AC (Charge:72%) 901 secs
+2026-12-16 12:33:05 +0800 DarkWake   DarkWake from Deep Idle 45 secs
+2026-12-16 12:33:50 +0800 Sleep   Entering Sleep state due to 'Maintenance Sleep' 900 secs
+2026-12-16 12:54:47 +0800 Sleep   Entering Sleep state due to 'Maintenance Sleep' 900 secs
+2026-12-16 13:54:47 +0800 Sleep   Entering Sleep state due to 'Maintenance Sleep' 900 secs`;
+  const sleep = parsePowerLog(log, Date.parse(start), Date.parse(end));
+  const entries = [
+    { ...step, ts: start, kind: "cmd" as const, action: "start", durationMs: 0 },
+    { ...step, ts: "2026-12-16T04:33:08.114Z", durationMs: 904413, sleepIntervals: sleep.slice(0, 1) },
+    { ...step, ts: end, kind: "cmd" as const, action: "report", durationMs: 0, sleepIntervals: sleep.slice(1) },
+  ];
+  expect(computeRoundPace(entries, { live: false })).toMatchObject({
+    rawElapsedSec: 3275.131, sleepSec: 2701, elapsedSec: 574.131, action: "continue",
+    timeline: { recordedSec: 3.413, unaccountedSec: 570.718 },
+  });
+  expect(summarizeStepLog(entries).durationSec).toBe(3.4);
+  const noEvidence = entries.map(entry => ({ ...entry, sleepIntervals: undefined }));
+  expect(computeRoundPace(noEvidence, { live: false })?.action).toBe("over-limit");
+});
+
+it("deduplicates manual sleep, concurrent API work and overlapping external waits", () => {
+  const args = setup();
+  const at = (sec: number) => new Date(Date.UTC(2020, 0, 1, 0, 0, sec)).toISOString();
+  appendStepLog(args.runDir, { ...step, ts: at(10), kind: "cmd", action: "start", durationMs: 0 });
+  appendStepLog(args.runDir, { ...step, ts: at(10), kind: "api", durationMs: 30000 });
+  for (const sec of [22, 25]) {
+    appendStepLog(args.runDir, { ...step, ts: at(sec), kind: "cmd", action: "external", durationMs: 10000 });
+  }
+  const input = { ...args, ...step, activity: true, action: "sleep", durationMs: 15000, endedAt: at(20) };
+  expect(() => runLogStepCommand(input)).toThrow(/source/);
+  for (let i = 0; i < 2; i++) runLogStepCommand({ ...input, note: "power event" });
+  const entries = readStepLog(args.runDir, args.round);
+  expect(computeRoundPace(entries, { live: false })).toMatchObject({
+    rawElapsedSec: 30, sleepSec: 10, externalWaitSec: 5, elapsedSec: 15,
+  });
+  expect(summarizeStepLog(entries)).toMatchObject({ apiDurationSec: 20, uiStepsTotal: 0 });
+});
 
 it("merges concurrent commands using API start and UI end timestamps; separates external activity", () => {
   const data = summarizeStepLog([

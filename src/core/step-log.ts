@@ -2,6 +2,7 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ensureDir } from "../utils/fs.js";
 import { CliError } from "../utils/output.js";
+import { mergeIntervals, overlapMs, recentSleep, type Interval } from "./sleep.js";
 import {
   type BrowserDriver,
   type PhaseMetricBucket,
@@ -22,6 +23,13 @@ export function appendStepLog(
   const entry = StepLogEntrySchema.parse(entryInput);
   ensureDir(runDir);
   const filePath = stepLogPath(runDir, entry.round);
+  if (process.platform === "darwin" && existsSync(filePath) && entry.action !== "sleep") {
+    const sleep = recentSleep(readStepLog(runDir, entry.round), Date.now());
+    if (sleep.length) {
+      entry.sleepIntervals = sleep;
+      entry.activeDurationMs = activeDuration(entry, sleep);
+    }
+  }
   appendFileSync(filePath, `${JSON.stringify(entry)}\n`, "utf8");
   return { filePath, entry };
 }
@@ -54,12 +62,27 @@ export function readStepLog(runDir: string, round: string): StepLogEntry[] {
 }
 
 // The API logger timestamps requests at start, exec and log-step at completion.
+function stepInterval({ ts, durationMs, kind }: StepLogEntry): Interval {
+  const start = Date.parse(ts) - (kind === "api" ? 0 : durationMs);
+  return { start, end: start + durationMs };
+}
+
+function sleepIntervals(entries: StepLogEntry[]): Interval[] {
+  return mergeIntervals(entries.flatMap(e =>
+    e.kind === "cmd" && e.action === "sleep"
+      ? [stepInterval(e), ...(e.sleepIntervals ?? [])] : e.sleepIntervals ?? []));
+}
+
+function activeDuration(entry: StepLogEntry, sleep: Interval[]): number {
+  const { start, end } = stepInterval(entry);
+  return entry.durationMs - overlapMs(sleep, start, end);
+}
+
 // Merge intervals: concurrent role sessions must not inflate wall-clock coverage.
 export function stepTimeline(entries: StepLogEntry[]): RoundMetrics["timeline"] {
-  const intervals = entries.map(({ ts, durationMs, kind }) => {
-    const start = Date.parse(ts) - (kind === "api" ? 0 : durationMs);
-    return { start, end: start + durationMs };
-  }).sort((a, b) => a.start - b.start);
+  const sleep = sleepIntervals(entries);
+  const intervals = entries.filter(e => e.kind !== "cmd" || e.action !== "sleep")
+    .map(stepInterval).sort((a, b) => a.start - b.start);
   if (!intervals.length || intervals.some(i => !Number.isFinite(i.start))) return;
 
   const first = intervals[0]!.start;
@@ -68,20 +91,22 @@ export function stepTimeline(entries: StepLogEntry[]): RoundMetrics["timeline"] 
   const iso = (ms: number) => new Date(ms).toISOString();
   const gaps = [];
   for (const i of intervals) {
-    const gap = i.start - end;
+    const gap = i.start - end - overlapMs(sleep, end, i.start);
     if (gap > 0) idle += gap;
     if (gap >= 120000) gaps.push({ from: iso(end), to: iso(i.start), seconds: gap / 1000 });
     end = Math.max(end, i.end);
   }
   const activitySec: Record<string, number> = {};
   for (const e of entries) {
-    if (e.kind !== "cmd") continue;
+    if (e.kind !== "cmd" || e.action === "sleep") continue;
     const label = activityNames.find(name => name === e.action) ?? "other";
-    activitySec[label] = (activitySec[label] ?? 0) + e.durationMs / 1000;
+    activitySec[label] = (activitySec[label] ?? 0) + activeDuration(e, sleep) / 1000;
   }
+  const sleeping = overlapMs(sleep, first, end);
   return {
     firstStart: iso(first), lastEnd: iso(end), spanSec: (end - first) / 1000,
-    recordedSec: (end - first - idle) / 1000, unaccountedSec: idle / 1000,
+    sleepSec: sleeping / 1000, activeSec: (end - first - sleeping) / 1000,
+    recordedSec: (end - first - sleeping - idle) / 1000, unaccountedSec: idle / 1000,
     gapsOver120Count: gaps.length,
     gapsOver120Sec: gaps.reduce((sum, gap) => sum + gap.seconds, 0),
     longestGaps: gaps.sort((a, b) => b.seconds - a.seconds).slice(0, 5),
@@ -89,7 +114,7 @@ export function stepTimeline(entries: StepLogEntry[]): RoundMetrics["timeline"] 
   };
 }
 
-export const activityNames = ["start", "db", "fixture", "recovery", "external", "analysis", "report"];
+export const activityNames = ["start", "db", "fixture", "recovery", "external", "sleep", "analysis", "report"];
 
 export type PaceAction = "continue" | "core-only" | "report" | "over-limit";
 
@@ -98,6 +123,7 @@ export interface PaceHint {
   targetMin: number;
   remainingMin: number;
   externalWaitMin: number;
+  sleepMin: number;
   action: PaceAction;
 }
 
@@ -107,6 +133,7 @@ export interface ComputedPace {
   targetMin: number;
   elapsedSec: number;
   rawElapsedSec: number;
+  sleepSec: number;
   externalWaitSec: number;
   targetSec: number;
   remainingSec: number;
@@ -141,18 +168,12 @@ export function computeRoundPace(
     : Date.parse(timeline.lastEnd);
   const rawElapsedSec = Math.max(0, endMs - startMs) / 1000;
 
-  // Exclude logged external/human wait durations that occurred after execution start
-  let externalWaitMs = 0;
-  for (const e of entries) {
-    if (e.kind !== "cmd" || e.action !== "external") continue;
-    const entryEnd = Date.parse(e.ts);
-    const entryStart = entryEnd - e.durationMs;
-    if (entryEnd <= startMs) continue;
-    const effectiveStart = Math.max(startMs, entryStart);
-    externalWaitMs += Math.max(0, entryEnd - effectiveStart);
-  }
-  const externalWaitSec = Math.min(rawElapsedSec, externalWaitMs / 1000);
-  const elapsedSec = Math.max(0, rawElapsedSec - externalWaitSec);
+  const sleep = sleepIntervals(entries);
+  const external = entries.filter(e => e.kind === "cmd" && e.action === "external").map(stepInterval);
+  const sleepMs = overlapMs(sleep, startMs, endMs);
+  const excludedMs = overlapMs(mergeIntervals([...sleep, ...external]), startMs, endMs);
+  const externalWaitSec = (excludedMs - sleepMs) / 1000;
+  const elapsedSec = Math.max(0, endMs - startMs - excludedMs) / 1000;
 
   const targetSec = targetMin * 60;
   const overLimitSec = Math.max(50 * 60, targetSec);
@@ -171,6 +192,7 @@ export function computeRoundPace(
     targetMin,
     elapsedSec,
     rawElapsedSec,
+    sleepSec: sleepMs / 1000,
     externalWaitSec,
     targetSec,
     remainingSec: Math.max(0, targetSec - elapsedSec),
@@ -185,11 +207,13 @@ export function buildPaceHint(pace: ComputedPace): PaceHint {
     targetMin: pace.targetMin,
     remainingMin: Number((pace.remainingSec / 60).toFixed(1)),
     externalWaitMin: Number((pace.externalWaitSec / 60).toFixed(1)),
+    sleepMin: Number((pace.sleepSec / 60).toFixed(1)),
     action: pace.action,
   };
 }
 
 export function summarizeStepLog(entries: StepLogEntry[]): RoundMetrics {
+  const sleep = sleepIntervals(entries);
   const phases: StepPhase[] = ["prep", "exec", "evidence", "recover"];
   const msByPhase: Record<StepPhase, number> = {
     prep: 0,
@@ -215,7 +239,7 @@ export function summarizeStepLog(entries: StepLogEntry[]): RoundMetrics {
       if (e.phase !== "prep") {
         apiStepsTotal += 1;
         if (!e.ok) apiStepsFailed += 1;
-        apiMs += e.durationMs;
+        apiMs += activeDuration(e, sleep);
       }
       continue;
     }
@@ -224,7 +248,7 @@ export function summarizeStepLog(entries: StepLogEntry[]): RoundMetrics {
     bucket.steps += 1;
     if (!e.ok) bucket.failed += 1;
     if (e.retry) bucket.retries += 1;
-    msByPhase[e.phase] += e.durationMs;
+    msByPhase[e.phase] += activeDuration(e, sleep);
     if (!detectedDriver && e.driver) {
       detectedDriver = e.driver;
     }
