@@ -26,11 +26,13 @@ import {
   activityNames,
   appendStepLog,
   computeRoundPace,
+  dbRecovery,
   readStepLog,
   summarizeStepLog,
 } from "../core/step-log.js";
 import { CliError } from "../utils/output.js";
 import { recentSleep } from "../core/sleep.js";
+import { reviewCore } from "../core/core-coverage.js";
 
 function parseDriver(raw?: string): BrowserDriver | undefined {
   if (!raw) return undefined;
@@ -209,7 +211,7 @@ export function runPaceCommand(params: Parameters<typeof runStatusCommand>[0] & 
     targetMin: params.targetMin,
   });
   if (!pace) throw new CliError("Need a step log with valid timestamps", 1);
-  return pace;
+  return { ...pace, coreCoverage: reviewCore(runDir, params.round).coreCoverage };
 }
 
 export function runMetricsCommand(params: {
@@ -318,6 +320,15 @@ export function runLogStepCommand(params: {
   if (params.activity && !activityNames.includes(params.action)) {
     throw new CliError("Expected activity: " + activityNames.join(", "), 2);
   }
+  const dbEvent = params.activity && params.action.startsWith("db-");
+  if (dbEvent) {
+    const current = dbRecovery(readStepLog(runDir, params.round));
+    if (!params.note?.trim()) throw new CliError("DB recovery requires --note with redacted evidence", 2);
+    if (params.action === "db-probe" && !current) throw new CliError("Record db-down before db-probe", 2);
+    if (params.action === "db-ready" && (current?.next !== "reconcile" || !params.ok)) {
+      throw new CliError("db-ready requires a successful db-probe and ledger reconciliation", 2);
+    }
+  }
   const isSleep = params.activity && params.action === "sleep";
   if (params.endedAt !== undefined && !isSleep) {
     throw new CliError("--ended-at is only valid with --activity --action sleep", 2);
@@ -336,7 +347,7 @@ export function runLogStepCommand(params: {
   }
   const mergedNote = noteParts.length > 0 ? noteParts.join("; ") : undefined;
 
-  return appendStepLog(runDir, {
+  const logged = appendStepLog(runDir, {
     ts: params.endedAt ? new Date(params.endedAt).toISOString() : new Date().toISOString(),
     ...(params.activity && params.action === "start" && process.platform === "darwin"
       ? { monitorSleep: true } : {}),
@@ -345,11 +356,12 @@ export function runLogStepCommand(params: {
     phase: phaseRes.data,
     driver: parseDriver(params.driver) ?? roundObj.browserDriver,
     action: params.action,
-    ok: params.ok,
+    ok: dbEvent && params.action === "db-down" ? false : params.ok,
     durationMs: params.durationMs,
     retry: Boolean(params.retry),
     ...(mergedNote ? { note: mergedNote } : {}),
   });
+  return { ...logged, dbRecovery: dbEvent ? dbRecovery(readStepLog(runDir, params.round)) : undefined };
 }
 
 export function runAmendCommand(params: {

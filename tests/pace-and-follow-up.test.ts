@@ -110,6 +110,68 @@ it("separates core groups from mapping and rejects a pending oracle planned as c
   expect(lintCharterMarkdown(md.replace("G2 | 待确认", "G2 | 核心")).ok).toBe(false);
 });
 
+it("checks actual core results, flags gaps and accepts documented limited reports", () => {
+  const args = setup();
+  const charter = `## PRD 需求点
+- REQ-01
+## 场景
+| 用例 | 预期来源 | 执行组 | 安排 | 前提或暂缓原因 | 数据安排 | 可独立验证 |
+| --- | --- | --- | --- | --- | --- | --- |
+| SC-1 | REQ-01 | G1 | 核心 | 教师 | 新建三种状态 | 无，必须写入 |
+| SC-10 | REQ-01 | G2 | 核心 | 学生 | 新建及只读复用 | 历史记录可见性 |
+| SC-11 | REQ-01 | G2 | 条件 | 其他端 | 只读 | 查看 |`;
+  expect(lintCharterMarkdown(charter).ok).toBe(true);
+  expect(lintCharterMarkdown(charter.replace("新建三种状态", "<待填写>")).ok).toBe(false);
+  writeFileSync(join(args.runDir, "charter.md"), charter);
+  appendStepLog(args.runDir, { ...step, ts: new Date().toISOString(), durationMs: 0 });
+  expect(runPaceCommand(args).coreCoverage).toMatchObject({
+    missing: ["SC-1", "SC-10"], independentChecks: [{ id: "SC-10", independentCheck: "历史记录可见性" }],
+  });
+  writeFileSync(join(args.runDir, "report-R1.md"), `[明细](details-R1.md)
+## 3. 待补验证
+| 关联用例 | 原因 | 建议负责人 | 下一步 | 验收标准 |
+| --- | --- | --- | --- | --- |
+| SC-1、SC-10 | 写入暂停 | 测试 | 恢复 | 可维护 |`);
+  const verify = () => evidenceVerifyCommand({ ...args, requireActions: true });
+  writeFileSync(join(args.runDir, "proof.txt"), "controlled sample");
+  const details = (row: string) => writeFileSync(join(args.runDir, "details-R1.md"),
+    `## 1. 完整覆盖矩阵
+| 用例 | 结果 | 证据 |
+| --- | --- | --- |
+| SC-10 学生 | 部分覆盖 | [查看](proof.txt) |
+| SC-11 | 通过 | [查看](proof.txt) |
+${row}`);
+  details("");
+  expect(verify()).toMatchObject({ ok: false, coreCoverage: { missing: ["SC-1"], partial: 1, passed: 0 } });
+  details("| SC-1 | 通过 | — |");
+  expect(verify().ok).toBe(false);
+  details("| SC-1 | 通过 | missing.png |");
+  expect(verify().coreCoverage?.withoutEvidence).toEqual(["SC-1"]);
+  details("| SC-1 | 阻塞 | — |");
+  expect(verify()).toMatchObject({ ok: true, coreCoverage: {
+    total: 2, passed: 0, partial: 1, untouchedGroups: ["G1"], warning: expect.stringContaining("核心验证不足"),
+  } });
+  details("| SC-1 | 失败 | [状态错误](proof.txt) |");
+  expect(verify().coreCoverage).toMatchObject({ failed: 1, unfinished: ["SC-10"] });
+});
+
+it("keeps DB recovery across commands until probe and ledger reconciliation, without consuming UI steps", () => {
+  const args = setup();
+  const event = (action: string, ok = true) => runLogStepCommand({
+    ...args, phase: "recover", action, activity: true, ok, durationMs: 0, note: "test probe",
+  });
+  expect(event("db-down").dbRecovery?.next).toBe("probe");
+  expect(event("db-probe", false).dbRecovery).toMatchObject({ attempts: 1, next: "probe" });
+  expect(event("db-probe", false).dbRecovery?.next).toBe("read-only");
+  expect(() => event("db-ready")).toThrow(/successful db-probe/);
+  expect(runPaceCommand(args).dbRecovery?.next).toBe("read-only");
+  expect(event("db-probe").dbRecovery?.next).toBe("reconcile");
+  expect(event("db-ready").dbRecovery).toBeUndefined();
+  expect(runPaceCommand(args).dbRecovery).toBeUndefined();
+  expect(event("db-down").dbRecovery?.attempts).toBe(0);
+  expect(summarizeStepLog(readStepLog(args.runDir, args.round)).uiStepsTotal).toBe(0);
+});
+
 it("keeps historical results and checks exact IDs, shared actions and missing owners", () => {
   const args = setup();
   const detailsMarkdown = `## 1. 完整覆盖矩阵

@@ -450,7 +450,9 @@ export function buildProgram(): Command {
         (r) =>
           `${r.live ? "Live" : "Logged"}: ${r.elapsedSec.toFixed(1)}s / ${r.targetSec}s · wall ${r.rawElapsedSec.toFixed(1)}s · sleep ${r.sleepSec.toFixed(1)}s · ${r.action}${
             r.externalWaitSec > 0 ? ` (excluded external wait: ${r.externalWaitSec.toFixed(1)}s)` : ""
-          } · unaccounted in log: ${r.timeline.unaccountedSec.toFixed(1)}s`,
+          } · unaccounted in log: ${r.timeline.unaccountedSec.toFixed(1)}s` +
+          (r.dbRecovery ? `\n  [DB] ${r.dbRecovery.message}` : "") +
+          (r.coreCoverage?.warning ? `\n  [WARN] ${r.coreCoverage.warning}` : ""),
         g.json,
       );
     });
@@ -523,16 +525,19 @@ export function buildProgram(): Command {
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--phase <phase>", "Step phase: prep | exec | evidence | recover", "exec")
     .requiredOption("--action <summary>", "Short action summary")
-    .option("--activity", "Non-UI interval: --action start|db|fixture|recovery|external|sleep|analysis|report")
+    .option("--activity", "Non-UI interval: --action start|db|db-down|db-probe|db-ready|fixture|recovery|external|sleep|analysis|report")
     .option("--ended-at <iso>", "Verified sleep end with timezone (sleep only, requires --note and --duration-ms)")
     .option("--target-min <n>", "With --activity --action start: persist round target budget (5-120 min) for automatic pace hints")
-    .option("--ok <bool>", "Whether the step succeeded (true|false)", "true")
+    .option("--ok <bool>", "Whether the step succeeded (true|false; required for db-probe)")
     .option("--duration-ms <n>", "Duration in milliseconds", "0")
     .option("--driver <driver>", "Browser driver (agent-browser | playwright-mcp | ego-browser)")
     .option("--retry", "Mark step as a retry")
     .option("--note <text>", "Optional note")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
+      if ((opts.activity && opts.action === "db-probe" || opts.ok !== undefined) && !/^(true|false)$/i.test(opts.ok)) {
+        throw new CliError("Expected --ok true|false", 2);
+      }
       const okBool = String(opts.ok).toLowerCase() !== "false";
       const res = runLogStepCommand({
         cwd: g.cwd,
@@ -557,7 +562,8 @@ export function buildProgram(): Command {
       emitResult(
         res,
         (r) =>
-          `Logged [${r.entry.phase}] ${r.entry.ok ? "OK" : "FAIL"} (${r.entry.durationMs}ms) -> ${r.filePath}`,
+          `Logged [${r.entry.phase}] ${r.entry.ok ? "OK" : "FAIL"} (${r.entry.durationMs}ms) -> ${r.filePath}` +
+          (r.dbRecovery ? `\n  [DB] ${r.dbRecovery.message}` : ""),
         g.json,
       );
     });
@@ -632,13 +638,15 @@ export function buildProgram(): Command {
       });
       if (g.json) {
         process.stderr.write(`${JSON.stringify(res, null, 2)}\n`);
-      } else if (res.pace && res.pace.action !== "continue") {
+      } else if (res.pace && (res.pace.action !== "continue" || res.pace.dbRecovery)) {
         process.stderr.write(
           `[selftest pace] ${res.pace.elapsedMin}/${res.pace.targetMin}min -> ${res.pace.action} (remaining ${res.pace.remainingMin}min, sleep ${res.pace.sleepMin}min${
             res.pace.externalWaitMin > 0
               ? `, excluded external wait ${res.pace.externalWaitMin}min`
               : ""
-          })\n`,
+          })\n` +
+          (res.pace.dbRecovery ? `[DB] ${res.pace.dbRecovery.message}\n` : "") +
+          (res.pace.coreWarning ? `[WARN] ${res.pace.coreWarning}\n` : ""),
         );
       }
       if (res.exitCode !== 0) {
@@ -1113,6 +1121,8 @@ export function buildProgram(): Command {
                       ? `, excluded external wait ${r.pace.externalWaitMin}min`
                       : ""
                   })`,
+                  ...(r.pace.dbRecovery ? [`  [DB] ${r.pace.dbRecovery.message}`] : []),
+                  ...(r.pace.coreWarning ? [`  [WARN] ${r.pace.coreWarning}`] : []),
                 ]
               : []),
           ].join("\n"),
@@ -1221,6 +1231,7 @@ export function buildProgram(): Command {
         (r) =>
           [
             `Evidence verify: ${r.ok ? "PASS" : "FAIL"} (${r.reportPath})`,
+            ...(r.coreCoverage ? [`  Core cases: ${r.coreCoverage.total} total, ${r.coreCoverage.passed} passed, ${r.coreCoverage.failed} failed, ${r.coreCoverage.unfinished.length} unfinished`] : []),
             `  Markdown files checked: ${r.checkedMarkdownFiles.length} (${r.checkedMarkdownFiles.join(", ")})`,
             `  Local links checked: ${r.totalLocalLinks} (unique valid: ${r.validLinks.length}, missing: ${r.missingLinks.length}, empty: ${r.emptyFiles.length}, escaped: ${r.escapedPaths.length})`,
             ...r.missingLinks.map(

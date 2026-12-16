@@ -14,7 +14,7 @@
      --auth-failures <登录失败次数> \
      --notes "<稳定性或异常简注>" --json
    ```
-   若本轮未产生 `step-log-R<n>.jsonl`，可省略 `--from-log` 并显式传入 `--duration-sec` 等字段；**绝不编造未采集的总步数**。交付时单列确认后实际用时、建轮至核证总历时与目标。用 `timeline` 区分日志跨度、去重后记录时长和未归因间隔。活动分类是累计值，可能重叠。不能拿 UI 累计时长代替总历时，也不能把间隔推定为断网或空闲。
+   若本轮未产生步骤日志，显式传入实测值，不编造未采集的总步数。交付时分别列出目标、确认后墙钟时间、系统睡眠、扣除睡眠重叠后的外部等待、有效执行时间和建轮总历时。步骤的 durationMs 保留原始跨度，UI/API 指标按睡眠区间去重修正。timeline 的 recordedSec 与 unaccountedSec 是扣除睡眠后的日志覆盖和间隔，其中可能含已登记的外部等待。
 2. **汇总账本数据**：运行 `selftest record list --run <runId> --round <R1> --json`，确保报告与明细中的数据登记条数与 `run.json` 完全一致。
 3. **预生成本轮清理 SQL**（只生成，不执行）：
    ```bash
@@ -47,7 +47,7 @@
    ```bash
    selftest evidence verify --run <runId> --round <R1> --require-actions --json
    ```
-   轻路径无明细时，将同格式的「## 1. 完整覆盖矩阵」附在主报告文末，或输出同轮 case-results JSON。若返回 `ok: false`，补齐缺失的处理建议、证据或脱敏后重跑直到 `PASS`；无证据的结论不得写成“通过”。
+   若返回 `ok: false`，补齐缺失的矩阵行、处理建议、证据或脱敏后重跑。通过、失败和部分覆盖的核心用例都要有可读取、非空的轮次内相对证据链接。还要单独核对 `coreCoverage` 中的 passed、failed、partial、unfinished 和 untouchedGroups。证据检查通过仅表示报告合规。核心缺口尚存时在结论中明示影响，无法补测时保留受限报告。不能用补测建议代替真实断言。
    核证后以 `selftest run log-step --run <id> --round R1 --activity --action report` 记录交付终点（有独立实测时长再传 `--duration-ms`），重新执行步骤 1 更新指标，用 `run pace` 复算，在交付消息中给出实际耗时。报告撰写时不能预填尚未结束的计时。
 
 8. 若本轮涉及多驱动对照演练，将 `selftest run compare` 输出存为 `compare-R1-R2.md` 并在第 5 节引用。

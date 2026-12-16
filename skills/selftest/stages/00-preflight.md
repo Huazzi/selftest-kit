@@ -24,7 +24,7 @@
 5. **若本次启用 `db`（后台只读对账与清理记账，复用用户级 DBHub MCP）**：
    - 使用 `selftest/config.yaml` 中配置的 `database.mcp_server`（默认 `dbhub`，支持自定义别名如 `chaoxing_db`）和 `database.source_id`（若配置了，严禁查询其他 source），直接执行一条轻量连通探针（如 `SELECT 1`）。
    - **严禁**读取用户的 `dbhub.toml` 原文并输出到对话中（避免泄露连接串）。
-   - 如果找不到对应的 DBHub MCP 工具、目标 `source_id` 不存在，或探针连接失败：**立即停止**并引导检查 `database.mcp_server`、`dbhub.toml` 与 Codex `config.toml`（可运行 `selftest mcp render --db`）。
+   - 找不到对应工具、目标不存在或返回源与配置不符时立即停止并检查 MCP 与 DBHub 配置。仅连接超时或临时网络错误时，在同一测试源做最多两轮轻量只读复验，仍失败再按预检失败处理。执行期中断按阶段 2 的恢复流程处理。
 6. **若本次启用 `ui`**：
    - `agent-browser` 缺失时：**不要静默执行全局安装**，按 `preflight` 检测到的本机 Chrome 情况分流询问用户同意后再执行 `npm install -g agent-browser`（未装 Chrome 时再补 `&& agent-browser install`）。
    - `playwright-mcp` 出现 `ui.driver.playwright-mcp.headless` 不一致时：**硬阻断停止**，向用户列出命中的 `config.toml` 路径与参数修改方案，修改后务必提醒重启 Codex 会话生效；仅当用户明确批准有头调试时才允许带 `--allow-headed-mismatch`。

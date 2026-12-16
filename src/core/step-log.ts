@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { ensureDir } from "../utils/fs.js";
 import { CliError } from "../utils/output.js";
 import { mergeIntervals, overlapMs, recentSleep, type Interval } from "./sleep.js";
+import { reviewCore } from "./core-coverage.js";
 import {
   type BrowserDriver,
   type PhaseMetricBucket,
@@ -114,11 +115,39 @@ export function stepTimeline(entries: StepLogEntry[]): RoundMetrics["timeline"] 
   };
 }
 
-export const activityNames = ["start", "db", "fixture", "recovery", "external", "sleep", "analysis", "report"];
+export const activityNames = ["start", "db", "db-down", "db-probe", "db-ready", "fixture", "recovery", "external", "sleep", "analysis", "report"];
+
+// DBHub lives in the agent's MCP session. Only explicit recovery events change this state.
+export function dbRecovery(entries: StepLogEntry[]) {
+  let attempts = 0, paused = false, verified = false;
+  for (const e of entries) {
+    if (e.kind !== "cmd") continue;
+    if (e.action === "db-down") {
+      paused = true;
+      verified = false;
+    } else if (paused && e.action === "db-probe") {
+      attempts++;
+      verified = e.ok;
+    } else if (paused && verified && e.action === "db-ready" && e.ok) {
+      paused = false;
+      attempts = 0;
+    }
+  }
+  if (!paused) return undefined;
+  const next = verified ? "reconcile" : attempts >= 2 ? "read-only" : "probe";
+  const message = {
+    probe: "暂停依赖 DB 的写入。在同一测试源复验 SELECT 1 和最小目标查询，记录 db-probe。",
+    "read-only": "两轮探测失败，停止反复重试。继续独立只读断言，连接恢复后再核验。",
+    reconcile: "已复验目标查询。对照在途写入和账本补登记，确认一致后记录 db-ready，勿重放写请求。",
+  }[next];
+  return { attempts, next, message };
+}
 
 export type PaceAction = "continue" | "core-only" | "report" | "over-limit";
 
 export interface PaceHint {
+  coreWarning?: string;
+  dbRecovery?: ReturnType<typeof dbRecovery>;
   elapsedMin: number;
   targetMin: number;
   remainingMin: number;
@@ -128,6 +157,7 @@ export interface PaceHint {
 }
 
 export interface ComputedPace {
+  dbRecovery?: ReturnType<typeof dbRecovery>;
   live: boolean;
   start: string;
   targetMin: number;
@@ -188,6 +218,7 @@ export function computeRoundPace(
 
   return {
     live: options.live,
+    dbRecovery: dbRecovery(entries),
     start,
     targetMin,
     elapsedSec,
@@ -201,8 +232,11 @@ export function computeRoundPace(
   };
 }
 
-export function buildPaceHint(pace: ComputedPace): PaceHint {
+export function buildPaceHint(pace: ComputedPace, runDir: string, round: string): PaceHint {
   return {
+    dbRecovery: pace.dbRecovery,
+    coreWarning: pace.action === "report" || pace.action === "over-limit"
+      ? reviewCore(runDir, round).coreCoverage?.warning : undefined,
     elapsedMin: Number((pace.elapsedSec / 60).toFixed(1)),
     targetMin: pace.targetMin,
     remainingMin: Number((pace.remainingSec / 60).toFixed(1)),

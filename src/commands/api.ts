@@ -498,7 +498,7 @@ export async function apiRequestCommand(
       const computed = computeRoundPace(entries, {
         live: roundObj ? roundObj.status === "open" : true,
       });
-      if (computed) pace = buildPaceHint(computed);
+      if (computed) pace = buildPaceHint(computed, runDir, params.round);
     } catch {
       // Non-fatal pace hint
     }

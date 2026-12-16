@@ -131,7 +131,7 @@ export function runExecCommand(params: {
     const computed = computeRoundPace(entries, {
       live: roundObj.status === "open",
     });
-    if (computed) pace = buildPaceHint(computed);
+    if (computed) pace = buildPaceHint(computed, runDir, params.round);
   } catch {
     // Non-fatal: never block exec return on pace summary
   }

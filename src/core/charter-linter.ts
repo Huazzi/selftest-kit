@@ -26,6 +26,7 @@ export interface CharterLintResult {
   plan?: {
     coreGroups: string[];
     coreCasesCount: number;
+    coreCases: Array<{ id: string; group: string; data?: string; independentCheck?: string }>;
     conditionalGroups: string[];
     coreReqs: string[];
     outsideCoreReqs: string[];
@@ -185,11 +186,13 @@ export function lintCharterMarkdown(
   const groupIndex = headers.indexOf("执行组");
   const scopeIndex = headers.indexOf("安排");
   const conditionIndex = headers.indexOf("前提或暂缓原因");
+  const dataIndex = headers.indexOf("数据安排");
+  const independentIndex = headers.indexOf("可独立验证");
   const hasPlan = groupIndex >= 0 || scopeIndex >= 0;
   const coreGroups = new Set<string>();
   const conditionalGroups = new Set<string>();
   const coreReqs = new Set<string>();
-  let coreCasesCount = 0;
+  const coreCases: NonNullable<CharterLintResult["plan"]>["coreCases"] = [];
   const targetMin = options?.targetMin ?? detectTargetMinFromCharter(markdown);
   if (!hasPlan) {
     warnings.push({ code: "MISSING_PLAN", severity: "warning",
@@ -238,7 +241,7 @@ export function lintCharterMarkdown(
     const scope = cells[scopeIndex]?.trim();
     const group = cells[groupIndex]?.trim();
     if (hasPlan) {
-      const valid = (v?: string) => v && !/^[-—<>]+$/.test(v);
+      const valid = (v?: string) => v && !/^(?:[-—<>]+|<[^>]+>)$/.test(v);
       if (!valid(group) || !valid(cells[conditionIndex]) ||
           !["核心", "条件", "暂缓", "待确认"].includes(scope ?? "") ||
           (/待确认/.test(sourceRaw) && scope !== "待确认")) {
@@ -246,7 +249,17 @@ export function lintCharterMarkdown(
           message: `${caseId} 请填写执行组、安排（核心/条件/暂缓/待确认）及前提或暂缓原因，口径未定不能列为可执行。` });
       } else if (scope === "核心") {
         coreGroups.add(group!);
-        coreCasesCount += 1;
+        const id = caseId.split(/\s+/)[0]!;
+        const data = cells[dataIndex]?.trim();
+        const independentCheck = cells[independentIndex]?.trim();
+        if (coreCases.some(c => c.id === id)) {
+          errors.push({ code: "INVALID_PLAN", severity: "error", caseId, message: `核心用例编号重复：${id}` });
+        }
+        if ((dataIndex >= 0 && !valid(data)) || (independentIndex >= 0 && !valid(independentCheck))) {
+          errors.push({ code: "INVALID_PLAN", severity: "error", caseId,
+            message: `${id} 请说明数据安排与可独立验证的断言。必须新建时可写“无，需本轮写入”。` });
+        }
+        coreCases.push({ id, group: group!, data, independentCheck });
         for (const req of reqMatches) coreReqs.add(req.toUpperCase());
       } else if (scope === "条件") conditionalGroups.add(group!);
     }
@@ -287,6 +300,7 @@ export function lintCharterMarkdown(
     });
   }
 
+  const coreCasesCount = coreCases.length;
   if (hasPlan) {
     const maxGroups = targetMin <= 15 ? 2 : 5;
     const maxCases = targetMin <= 15 ? 12 : 25;
@@ -308,6 +322,7 @@ export function lintCharterMarkdown(
     ...(hasPlan ? { plan: {
       coreGroups: [...coreGroups],
       coreCasesCount,
+      coreCases,
       conditionalGroups: [...conditionalGroups],
       coreReqs: definedReqs.filter(id => coreReqs.has(id)),
       outsideCoreReqs: definedReqs.filter(id => !coreReqs.has(id)),

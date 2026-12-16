@@ -1,6 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { resolveCoverageMatrix } from "../ui-server/report-parser.js";
+import { reviewCore } from "../core/core-coverage.js";
 import { loadConfig } from "../core/config.js";
 import {
   type EvidenceVerifyReport,
@@ -25,7 +24,7 @@ export function evidenceVerifyCommand(params: {
   round: string;
   reportFile?: string;
   requireActions?: boolean;
-}): EvidenceVerifyReport {
+}): EvidenceVerifyReport & { coreCoverage?: ReturnType<typeof reviewCore>["coreCoverage"] } {
   const loaded = loadConfig(params.cwd, {
     configPath: params.configPath,
     workspaceRoot: params.workspaceRoot,
@@ -37,13 +36,21 @@ export function evidenceVerifyCommand(params: {
     round: params.round,
     reportFileName: params.reportFile,
   });
+  const { matrix, coreCoverage } = reviewCore(runDir, params.round, report.reportPath);
+  if (coreCoverage?.warning) report.warnings.push(coreCoverage.warning);
   if (params.requireActions) {
-    const details = join(runDir, `details-${params.round}.md`);
-    const matrix = resolveCoverageMatrix({
-      runDir, roundName: params.round,
-      detailsMarkdown: existsSync(details) ? readFileSync(details, "utf8") : null,
-      reportMarkdown: readFileSync(report.reportPath, "utf8"),
-    });
+    if (coreCoverage) {
+      for (const [reason, ids] of [
+        ["矩阵缺少核心用例", coreCoverage.missing],
+        ["核心结果重复或无法识别", coreCoverage.invalid],
+        ["核心断言缺少有效的本地证据", coreCoverage.withoutEvidence],
+      ] as const) {
+        if (ids.length) {
+          report.ok = false;
+          report.warnings.push(reason + "：" + ids.join("、"));
+        }
+      }
+    }
     const missing = matrix.rows.filter(row =>
       ["partial", "blocked", "untested", "pending", "mixed"].includes(row.normalizedStatus) &&
       !row.followUps?.some(item => Object.values(item).every(v => v && !/^[-—]+$/.test(v))),
@@ -54,5 +61,5 @@ export function evidenceVerifyCommand(params: {
         "缺少完整补测建议：" + missing.map(row => row.caseId.split(/\s+/)[0]).join("、"));
     }
   }
-  return report;
+  return { ...report, coreCoverage };
 }
