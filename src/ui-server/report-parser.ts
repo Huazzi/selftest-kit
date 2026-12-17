@@ -21,6 +21,7 @@ export interface EvidenceLinkRef {
 export interface CoverageMatrixRow {
   caseId: string;
   verifiedReqs?: string[];
+  failedReqs?: string[];
   partialReqs?: string[];
   layer: CaseLayer;
   result: string;
@@ -262,7 +263,8 @@ export function parseCoverageMatrixFromMarkdown(
   const resultColIdx = headers.findIndex((h) => /结果|状态/.test(h));
   const sourceColIdx = headers.findIndex((h) => /预期来源|预期依据/.test(h));
   const evidenceColIdx = headers.findIndex((h) => /证据/.test(h));
-  const full = headers.findIndex((h) => /完整验证\s*REQ/i.test(h));
+  const full = headers.findIndex((h) => /完整(?:验证|通过)\s*REQ/i.test(h));
+  const failed = headers.findIndex((h) => /失败\s*REQ/i.test(h));
   const partial = headers.findIndex((h) => /部分验证\s*REQ/i.test(h));
   const ids = (cell = "") => cell.trim().split(/[、,，\s]+/).filter(v => v && !/^[-—]+$/.test(v));
 
@@ -291,7 +293,7 @@ export function parseCoverageMatrixFromMarkdown(
         idx !== layerColIdx &&
         idx !== resultColIdx &&
         idx !== sourceColIdx &&
-        idx !== full && idx !== partial &&
+        idx !== full && idx !== failed && idx !== partial &&
         idx !== evidenceColIdx,
     );
 
@@ -299,6 +301,7 @@ export function parseCoverageMatrixFromMarkdown(
       caseId,
       layer: inferCaseLayer(caseId, layerCell),
       ...(full >= 0 ? { verifiedReqs: ids(cells[full]) } : {}),
+      ...(failed >= 0 ? { failedReqs: ids(cells[failed]) } : {}),
       ...(partial >= 0 ? { partialReqs: ids(cells[partial]) } : {}),
       result: resultCell.replace(/\*/g, "").trim(),
       normalizedStatus: normalizeCaseStatus(resultCell),
@@ -335,6 +338,7 @@ export function parseCoverageFromCaseResultsJson(
         source?: string;
         actualAndGaps?: string;
         verifiedReqs?: string[];
+        failedReqs?: string[];
         partialReqs?: string[];
         summary?: string;
         notes?: string;
@@ -386,6 +390,7 @@ export function parseCoverageFromCaseResultsJson(
         caseId,
         layer: inferCaseLayer(caseId, c.layer),
         ...(c.verifiedReqs !== undefined ? { verifiedReqs: Array.isArray(c.verifiedReqs) ? c.verifiedReqs : ["?"] } : {}),
+        ...(c.failedReqs !== undefined ? { failedReqs: Array.isArray(c.failedReqs) ? c.failedReqs : ["?"] } : {}),
         ...(c.partialReqs !== undefined ? { partialReqs: Array.isArray(c.partialReqs) ? c.partialReqs : ["?"] } : {}),
         result: statusText,
         normalizedStatus: normalizeCaseStatus(statusText),

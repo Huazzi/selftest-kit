@@ -314,6 +314,82 @@ export function addRecord(
   return { runDir, record: duplicate ?? record, totalRoundRecords };
 }
 
+export function addRecordsBatch(
+  runsDir: string,
+  runId: string,
+  round: string,
+  inputs: Array<Omit<RunRecord, "round"> & { round?: string }>,
+): {
+  runDir: string;
+  round: string;
+  added: number;
+  skippedDuplicates: number;
+  totalRoundRecords: number;
+  byTable: Record<string, number>;
+} {
+  if (inputs.length === 0) {
+    throw new CliError("add-batch requires at least one record item.", 2);
+  }
+  const runDir = findRunDir(runsDir, runId);
+  const runFile = loadRunFile(runDir);
+
+  if (!runFile.rounds.some((r) => r.round === round)) {
+    throw new CliError(
+      `Round "${round}" not found in run ${runId}. Available rounds: ${runFile.rounds
+        .map((r) => r.round)
+        .join(", ")}`,
+      2,
+    );
+  }
+
+  const existingKeys = new Set(
+    runFile.records.map((r) => `${r.round}\0${r.table}\0${r.id}`),
+  );
+  let added = 0;
+  let skippedDuplicates = 0;
+  const byTable: Record<string, number> = {};
+
+  for (const raw of inputs) {
+    const parsed = RunRecordSchema.parse({
+      ...raw,
+      round: raw.round ?? round,
+      parent: raw.parent ?? null,
+      marker: raw.marker ?? null,
+    });
+    if (parsed.round !== round) {
+      throw new CliError(
+        `Batch item round "${parsed.round}" does not match target round "${round}".`,
+        2,
+      );
+    }
+    const key = `${parsed.round}\0${parsed.table}\0${parsed.id}`;
+    if (existingKeys.has(key)) {
+      skippedDuplicates += 1;
+      continue;
+    }
+    existingKeys.add(key);
+    runFile.records.push(parsed);
+    added += 1;
+    byTable[parsed.table] = (byTable[parsed.table] ?? 0) + 1;
+  }
+
+  if (added > 0) {
+    saveRunFile(runDir, runFile);
+  }
+
+  const totalRoundRecords = runFile.records.filter(
+    (r) => r.round === round,
+  ).length;
+  return {
+    runDir,
+    round,
+    added,
+    skippedDuplicates,
+    totalRoundRecords,
+    byTable,
+  };
+}
+
 export function addUnregistered(
   runsDir: string,
   runId: string,

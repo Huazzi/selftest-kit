@@ -122,6 +122,72 @@ export function buildWaitReadyMaskFn(selectors: string[]): string {
   return `(() => ${serialized}.every((s) => Array.from(document.querySelectorAll(s)).every((el) => { const st = window.getComputedStyle(el); const r = el.getBoundingClientRect(); return st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0 || (r.width === 0 && r.height === 0); })))()`;
 }
 
+export interface WaitReadyOptions {
+  textMarker?: string;
+  waitApis: string[];
+  timeoutMs: number;
+}
+
+export function parseWaitReadyArgs(args: string[]): WaitReadyOptions {
+  let textMarker: string | undefined;
+  const waitApis: string[] = [];
+  let timeoutMs = 12000;
+
+  for (let i = 1; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (token === "--text" && args[i + 1]) {
+      textMarker = args[i + 1]!.trim();
+      i += 1;
+    } else if (token === "--wait-api" && args[i + 1]) {
+      const parts = args[i + 1]!
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      waitApis.push(...parts);
+      i += 1;
+    } else if (token === "--timeout-ms" && args[i + 1]) {
+      const parsed = Number.parseInt(args[i + 1]!, 10);
+      if (!Number.isInteger(parsed) || parsed < 500 || parsed > 30000) {
+        throw new CliError("wait-ready --timeout-ms must be an integer between 500 and 30000", 2);
+      }
+      timeoutMs = parsed;
+      i += 1;
+    } else {
+      throw new CliError(
+        "Usage: agent-browser wait-ready [--text <visible text>] [--wait-api <pathSubstring>] [--timeout-ms <500..30000>]",
+        2,
+      );
+    }
+  }
+  return { textMarker, waitApis, timeoutMs };
+}
+
+export function findMissingApiPatterns(
+  requests: unknown[],
+  patterns: string[],
+): string[] {
+  if (patterns.length === 0) return [];
+  const candidateUrls: string[] = [];
+  for (const req of requests) {
+    if (!req || typeof req !== "object") continue;
+    const { url, resourceType, status } = req as Record<string, unknown>;
+    if (typeof url !== "string" || !url) continue;
+    if (resourceType && !/^(fetch|xhr)$/i.test(String(resourceType))) continue;
+    // If status is present, ensure the request has completed (status > 0)
+    if (status !== undefined && status !== null && Number(status) <= 0) continue;
+    candidateUrls.push(url.toLowerCase());
+  }
+  return patterns.filter(
+    (pat) => !candidateUrls.some((u) => u.includes(pat.toLowerCase())),
+  );
+}
+
+function sleepSyncMs(ms: number): void {
+  const sab = new SharedArrayBuffer(4);
+  const arr = new Int32Array(sab);
+  Atomics.wait(arr, 0, 0, ms);
+}
+
 export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string, round: string, role: string, args: string[]) {
   const cfg = loaded.config.browser.roles[role];
   if (!/^[\p{L}\p{N}_-]+$/u.test(role) || !cfg?.state_file) throw new CliError("Expected a configured role with state_file", 2);
@@ -180,20 +246,35 @@ export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string,
     }
   }
   if (args[0] === "wait-ready") {
-    let textMarker: string | undefined;
-    for (let i = 1; i < args.length; i += 1) {
-      if (args[i] === "--text" && args[i + 1]) {
-        textMarker = args[i + 1]!.trim();
-        i += 1;
-      } else {
-        throw new CliError("Usage: agent-browser wait-ready [--text <visible text>]", 2);
-      }
-    }
+    const { textMarker, waitApis, timeoutMs } = parseWaitReadyArgs(args);
     try {
       // Best-effort networkidle (pages with SSE/polling may time out; do not hard-fail)
       spawnSync("agent-browser", [...prefix, "wait", "--load", "networkidle"], {
         cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"],
       });
+      if (waitApis.length > 0) {
+        const deadline = Date.now() + timeoutMs;
+        let missing = [...waitApis];
+        while (Date.now() <= deadline) {
+          try {
+            const raw = capture("--json", "network", "requests");
+            const data = JSON.parse(raw) as { success?: boolean; data?: { requests?: unknown[] } };
+            if (data.success && Array.isArray(data.data?.requests)) {
+              missing = findMissingApiPatterns(data.data.requests, waitApis);
+              if (missing.length === 0) break;
+            }
+          } catch {
+            // retry until deadline
+          }
+          if (Date.now() + 300 > deadline) break;
+          sleepSyncMs(300);
+        }
+        if (missing.length > 0) {
+          throw new Error(
+            `timed out (${timeoutMs}ms) waiting for business API response: ${missing.join(", ")}`,
+          );
+        }
+      }
       const maskSelectors = loaded.config.browser.loading_mask_selectors ?? [];
       if (maskSelectors.length > 0) {
         capture("wait", "--fn", buildWaitReadyMaskFn(maskSelectors));
@@ -205,9 +286,14 @@ export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string,
       if (cfg.expired_indicator && currentHref.includes(cfg.expired_indicator)) {
         throw new Error(`hit expired_indicator "${cfg.expired_indicator}"`);
       }
+      const details = [
+        waitApis.length > 0 ? `matched API [${waitApis.join(", ")}]` : "",
+        maskSelectors.length > 0 ? `${maskSelectors.length} mask selector(s) cleared` : "",
+        textMarker ? `matched "${textMarker}"` : "",
+      ].filter(Boolean);
       return {
         exitCode: 0,
-        note: `Page ready${maskSelectors.length > 0 ? ` (${maskSelectors.length} mask selector(s) cleared)` : ""}${textMarker ? `, matched "${textMarker}"` : ""}`,
+        note: `Page ready${details.length > 0 ? ` (${details.join("; ")})` : ""}`,
       };
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);

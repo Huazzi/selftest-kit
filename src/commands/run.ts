@@ -1,4 +1,7 @@
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { loadCaseResultsFile } from "../core/case-store.js";
+import { lintCharterMarkdown } from "../core/charter-linter.js";
 import {
   type LoadedConfig,
   loadConfig,
@@ -12,6 +15,7 @@ import {
   findRunDir,
   loadRunFile,
   nextRound,
+  saveRunFile,
   startRun,
   updateRoundMetrics,
 } from "../core/run-store.js";
@@ -206,6 +210,168 @@ export function runPaceCommand(params: Parameters<typeof runStatusCommand>[0] & 
   if (!pace) throw new CliError("Need a step log with valid timestamps", 1);
   const { coreCoverage, reqCoverage } = reviewCore(runDir, params.round);
   return { ...pace, coreCoverage, reqCoverage };
+}
+
+export interface ResumeWorkItem {
+  id: string;
+  scope: string;
+  group: string;
+  status: string;
+  next?: string;
+  reason?: string;
+}
+
+export function runResumeCommand(params: {
+  cwd: string;
+  configPath?: string;
+  workspaceRoot?: string;
+  runId: string;
+  round: string;
+  targetMin?: number;
+  note?: string;
+}) {
+  const targetMin = params.targetMin ?? 30;
+  if (!Number.isInteger(targetMin) || targetMin < 5 || targetMin > 120) {
+    throw new CliError("Expected --target-min to be an integer between 5 and 120", 2);
+  }
+  const { runDir, runFile } = runStatusCommand(params);
+  const roundObj = runFile.rounds.find((r) => r.round === params.round);
+  if (!roundObj) {
+    throw new CliError(`Round "${params.round}" not found in run ${params.runId}.`, 2);
+  }
+
+  let reopened = false;
+  if (roundObj.status !== "open") {
+    roundObj.status = "open";
+    reopened = true;
+    saveRunFile(runDir, runFile);
+  }
+
+  const noteParts = [`targetMin=${targetMin}`];
+  if (params.note?.trim()) {
+    noteParts.push(params.note.trim());
+  }
+  appendStepLog(runDir, {
+    ts: new Date().toISOString(),
+    kind: "cmd",
+    round: params.round,
+    phase: "exec",
+    driver: roundObj.browserDriver,
+    action: "resume",
+    ok: true,
+    durationMs: 0,
+    retry: false,
+    note: noteParts.join("; "),
+  });
+
+  const steps = readStepLog(runDir, params.round);
+  const pace = computeRoundPace(steps, { live: true, targetMin });
+  const review = reviewCore(runDir, params.round);
+  const stored = loadCaseResultsFile(runDir, params.round);
+  const storedById = new Map(stored.cases.map((c) => [c.id, c]));
+
+  const charterPath = join(runDir, "charter.md");
+  const charterMd = existsSync(charterPath) ? readFileSync(charterPath, "utf8") : "";
+  const charterLint = charterMd ? lintCharterMarkdown(charterMd) : undefined;
+
+  // Build reusable / remaining / deferred worklist from charter + case-results
+  const reusableCases: Array<{ id: string; status: string }> = [];
+  const remainingCases: ResumeWorkItem[] = [];
+  const deferredCases: ResumeWorkItem[] = [];
+
+  const allPlanned = charterLint?.plan?.allCases ?? [];
+  const seenIds = new Set<string>();
+  const scopePriority: Record<string, number> = { 核心: 0, 条件: 1, 待确认: 2, 暂缓: 3 };
+
+  for (const planned of allPlanned) {
+    seenIds.add(planned.id);
+    const rec = storedById.get(planned.id);
+    const status = rec?.status ?? "未执行";
+    if (planned.scope === "暂缓" || planned.scope === "待确认") {
+      if (status === "通过" || status === "失败") {
+        reusableCases.push({ id: planned.id, status });
+      } else {
+        deferredCases.push({
+          id: planned.id,
+          scope: planned.scope,
+          group: planned.group,
+          status,
+          reason: rec?.followUp?.reason ?? planned.condition,
+        });
+      }
+      continue;
+    }
+    if (status === "通过" || status === "失败") {
+      reusableCases.push({ id: planned.id, status });
+    } else {
+      remainingCases.push({
+        id: planned.id,
+        scope: planned.scope,
+        group: planned.group,
+        status,
+        next: rec?.followUp?.next,
+        reason: rec?.followUp?.reason,
+      });
+    }
+  }
+
+  for (const rec of stored.cases) {
+    if (seenIds.has(rec.id)) continue;
+    if (rec.status === "通过" || rec.status === "失败") {
+      reusableCases.push({ id: rec.id, status: rec.status });
+    } else if (rec.status === "待确认") {
+      deferredCases.push({
+        id: rec.id,
+        scope: "待确认",
+        group: "—",
+        status: rec.status,
+        reason: rec.followUp?.reason,
+      });
+    } else {
+      remainingCases.push({
+        id: rec.id,
+        scope: "其他",
+        group: "—",
+        status: rec.status,
+        next: rec.followUp?.next,
+        reason: rec.followUp?.reason,
+      });
+    }
+  }
+
+  remainingCases.sort((a, b) => {
+    const pa = scopePriority[a.scope] ?? 2;
+    const pb = scopePriority[b.scope] ?? 2;
+    if (pa !== pb) return pa - pb;
+    const statusOrder = (s: string) => (s === "部分覆盖" ? 0 : s === "阻塞" ? 1 : 2);
+    return statusOrder(a.status) - statusOrder(b.status) || a.id.localeCompare(b.id);
+  });
+
+  const roundRecords = runFile.records.filter((r) => r.round === params.round);
+  const existingDbByTable: Record<string, number> = {};
+  for (const r of roundRecords) {
+    existingDbByTable[r.table] = (existingDbByTable[r.table] ?? 0) + 1;
+  }
+
+  return {
+    runId: runFile.runId,
+    round: params.round,
+    reopened,
+    segmentIndex: pace?.segmentIndex ?? 1,
+    targetMin,
+    priorActiveMin: pace ? Number(((pace.totalActiveSec - pace.elapsedSec) / 60).toFixed(1)) : 0,
+    interSegmentWaitMin: pace ? Number((pace.interSegmentWaitSec / 60).toFixed(1)) : 0,
+    reusableCases,
+    remainingCases,
+    deferredCases,
+    existingDbRecords: {
+      totalRows: roundRecords.length,
+      tables: Object.keys(existingDbByTable).length,
+      byTable: existingDbByTable,
+    },
+    coreCoverage: review.coreCoverage,
+    reqCoverage: review.reqCoverage,
+  };
 }
 
 export function runMetricsCommand(params: {

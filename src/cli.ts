@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Command } from "commander";
 import { apiRequestCommand } from "./commands/api.js";
@@ -27,6 +28,7 @@ import { installSkill, runInit } from "./commands/init.js";
 import { renderCodexMcpConfig } from "./commands/mcp.js";
 import { runPreflight } from "./commands/preflight.js";
 import {
+  recordAddBatchCommand,
   recordAddCommand,
   recordListCommand,
   recordUnregisteredCommand,
@@ -42,6 +44,7 @@ import {
   runMetricsCommand,
   runNextRoundCommand,
   runPaceCommand,
+  runResumeCommand,
   runStartCommand,
   runStatusCommand,
 } from "./commands/run.js";
@@ -454,12 +457,50 @@ export function buildProgram(): Command {
       emitResult(
         res,
         (r) =>
-          `${r.live ? "Live" : "Logged"}: ${r.elapsedSec.toFixed(1)}s / ${r.targetSec}s · wall ${r.rawElapsedSec.toFixed(1)}s · ${r.action}${
+          `${r.live ? "Live" : "Logged"}${r.segments.length > 1 ? ` [seg ${r.segmentIndex}/${r.segments.length}]` : ""}: ${r.elapsedSec.toFixed(1)}s / ${r.targetSec}s · wall ${r.rawElapsedSec.toFixed(1)}s · ${r.action}${
             r.externalWaitSec > 0 ? ` (excluded external wait: ${r.externalWaitSec.toFixed(1)}s)` : ""
+          }${
+            r.segments.length > 1 ? ` · total active: ${r.totalActiveSec.toFixed(1)}s (inter-segment wait: ${r.interSegmentWaitSec.toFixed(1)}s)` : ""
           } · unaccounted in log: ${r.timeline.unaccountedSec.toFixed(1)}s` +
           (r.dbRecovery ? `\n  [DB] ${r.dbRecovery.message}` : "") +
           (r.reqCoverage ? `\n  ${coverageText(r.reqCoverage)}` : "") +
           (r.coreCoverage?.warning ? `\n  [WARN] ${r.coreCoverage.warning}` : ""),
+        g.json,
+      );
+    });
+
+  runCmd
+    .command("resume")
+    .description("Start a fresh timed follow-up segment on an existing round without contaminating pace with inter-turn idle wait")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .option("--target-min <n>", "Target budget minutes for this follow-up segment (5-120, default: 30)", "30")
+    .option("--note <text>", "Optional note describing follow-up scope")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = runResumeCommand({
+        ...g,
+        runId: opts.run,
+        round: opts.round,
+        targetMin: parseIntOpt(opts.targetMin, "--target-min"),
+        note: opts.note,
+      });
+      emitResult(
+        res,
+        (r) =>
+          [
+            `Resumed ${r.runId} ${r.round} (segment #${r.segmentIndex}, target ${r.targetMin}min${r.reopened ? ", reopened round" : ""})`,
+            `  Prior active: ${r.priorActiveMin}min | Inter-segment wait skipped: ${r.interSegmentWaitMin}min`,
+            `  Reusable finished cases (${r.reusableCases.length}): ${r.reusableCases.map((c) => `${c.id}(${c.status})`).join(", ") || "none"}`,
+            `  Remaining actionable cases (${r.remainingCases.length}):`,
+            ...r.remainingCases.slice(0, 12).map(
+              (c) => `    - [${c.scope}/${c.group}] ${c.id} (${c.status})${c.next ? ` -> ${c.next}` : ""}`,
+            ),
+            ...(r.remainingCases.length > 12 ? [`    ... (+${r.remainingCases.length - 12} more)`] : []),
+            `  Deferred / pending cases (${r.deferredCases.length}): ${r.deferredCases.map((c) => c.id).join(", ") || "none"}`,
+            `  Existing DB ledger: ${r.existingDbRecords.tables} table(s), ${r.existingDbRecords.totalRows} row(s)`,
+            ...(r.reqCoverage ? [`  ${coverageText(r.reqCoverage)}`] : []),
+          ].join("\n"),
         g.json,
       );
     });
@@ -626,7 +667,9 @@ export function buildProgram(): Command {
     .option("--title <title>", "Optional short scenario title")
     .option("--layer <layer>", "Optional layer (ui | api | db | other)")
     .option("--source <source>", "Independent expectation source (e.g. PRD §2.1 | EXP-xxx | 待确认)")
-    .option("--verified-reqs <list>", "Comma/ideographic-comma separated fully evidenced REQ IDs")
+    .option("--verified-reqs <list>", "Comma/ideographic-comma separated fully evidenced passed REQ IDs")
+    .option("--passed-reqs <list>", "Alias of --verified-reqs (fully evidenced passed REQ IDs)")
+    .option("--failed-reqs <list>", "Comma/ideographic-comma separated fully evidenced failed REQ IDs")
     .option("--partial-reqs <list>", "Comma/ideographic-comma separated partially evidenced REQ IDs")
     .option("--summary <text>", "Verified assertions and remaining gaps summary")
     .option("--evidence <label=path>", "Semantic evidence link (repeatable; e.g. '上传截图=evidence/R1/SC-01.png')", collectOption, [])
@@ -648,6 +691,8 @@ export function buildProgram(): Command {
         status: opts.status,
         source: opts.source,
         verifiedReqs: opts.verifiedReqs,
+        passedReqs: opts.passedReqs,
+        failedReqs: opts.failedReqs,
         partialReqs: opts.partialReqs,
         summary: opts.summary,
         evidence: opts.evidence,
@@ -750,9 +795,13 @@ export function buildProgram(): Command {
         process.stderr.write(`${JSON.stringify(res, null, 2)}\n`);
       } else if (res.pace && (res.pace.action !== "continue" || res.pace.dbRecovery)) {
         process.stderr.write(
-          `[selftest pace] ${res.pace.elapsedMin}/${res.pace.targetMin}min -> ${res.pace.action} (remaining ${res.pace.remainingMin}min${
+          `[selftest pace${res.pace.segmentIndex ? ` seg ${res.pace.segmentIndex}` : ""}] ${res.pace.elapsedMin}/${res.pace.targetMin}min -> ${res.pace.action} (remaining ${res.pace.remainingMin}min${
             res.pace.externalWaitMin > 0
               ? `, excluded external wait ${res.pace.externalWaitMin}min`
+              : ""
+          }${
+            res.pace.totalActiveMin !== undefined
+              ? `, total active ${res.pace.totalActiveMin}min`
               : ""
           })\n` +
           (res.pace.dbRecovery ? `[DB] ${res.pace.dbRecovery.message}\n` : "") +
@@ -822,6 +871,56 @@ export function buildProgram(): Command {
         res,
         (r) =>
           `Registered ${r.record.table}:${r.record.id} (${r.record.round}, total in round: ${r.totalRoundRecords})`,
+        g.json,
+      );
+    });
+
+  recordCmd
+    .command("add-batch")
+    .description("Atomically register multiple created record IDs in one write (via --table/--ids shortcut or --file/--stdin JSON)")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .option("--file <jsonPath>", "JSON file containing an array of records or { records: [...] }")
+    .option("--stdin", "Read batch JSON from stdin")
+    .option("--table <table>", "Table name (required for --ids shortcut, or default for JSON items)")
+    .option("--ids <csv>", "Comma-separated record IDs for single-table shortcut registration")
+    .option("--case <caseId>", "Test case ID (required for --ids shortcut, or default for JSON items)")
+    .option("--created-by <source>", "Origin (required for --ids shortcut, or default for JSON items)")
+    .option("--parent <table:id>", "Optional default parent pointer")
+    .option("--marker <text>", "Optional default marker note")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const ids = opts.ids
+        ? String(opts.ids)
+            .split(/[,\s]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
+      const rawJson = opts.stdin ? readFileSync(0, "utf8") : undefined;
+      const res = recordAddBatchCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        filePath: opts.file,
+        rawJson,
+        table: opts.table,
+        ids,
+        testCase: opts.case,
+        createdBy: opts.createdBy,
+        parent: opts.parent,
+        marker: opts.marker,
+      });
+      const tableSummary = Object.entries(res.byTable)
+        .map(([t, n]) => `${t}:${n}`)
+        .join(", ");
+      emitResult(
+        res,
+        (r) =>
+          `Batch registered ${r.added} record(s) (skipped ${r.skippedDuplicates} duplicate(s), round total: ${r.totalRoundRecords})${
+            tableSummary ? ` [${tableSummary}]` : ""
+          }`,
         g.json,
       );
     });
@@ -922,7 +1021,16 @@ export function buildProgram(): Command {
                 : ""
             }`,
             `  Cases: ${r.totalCases} | Pending Confirm (待确认): ${r.pendingConfirmCases.length}`,
-            ...(r.plan ? [`  Core (target ${r.plan.targetMin}m): ${r.plan.coreGroups.length} groups, ${r.plan.coreCasesCount} cases, ${r.plan.coreReqs.length} REQs mapped | Outside core: ${r.plan.outsideCoreReqs.join(", ") || "-"}`] : []),
+            ...(r.plan
+              ? [
+                  `  Core (target ${r.plan.targetMin}m, exec window ${r.plan.execWindowMin}m${
+                    r.plan.estimatedCoreMin !== undefined
+                      ? `, declared core sum ${r.plan.estimatedCoreMin}m`
+                      : ""
+                  }): ${r.plan.coreGroups.length} groups, ${r.plan.coreCasesCount} cases, ${r.plan.coreReqs.length}/${r.totalReqs} REQs in core budget`,
+                  `  Outside Core (${r.plan.outsideCoreReqs.length} REQs): conditional-only=${r.plan.conditionalOnlyReqs.length} (${r.plan.conditionalCasesCount} cases, requires remaining budget/resume), deferred/pending=${r.plan.deferredOnlyReqs.length} (${r.plan.deferredCasesCount + r.plan.pendingCasesCount} cases)`,
+                ]
+              : []),
             `  Dimensions: FUNC=${r.dimensionCounts.FUNC}, RULE=${r.dimensionCounts.RULE}, ERR=${r.dimensionCounts.ERR}, VIEW=${r.dimensionCounts.VIEW}, CONS=${r.dimensionCounts.CONS}`,
             ...r.errors.map((e) => `  [ERROR:${e.code}] ${e.message}`),
             ...r.warnings.map((w) => `  [WARN:${w.code}] ${w.message}`),

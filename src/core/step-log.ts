@@ -110,7 +110,7 @@ export function stepTimeline(entries: StepLogEntry[]): RoundMetrics["timeline"] 
   };
 }
 
-export const activityNames = ["start", "db", "db-down", "db-probe", "db-ready", "fixture", "recovery", "external", "analysis", "report"];
+export const activityNames = ["start", "resume", "db", "db-down", "db-probe", "db-ready", "fixture", "recovery", "external", "analysis", "report"];
 
 // DBHub lives in the agent's MCP session. Only explicit recovery events change this state.
 export function dbRecovery(entries: StepLogEntry[]) {
@@ -140,9 +140,25 @@ export function dbRecovery(entries: StepLogEntry[]) {
 
 export type PaceAction = "continue" | "core-only" | "report" | "over-limit";
 
+export interface PaceSegment {
+  index: number;
+  kind: "start" | "resume";
+  start: string;
+  end: string;
+  targetMin: number;
+  elapsedSec: number;
+  rawElapsedSec: number;
+  externalWaitSec: number;
+  remainingSec: number;
+  action: PaceAction;
+}
+
 export interface PaceHint {
   coreWarning?: string;
   dbRecovery?: ReturnType<typeof dbRecovery>;
+  segmentIndex?: number;
+  totalSegments?: number;
+  totalActiveMin?: number;
   elapsedMin: number;
   targetMin: number;
   remainingMin: number;
@@ -161,17 +177,43 @@ export interface ComputedPace {
   targetSec: number;
   remainingSec: number;
   action: PaceAction;
+  segmentIndex: number;
+  segments: PaceSegment[];
+  totalActiveSec: number;
+  interSegmentWaitSec: number;
   timeline: NonNullable<RoundMetrics["timeline"]>;
+}
+
+function extractTargetMinFromMarker(entry?: StepLogEntry): number | undefined {
+  const match = entry?.note?.match(/\btargetMin=(\d+)\b/);
+  if (!match?.[1]) return undefined;
+  const n = Number(match[1]);
+  return Number.isInteger(n) && n >= 5 && n <= 120 ? n : undefined;
 }
 
 export function extractTargetMinFromStartMarker(
   entries: StepLogEntry[],
 ): number | undefined {
-  const marker = entries.find((e) => e.kind === "cmd" && e.action === "start");
-  const match = marker?.note?.match(/\btargetMin=(\d+)\b/);
-  if (!match?.[1]) return undefined;
-  const n = Number(match[1]);
-  return Number.isInteger(n) && n >= 5 && n <= 120 ? n : undefined;
+  // Prefer the latest start/resume marker with an explicit targetMin, falling back to start
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const e = entries[i]!;
+    if (e.kind === "cmd" && (e.action === "resume" || e.action === "start")) {
+      const n = extractTargetMinFromMarker(e);
+      if (n !== undefined) return n;
+    }
+  }
+  return undefined;
+}
+
+function classifyPaceAction(elapsedSec: number, targetSec: number): PaceAction {
+  const overLimitSec = Math.max(50 * 60, targetSec);
+  return elapsedSec >= overLimitSec
+    ? "over-limit"
+    : elapsedSec >= targetSec * 0.8
+      ? "report"
+      : elapsedSec >= targetSec * 0.5
+        ? "core-only"
+        : "continue";
 }
 
 export function computeRoundPace(
@@ -181,45 +223,126 @@ export function computeRoundPace(
   const timeline = stepTimeline(entries);
   if (!timeline) return null;
 
-  const targetMin =
-    options.targetMin ?? extractTargetMinFromStartMarker(entries) ?? 30;
-  const marker = entries.find((e) => e.kind === "cmd" && e.action === "start");
-  const start = marker?.ts ?? timeline.firstStart;
-  const startMs = Date.parse(start);
-  const endMs = options.live
-    ? (options.nowMs ?? Date.now())
-    : Date.parse(timeline.lastEnd);
-  const rawElapsedSec = Math.max(0, endMs - startMs) / 1000;
-
   const external = mergeIntervals(
     entries.filter(e => e.kind === "cmd" && e.action === "external").map(stepInterval),
   );
-  const externalWaitMs = overlapMs(external, startMs, endMs);
-  const externalWaitSec = externalWaitMs / 1000;
-  const elapsedSec = Math.max(0, endMs - startMs - externalWaitMs) / 1000;
 
-  const targetSec = targetMin * 60;
-  const overLimitSec = Math.max(50 * 60, targetSec);
-  const action: PaceAction =
-    elapsedSec >= overLimitSec
-      ? "over-limit"
-      : elapsedSec >= targetSec * 0.8
-        ? "report"
-        : elapsedSec >= targetSec * 0.5
-          ? "core-only"
-          : "continue";
+  // Collect segment boundaries: first `start` (if present) + every `resume`
+  const markerIndices: Array<{ idx: number; kind: "start" | "resume"; entry: StepLogEntry }> = [];
+  let sawStart = false;
+  for (let i = 0; i < entries.length; i += 1) {
+    const e = entries[i]!;
+    if (e.kind !== "cmd") continue;
+    if (e.action === "start" && !sawStart) {
+      sawStart = true;
+      markerIndices.push({ idx: i, kind: "start", entry: e });
+    } else if (e.action === "resume") {
+      markerIndices.push({ idx: i, kind: "resume", entry: e });
+    }
+  }
+
+  const lastEndMs = options.live
+    ? (options.nowMs ?? Date.now())
+    : Date.parse(timeline.lastEnd);
+
+  const segments: PaceSegment[] = [];
+  if (markerIndices.length <= 1) {
+    const marker = markerIndices[0]?.entry;
+    const targetMin =
+      options.targetMin ?? extractTargetMinFromMarker(marker) ?? 30;
+    const start = marker?.ts ?? timeline.firstStart;
+    const startMs = Date.parse(start);
+    const endMs = Math.max(startMs, lastEndMs);
+    const rawElapsedSec = Math.max(0, endMs - startMs) / 1000;
+    const externalWaitMs = overlapMs(external, startMs, endMs);
+    const externalWaitSec = externalWaitMs / 1000;
+    const elapsedSec = Math.max(0, endMs - startMs - externalWaitMs) / 1000;
+    const targetSec = targetMin * 60;
+    segments.push({
+      index: 1,
+      kind: markerIndices[0]?.kind ?? "start",
+      start,
+      end: new Date(endMs).toISOString(),
+      targetMin,
+      elapsedSec,
+      rawElapsedSec,
+      externalWaitSec,
+      remainingSec: Math.max(0, targetSec - elapsedSec),
+      action: classifyPaceAction(elapsedSec, targetSec),
+    });
+  } else {
+    let prevTargetMin = 30;
+    for (let s = 0; s < markerIndices.length; s += 1) {
+      const cur = markerIndices[s]!;
+      const next = markerIndices[s + 1];
+      const isLast = !next;
+      const startMs = Date.parse(cur.entry.ts);
+      // For non-final segments, end at the last event before the next `resume` marker
+      let segEndMs = startMs;
+      if (isLast) {
+        segEndMs = Math.max(startMs, lastEndMs);
+      } else {
+        for (let j = cur.idx; j < next.idx; j += 1) {
+          const iv = stepInterval(entries[j]!);
+          if (Number.isFinite(iv.end)) {
+            segEndMs = Math.max(segEndMs, iv.end);
+          }
+        }
+      }
+      const markerTarget = extractTargetMinFromMarker(cur.entry);
+      const targetMin = isLast
+        ? (options.targetMin ?? markerTarget ?? prevTargetMin)
+        : (markerTarget ?? prevTargetMin);
+      prevTargetMin = targetMin;
+
+      const rawElapsedSec = Math.max(0, segEndMs - startMs) / 1000;
+      const externalWaitMs = overlapMs(external, startMs, segEndMs);
+      const externalWaitSec = externalWaitMs / 1000;
+      const elapsedSec = Math.max(0, segEndMs - startMs - externalWaitMs) / 1000;
+      const targetSec = targetMin * 60;
+      segments.push({
+        index: s + 1,
+        kind: cur.kind,
+        start: cur.entry.ts,
+        end: new Date(segEndMs).toISOString(),
+        targetMin,
+        elapsedSec,
+        rawElapsedSec,
+        externalWaitSec,
+        remainingSec: Math.max(0, targetSec - elapsedSec),
+        action: classifyPaceAction(elapsedSec, targetSec),
+      });
+    }
+  }
+
+  let interSegmentWaitSec = 0;
+  for (let i = 1; i < segments.length; i += 1) {
+    const prevEnd = Date.parse(segments[i - 1]!.end);
+    const curStart = Date.parse(segments[i]!.start);
+    if (Number.isFinite(prevEnd) && Number.isFinite(curStart) && curStart > prevEnd) {
+      interSegmentWaitSec += (curStart - prevEnd) / 1000;
+    }
+  }
+
+  const totalActiveSec = segments.reduce((sum, seg) => sum + seg.elapsedSec, 0);
+  const active = segments[segments.length - 1]!;
+  const targetSec = active.targetMin * 60;
 
   return {
     live: options.live,
     dbRecovery: dbRecovery(entries),
-    start,
-    targetMin,
-    elapsedSec,
-    rawElapsedSec,
-    externalWaitSec,
+    start: active.start,
+    targetMin: active.targetMin,
+    elapsedSec: active.elapsedSec,
+    rawElapsedSec: active.rawElapsedSec,
+    externalWaitSec: active.externalWaitSec,
     targetSec,
-    remainingSec: Math.max(0, targetSec - elapsedSec),
-    action,
+    remainingSec: active.remainingSec,
+    action: active.action,
+    segmentIndex: active.index,
+    segments,
+    totalActiveSec,
+    interSegmentWaitSec,
     timeline,
   };
 }
@@ -236,6 +359,13 @@ export function buildPaceHint(pace: ComputedPace, runDir: string, round: string)
   return {
     dbRecovery: pace.dbRecovery,
     coreWarning,
+    ...(pace.segments.length > 1
+      ? {
+          segmentIndex: pace.segmentIndex,
+          totalSegments: pace.segments.length,
+          totalActiveMin: Number((pace.totalActiveSec / 60).toFixed(1)),
+        }
+      : {}),
     elapsedMin: Number((pace.elapsedSec / 60).toFixed(1)),
     targetMin: pace.targetMin,
     remainingMin: Number((pace.remainingSec / 60).toFixed(1)),

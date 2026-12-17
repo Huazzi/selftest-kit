@@ -45,6 +45,8 @@ export function runRecordCaseCommand(params: {
   status: string;
   source?: string;
   verifiedReqs?: string;
+  passedReqs?: string;
+  failedReqs?: string;
   partialReqs?: string;
   summary?: string;
   evidence?: string[];
@@ -81,14 +83,25 @@ export function runRecordCaseCommand(params: {
     );
   }
 
+  const mergedVerified =
+    params.verifiedReqs !== undefined || params.passedReqs !== undefined
+      ? [
+          ...new Set([
+            ...(splitCsvIds(params.verifiedReqs) ?? []),
+            ...(splitCsvIds(params.passedReqs) ?? []),
+          ]),
+        ]
+      : undefined;
+
   const item: StoredCaseResult = {
     id: params.id.trim(),
     ...(params.title?.trim() ? { title: params.title.trim() } : {}),
     ...(params.layer?.trim() ? { layer: params.layer.trim() } : {}),
     status,
     ...(params.source?.trim() ? { expectationSource: params.source.trim() } : {}),
-    ...(params.verifiedReqs !== undefined
-      ? { verifiedReqs: splitCsvIds(params.verifiedReqs) ?? [] }
+    ...(mergedVerified !== undefined ? { verifiedReqs: mergedVerified } : {}),
+    ...(params.failedReqs !== undefined
+      ? { failedReqs: splitCsvIds(params.failedReqs) ?? [] }
       : {}),
     ...(params.partialReqs !== undefined
       ? { partialReqs: splitCsvIds(params.partialReqs) ?? [] }
@@ -238,6 +251,7 @@ export function reportRenderCommand(params: {
               : charterLint?.caseReqs?.[shortId]) ?? [];
           const dims = sc?.dimensions ?? [];
           const verified = row.verifiedReqs ?? sc?.verifiedReqs ?? [];
+          const failed = row.failedReqs ?? sc?.failedReqs ?? [];
           const partial = row.partialReqs ?? sc?.partialReqs ?? [];
           const evLinks =
             row.evidenceLinks.length > 0
@@ -245,9 +259,9 @@ export function reportRenderCommand(params: {
                   .map((e) => `[${e.label}](${e.target})`)
                   .join("、")
               : "—";
-          return `| ${escapeCell(row.caseId)} | ${escapeCell(mappedReqs.join("、"))} | ${escapeCell(dims.join(", "))} | ${escapeCell(row.expectationSource ?? sc?.expectationSource ?? "")} | ${escapeCell(row.result)} | ${escapeCell(row.summary)} | ${escapeCell(verified.join("、"))} | ${escapeCell(partial.join("、"))} | ${evLinks} |`;
+          return `| ${escapeCell(row.caseId)} | ${escapeCell(mappedReqs.join("、"))} | ${escapeCell(dims.join(", "))} | ${escapeCell(row.expectationSource ?? sc?.expectationSource ?? "")} | ${escapeCell(row.result)} | ${escapeCell(row.summary)} | ${escapeCell(verified.join("、"))} | ${escapeCell(failed.join("、"))} | ${escapeCell(partial.join("、"))} | ${evLinks} |`;
         })
-      : ["| — | — | — | — | 未执行 | 尚未通过 `selftest run case` 录入场景结果 | — | — | — |"];
+      : ["| — | — | — | — | 未执行 | 尚未通过 `selftest run case` 录入场景结果 | — | — | — | — |"];
 
   const dbTableRowsMd =
     recordsByTable.size > 0
@@ -258,7 +272,9 @@ export function reportRenderCommand(params: {
       : ["| — | 0 | 无 |"];
 
   const timingSummaryLine = pace
-    ? `目标 ${pace.targetMin} 分钟 ｜ 确认后墙钟 ${(pace.rawElapsedSec / 60).toFixed(1)} 分钟 ｜ 有效执行 ${(pace.elapsedSec / 60).toFixed(1)} 分钟（扣除外部等待 ${(pace.externalWaitSec / 60).toFixed(1)} 分钟）｜ UI 步骤 ${stepSummary?.uiStepsTotal ?? 0}（失败 ${stepSummary?.uiStepsFailed ?? 0}）｜ API 请求 ${stepSummary?.apiStepsTotal ?? 0}（失败 ${stepSummary?.apiStepsFailed ?? 0}）`
+    ? pace.segments.length > 1
+      ? `共 ${pace.segments.length} 段执行（当前段目标 ${pace.targetMin} 分钟）｜ 累计有效执行 ${(pace.totalActiveSec / 60).toFixed(1)} 分钟（${pace.segments.map((s) => `段${s.index} ${(s.elapsedSec / 60).toFixed(1)}m`).join(" + ")}；段间等待 ${(pace.interSegmentWaitSec / 60).toFixed(1)} 分钟）｜ UI 步骤 ${stepSummary?.uiStepsTotal ?? 0}（失败 ${stepSummary?.uiStepsFailed ?? 0}）｜ API 请求 ${stepSummary?.apiStepsTotal ?? 0}（失败 ${stepSummary?.apiStepsFailed ?? 0}）`
+      : `目标 ${pace.targetMin} 分钟 ｜ 确认后墙钟 ${(pace.rawElapsedSec / 60).toFixed(1)} 分钟 ｜ 有效执行 ${(pace.elapsedSec / 60).toFixed(1)} 分钟（扣除外部等待 ${(pace.externalWaitSec / 60).toFixed(1)} 分钟）｜ UI 步骤 ${stepSummary?.uiStepsTotal ?? 0}（失败 ${stepSummary?.uiStepsFailed ?? 0}）｜ API 请求 ${stepSummary?.apiStepsTotal ?? 0}（失败 ${stepSummary?.apiStepsFailed ?? 0}）`
     : "未采集步骤日志（step-log 不存在）";
 
   const detailsMarkdown = [
@@ -274,8 +290,8 @@ export function reportRenderCommand(params: {
       params.round +
       ".md#3-待补验证)。",
     "",
-    "| 场景 / 用例 | 对应需求点 | 维度标签 | 预期来源（PRD / EXP） | 结果 | 已验证断言与剩余缺口 | 完整验证REQ | 部分验证REQ | 证据 |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    "| 场景 / 用例 | 对应需求点 | 维度标签 | 预期来源（PRD / EXP） | 结果 | 已验证断言与剩余缺口 | 完整通过REQ | 失败REQ | 部分验证REQ | 证据 |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ...matrixRowsMd,
     "",
     "## 2. 接口与数据对账明细",
@@ -313,16 +329,18 @@ export function reportRenderCommand(params: {
   const reqSummaryDetail = (() => {
     if (!reqCov) return "未在 charter.md 检测到 REQ 列表";
     const active = reqCov.verified ?? reqCov.validVerified;
-    const verifiedIds = active?.ids ?? [];
+    const passedIds = active?.passedIds ?? active?.ids ?? [];
+    const failedIds = active?.failedIds ?? [];
     const partialIds = active?.partialIds ?? [];
-    const coveredSet = new Set([...verifiedIds, ...partialIds]);
+    const coveredSet = new Set([...passedIds, ...failedIds, ...partialIds]);
     const allDefined = charterLint
       ? [...charterLint.coveredReqs, ...charterLint.uncoveredReqs]
       : [];
     const unverifiedIds = allDefined.filter((id) => !coveredSet.has(id));
     const parts = [
       reqCoverageLine,
-      verifiedIds.length > 0 ? `完整验证：${verifiedIds.join("、")}` : "完整验证：无",
+      passedIds.length > 0 ? `完整通过：${passedIds.join("、")}` : "完整通过：无",
+      failedIds.length > 0 ? `已证实失败：${failedIds.join("、")}` : "",
       partialIds.length > 0 ? `部分验证：${partialIds.join("、")}` : "",
       unverifiedIds.length > 0 ? `未覆盖：${unverifiedIds.join("、")}` : "",
     ].filter(Boolean);

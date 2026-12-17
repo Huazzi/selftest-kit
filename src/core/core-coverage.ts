@@ -23,14 +23,14 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
   const total = charter.totalReqs;
   if (!total) return;
   const rate = (count: number) => ({ count, percent: Math.round(1000 * count / total) / 10 });
-  const full = new Set<string>(), partial = new Set<string>(), seen = new Set<string>();
+  const passed = new Set<string>(), failed = new Set<string>(), partial = new Set<string>(), seen = new Set<string>();
   const issues: string[] = [];
-  const annotated = rows.some(r => r.verifiedReqs || r.partialReqs);
+  const annotated = rows.some(r => r.verifiedReqs || r.failedReqs || r.partialReqs);
   if (annotated) for (const row of rows) {
     const id = row.caseId.split(/\s+/)[0]!;
     const mapped = charter.caseReqs?.[id] ?? [];
-    const complete = row.verifiedReqs ?? [], some = row.partialReqs ?? [];
-    const claims = [...complete, ...some];
+    const complete = row.verifiedReqs ?? [], bad = row.failedReqs ?? [], some = row.partialReqs ?? [];
+    const claims = [...complete, ...bad, ...some];
     const tested = ["pass", "fail", "partial"].includes(row.normalizedStatus);
     if (seen.has(id)) issues.push(id + " 用例重复");
     seen.add(id);
@@ -38,18 +38,36 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
       if (tested && mapped.length) issues.push(id + " 缺少已验证 REQ 标注");
       continue;
     }
+    const overlap =
+      some.some(req => complete.includes(req) || bad.includes(req)) ||
+      bad.some(req => complete.includes(req));
     if (!tested || !row.evidenceLinks.some(link => hasLocalEvidence(realpathSync(runDir), link.target))) {
       issues.push(id + " 的 REQ 标注缺少有效结果或本地证据");
-    } else if (claims.some(req => !mapped.includes(req)) || some.some(req => complete.includes(req))) {
-      issues.push(id + " 的 REQ 标注与清单不符或完整与部分重复");
+    } else if (row.normalizedStatus === "pass" && bad.length > 0) {
+      issues.push(id + " 标为通过但存在失败 REQ 标注");
+    } else if (claims.some(req => !mapped.includes(req)) || overlap) {
+      issues.push(id + " 的 REQ 标注与清单不符或完整/失败/部分重复");
     } else {
-      complete.forEach(req => full.add(req));
+      complete.forEach(req => passed.add(req));
+      bad.forEach(req => failed.add(req));
       some.forEach(req => partial.add(req));
     }
   }
-  full.forEach(req => partial.delete(req));
+  // Priority across scenarios: failed > passed > partial (a confirmed failure cannot be washed away by another scenario passing)
+  failed.forEach(req => {
+    passed.delete(req);
+    partial.delete(req);
+  });
+  passed.forEach(req => partial.delete(req));
+  const full = [...passed, ...failed];
   const validVerified = annotated
-    ? { ...rate(full.size), ids: [...full], partialIds: [...partial] }
+    ? {
+        ...rate(full.length),
+        ids: full,
+        passedIds: [...passed],
+        failedIds: [...failed],
+        partialIds: [...partial],
+      }
     : null;
   return {
     total, planned: rate(charter.coveredReqs.length),
@@ -63,13 +81,17 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
 export function coverageText(c: ReturnType<typeof requirementCoverage>) {
   if (!c) return "";
   const show = (v: typeof c.planned | null) => v ? v.count + "/" + c.total + " (" + v.percent + "%)" : "未标注";
+  const summary = c.verified ?? c.validVerified;
+  const passFailSuffix =
+    summary && summary.failedIds.length > 0
+      ? `（通过 ${summary.passedIds.length} / 失败 ${summary.failedIds.length}）`
+      : "";
   const actual = c.issues.length
-    ? (c.validVerified ? show(c.validVerified) + "（含 " + c.issues.length + " 项标注异常）" : "标注无效")
-    : show(c.verified);
-  const partialSummary = c.verified ?? c.validVerified;
+    ? (c.validVerified ? show(c.validVerified) + passFailSuffix + "（含 " + c.issues.length + " 项标注异常）" : "标注无效")
+    : show(c.verified) + passFailSuffix;
   return "REQ 计划 " + show(c.planned) + " · 核心计划 " + show(c.corePlanned) +
     " · 实际完整验证 " + actual +
-    (partialSummary ? " · 部分验证 " + partialSummary.partialIds.length : "");
+    (summary ? " · 部分验证 " + summary.partialIds.length : "");
 }
 
 // Compare the plan against reported results, never against command exit codes.
