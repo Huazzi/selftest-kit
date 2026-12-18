@@ -467,6 +467,15 @@ export async function runPreflight(params: {
   // 5. UI driver & auth state checks (only if ui requested)
   let driver: BrowserDriver | undefined;
   if (params.capabilities.includes("ui")) {
+    if ((config.browser.loading_mask_selectors ?? []).length === 0) {
+      checks.push({
+        name: "browser.loading_mask_selectors",
+        ok: true,
+        warning: true,
+        detail:
+          'browser.loading_mask_selectors 未配置（当前为空）。建议在 selftest/config.yaml 填入项目框架加载遮罩选择器（如 [".arco-spin-mask", ".el-loading-mask", ".ant-spin-spinning"]），避免 wait-ready/act 在遮罩消失前过早截图。',
+      });
+    }
     if (params.driverOverride) {
       const parsed = BrowserDriverSchema.safeParse(params.driverOverride);
       if (!parsed.success) {

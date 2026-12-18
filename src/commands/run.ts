@@ -112,6 +112,8 @@ export function runStartCommand(params: {
   slug: string;
   title?: string;
   branch?: string;
+  targetRef?: string;
+  deployedVersion?: string;
   driver?: string;
   prdPaths?: string[];
 }) {
@@ -137,6 +139,8 @@ export function runStartCommand(params: {
     commit: gitMeta.commit,
     repos: gitMeta.repos,
     repoCommits: gitMeta.repoCommits,
+    targetRef: params.targetRef?.trim() || undefined,
+    deployedVersion: params.deployedVersion?.trim() || undefined,
     env: deriveEnvLabel(loaded.config.env),
     browserDriver,
     prdFingerprints,
@@ -148,6 +152,8 @@ export function runNextRoundCommand(params: {
   configPath?: string;
   workspaceRoot?: string;
   runId: string;
+  targetRef?: string;
+  deployedVersion?: string;
   driver?: string;
   prdPaths?: string[];
 }) {
@@ -168,6 +174,8 @@ export function runNextRoundCommand(params: {
     runId: params.runId,
     commit: gitMeta.commit,
     repoCommits: gitMeta.repoCommits,
+    targetRef: params.targetRef?.trim() || undefined,
+    deployedVersion: params.deployedVersion?.trim() || undefined,
     browserDriver,
     prdFingerprints,
   });
@@ -217,6 +225,7 @@ export interface ResumeWorkItem {
   scope: string;
   group: string;
   status: string;
+  pendingAssertions?: string[];
   next?: string;
   reason?: string;
 }
@@ -287,8 +296,16 @@ export function runResumeCommand(params: {
     seenIds.add(planned.id);
     const rec = storedById.get(planned.id);
     const status = rec?.status ?? "未执行";
+    const openChecks = (rec?.checks ?? [])
+      .filter((chk) => chk.status === "pending" || chk.status === "blocked")
+      .map((chk) => chk.text);
+    const hasRemainingWorkOnFail =
+      status === "失败" &&
+      (openChecks.length > 0 ||
+        Boolean(rec?.followUp) ||
+        (rec?.partialReqs?.length ?? 0) > 0);
     if (planned.scope === "暂缓" || planned.scope === "待确认") {
-      if (status === "通过" || status === "失败") {
+      if ((status === "通过" || status === "失败") && !hasRemainingWorkOnFail) {
         reusableCases.push({ id: planned.id, status });
       } else {
         deferredCases.push({
@@ -296,20 +313,24 @@ export function runResumeCommand(params: {
           scope: planned.scope,
           group: planned.group,
           status,
+          ...(openChecks.length > 0 ? { pendingAssertions: openChecks } : {}),
           reason: rec?.followUp?.reason ?? planned.condition,
         });
       }
       continue;
     }
-    if (status === "通过" || status === "失败") {
+    if ((status === "通过" || status === "失败") && !hasRemainingWorkOnFail && openChecks.length === 0) {
       reusableCases.push({ id: planned.id, status });
     } else {
       remainingCases.push({
         id: planned.id,
         scope: planned.scope,
         group: planned.group,
-        status,
-        next: rec?.followUp?.next,
+        status: hasRemainingWorkOnFail ? "失败(待补独立分支)" : status,
+        ...(openChecks.length > 0 ? { pendingAssertions: openChecks } : {}),
+        next:
+          rec?.followUp?.next ??
+          (openChecks.length > 0 ? `补齐断言：${openChecks.join("、")}` : undefined),
         reason: rec?.followUp?.reason,
       });
     }
@@ -317,7 +338,15 @@ export function runResumeCommand(params: {
 
   for (const rec of stored.cases) {
     if (seenIds.has(rec.id)) continue;
-    if (rec.status === "通过" || rec.status === "失败") {
+    const openChecks = (rec.checks ?? [])
+      .filter((chk) => chk.status === "pending" || chk.status === "blocked")
+      .map((chk) => chk.text);
+    const hasRemainingWorkOnFail =
+      rec.status === "失败" &&
+      (openChecks.length > 0 ||
+        Boolean(rec.followUp) ||
+        (rec.partialReqs?.length ?? 0) > 0);
+    if ((rec.status === "通过" || rec.status === "失败") && !hasRemainingWorkOnFail && openChecks.length === 0) {
       reusableCases.push({ id: rec.id, status: rec.status });
     } else if (rec.status === "待确认") {
       deferredCases.push({
@@ -332,8 +361,11 @@ export function runResumeCommand(params: {
         id: rec.id,
         scope: "其他",
         group: "—",
-        status: rec.status,
-        next: rec.followUp?.next,
+        status: hasRemainingWorkOnFail ? "失败(待补独立分支)" : rec.status,
+        ...(openChecks.length > 0 ? { pendingAssertions: openChecks } : {}),
+        next:
+          rec.followUp?.next ??
+          (openChecks.length > 0 ? `补齐断言：${openChecks.join("、")}` : undefined),
         reason: rec.followUp?.reason,
       });
     }
@@ -343,7 +375,8 @@ export function runResumeCommand(params: {
     const pa = scopePriority[a.scope] ?? 2;
     const pb = scopePriority[b.scope] ?? 2;
     if (pa !== pb) return pa - pb;
-    const statusOrder = (s: string) => (s === "部分覆盖" ? 0 : s === "阻塞" ? 1 : 2);
+    const statusOrder = (s: string) =>
+      s.startsWith("失败") ? 0 : s === "部分覆盖" ? 1 : s === "阻塞" ? 2 : 3;
     return statusOrder(a.status) - statusOrder(b.status) || a.id.localeCompare(b.id);
   });
 

@@ -1,8 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  type CaseAssertion,
+  deriveCaseReqsFromChecks,
+  deriveCaseStatusFromChecks,
   loadCaseResultsFile,
   normalizeCanonicalCaseStatus,
+  parseCheckSpec,
   parseEvidenceSpecs,
   type StoredCaseResult,
   upsertCaseResult,
@@ -42,8 +46,12 @@ export function runRecordCaseCommand(params: {
   id: string;
   title?: string;
   layer?: string;
-  status: string;
+  dimensions?: string;
+  status?: string;
   source?: string;
+  plan?: string;
+  checks?: string[];
+  reqs?: string;
   verifiedReqs?: string;
   passedReqs?: string;
   failedReqs?: string;
@@ -66,7 +74,20 @@ export function runRecordCaseCommand(params: {
     throw new CliError(`Round "${params.round}" not found in run ${params.runId}.`, 2);
   }
 
-  const status = normalizeCanonicalCaseStatus(params.status);
+  const caseId = params.id.trim();
+  const existingFile = loadCaseResultsFile(runDir, params.round);
+  const existing = existingFile.cases.find((c) => c.id === caseId);
+
+  const hasPlanOrChecks = Boolean(
+    params.plan?.trim() || (params.checks && params.checks.length > 0),
+  );
+  if (!params.status && !hasPlanOrChecks && !existing) {
+    throw new CliError(
+      "Provide --status or use assertion-driven --plan / --check to auto-derive scenario status.",
+      2,
+    );
+  }
+
   const hasAnyFollowUp = Boolean(
     params.reason || params.owner || params.next || params.done,
   );
@@ -83,31 +104,150 @@ export function runRecordCaseCommand(params: {
     );
   }
 
-  const mergedVerified =
-    params.verifiedReqs !== undefined || params.passedReqs !== undefined
+  const newEvidence = parseEvidenceSpecs(params.evidence ?? [], params.round, runDir);
+  const boundReqs = splitCsvIds(params.reqs);
+
+  // Merge assertions (--plan declares pending assertions; --check updates/inserts status)
+  let mergedChecks: CaseAssertion[] | undefined = existing?.checks
+    ? existing.checks.map((c) => ({ ...c }))
+    : undefined;
+
+  if (params.plan?.trim()) {
+    mergedChecks = mergedChecks ?? [];
+    const plannedTexts = params.plan
+      .split(/[;；\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const text of plannedTexts) {
+      const found = mergedChecks.find((c) => c.text === text);
+      if (!found) {
+        mergedChecks.push({
+          text,
+          status: "pending",
+          ...(boundReqs && boundReqs.length > 0 ? { reqs: boundReqs } : {}),
+        });
+      } else if (boundReqs && boundReqs.length > 0) {
+        found.reqs = [...new Set([...(found.reqs ?? []), ...boundReqs])];
+      }
+    }
+  }
+
+  if (params.checks && params.checks.length > 0) {
+    mergedChecks = mergedChecks ?? [];
+    for (const rawCheck of params.checks) {
+      const parsed = parseCheckSpec(rawCheck);
+      const found = mergedChecks.find((c) => c.text === parsed.text);
+      if (found) {
+        found.status = parsed.status;
+        if (boundReqs && boundReqs.length > 0) {
+          found.reqs = [...new Set([...(found.reqs ?? []), ...boundReqs])];
+        }
+        if (newEvidence.length > 0) {
+          const evMap = new Map((found.evidence ?? []).map((e) => [e.path, e]));
+          for (const ev of newEvidence) evMap.set(ev.path, ev);
+          found.evidence = [...evMap.values()];
+        }
+      } else {
+        mergedChecks.push({
+          text: parsed.text,
+          status: parsed.status,
+          ...(boundReqs && boundReqs.length > 0 ? { reqs: boundReqs } : {}),
+          ...(newEvidence.length > 0 ? { evidence: newEvidence } : {}),
+        });
+      }
+    }
+  }
+
+  // Merge scenario-level evidence incrementally when using --plan/--check
+  const finalEvidence = (() => {
+    if (hasPlanOrChecks && existing?.evidence?.length) {
+      const evMap = new Map(existing.evidence.map((e) => [e.path, e]));
+      for (const ev of newEvidence) evMap.set(ev.path, ev);
+      return [...evMap.values()];
+    }
+    return newEvidence.length > 0 ? newEvidence : (existing?.evidence ?? []);
+  })();
+
+  // Auto-derive status from assertions when --plan/--check is active and --status not explicitly forced
+  const status = params.status
+    ? normalizeCanonicalCaseStatus(params.status)
+    : mergedChecks && mergedChecks.length > 0
+      ? deriveCaseStatusFromChecks(mergedChecks)
+      : existing!.status;
+
+  // Auto-derive REQ coverage from assertions unless explicitly overridden
+  const derivedReqs =
+    mergedChecks && mergedChecks.length > 0
+      ? deriveCaseReqsFromChecks(mergedChecks)
+      : null;
+
+  const hasExplicitReqFlags =
+    params.verifiedReqs !== undefined ||
+    params.passedReqs !== undefined ||
+    params.failedReqs !== undefined ||
+    params.partialReqs !== undefined;
+
+  const mergedVerified = hasExplicitReqFlags
+    ? params.verifiedReqs !== undefined || params.passedReqs !== undefined
       ? [
           ...new Set([
             ...(splitCsvIds(params.verifiedReqs) ?? []),
             ...(splitCsvIds(params.passedReqs) ?? []),
           ]),
         ]
-      : undefined;
+      : undefined
+    : derivedReqs?.hasReqBindings
+      ? derivedReqs.verifiedReqs
+      : existing?.verifiedReqs;
+
+  const mergedFailed = hasExplicitReqFlags
+    ? params.failedReqs !== undefined
+      ? splitCsvIds(params.failedReqs) ?? []
+      : undefined
+    : derivedReqs?.hasReqBindings
+      ? derivedReqs.failedReqs
+      : existing?.failedReqs;
+
+  const mergedPartial = hasExplicitReqFlags
+    ? params.partialReqs !== undefined
+      ? splitCsvIds(params.partialReqs) ?? []
+      : undefined
+    : derivedReqs?.hasReqBindings
+      ? derivedReqs.partialReqs
+      : existing?.partialReqs;
+
+  const dims = params.dimensions !== undefined
+    ? splitCsvIds(params.dimensions)
+    : existing?.dimensions;
 
   const item: StoredCaseResult = {
-    id: params.id.trim(),
-    ...(params.title?.trim() ? { title: params.title.trim() } : {}),
-    ...(params.layer?.trim() ? { layer: params.layer.trim() } : {}),
+    id: caseId,
+    ...(params.title?.trim()
+      ? { title: params.title.trim() }
+      : existing?.title
+        ? { title: existing.title }
+        : {}),
+    ...(params.layer?.trim()
+      ? { layer: params.layer.trim() }
+      : existing?.layer
+        ? { layer: existing.layer }
+        : {}),
+    ...(dims && dims.length > 0 ? { dimensions: dims } : {}),
     status,
-    ...(params.source?.trim() ? { expectationSource: params.source.trim() } : {}),
+    ...(params.source?.trim()
+      ? { expectationSource: params.source.trim() }
+      : existing?.expectationSource
+        ? { expectationSource: existing.expectationSource }
+        : {}),
     ...(mergedVerified !== undefined ? { verifiedReqs: mergedVerified } : {}),
-    ...(params.failedReqs !== undefined
-      ? { failedReqs: splitCsvIds(params.failedReqs) ?? [] }
-      : {}),
-    ...(params.partialReqs !== undefined
-      ? { partialReqs: splitCsvIds(params.partialReqs) ?? [] }
-      : {}),
-    actualAndGaps: (params.summary ?? "").trim(),
-    evidence: parseEvidenceSpecs(params.evidence ?? [], params.round, runDir),
+    ...(mergedFailed !== undefined ? { failedReqs: mergedFailed } : {}),
+    ...(mergedPartial !== undefined ? { partialReqs: mergedPartial } : {}),
+    ...(mergedChecks && mergedChecks.length > 0 ? { checks: mergedChecks } : {}),
+    actualAndGaps:
+      params.summary !== undefined
+        ? params.summary.trim()
+        : (existing?.actualAndGaps ?? ""),
+    evidence: finalEvidence,
     ...(hasAnyFollowUp
       ? {
           followUp: {
@@ -117,7 +257,9 @@ export function runRecordCaseCommand(params: {
             done: params.done!.trim(),
           },
         }
-      : {}),
+      : existing?.followUp
+        ? { followUp: existing.followUp }
+        : {}),
   };
 
   const saved = upsertCaseResult(runDir, params.round, item);
@@ -132,7 +274,56 @@ export function runRecordCaseCommand(params: {
     item,
     coreCoverage: review.coreCoverage,
     reqCoverage: review.reqCoverage,
+    assertionCoverage: review.assertionCoverage,
   };
+}
+
+function isPlaceholderNarrative(body: string): boolean {
+  const trimmed = body.trim();
+  if (!trimmed) return true;
+  return /<(?:请用|存在失败场景|按需补充|待补充|填写)/.test(trimmed);
+}
+
+/**
+ * Extracts user-authored narrative blocks between paired anchors
+ * `<!-- selftest:narrative:<name>:start -->` ... `<!-- selftest:narrative:<name>:end -->`
+ * (or legacy single anchor `<!-- selftest:narrative:<name> -->` up to the next `## ` heading).
+ */
+export function extractNarrativeBlocks(markdown: string | null): Record<string, string> {
+  if (!markdown) return {};
+  const blocks: Record<string, string> = {};
+  const pairedRe =
+    /<!--\s*selftest:narrative:([a-z0-9_-]+):start\s*-->\r?\n([\s\S]*?)\r?\n<!--\s*selftest:narrative:\1:end\s*-->/gi;
+  let m: RegExpExecArray | null;
+  while ((m = pairedRe.exec(markdown)) !== null) {
+    const name = m[1]!;
+    const body = m[2]!.trim();
+    if (body && !isPlaceholderNarrative(body)) {
+      blocks[name] = body;
+    }
+  }
+  // Fallback for legacy single-tag anchors without `:start`/`:end`
+  const legacyRe = /<!--\s*selftest:narrative:([a-z0-9_-]+)\s*-->\r?\n([\s\S]*?)(?=\r?\n##\s|$)/gi;
+  while ((m = legacyRe.exec(markdown)) !== null) {
+    const name = m[1]!;
+    if (blocks[name]) continue;
+    // Legacy verdict block had mixed auto lines below `- **直接理由**：`; only preserve whole block for defects/api-db/ui-view
+    if (name === "verdict") continue;
+    const body = m[2]!.trim();
+    if (body && !isPlaceholderNarrative(body)) {
+      blocks[name] = body;
+    }
+  }
+  return blocks;
+}
+
+function wrapNarrative(name: string, preserved: Record<string, string>, fallback: string): string[] {
+  const body = preserved[name] ?? fallback;
+  return [
+    `<!-- selftest:narrative:${name}:start -->`,
+    body,
+    `<!-- selftest:narrative:${name}:end -->`,
+  ];
 }
 
 function escapeCell(s: string): string {
@@ -202,15 +393,19 @@ export function reportRenderCommand(params: {
   const stored = loadCaseResultsFile(runDir, params.round);
   const reportPath = join(runDir, `report-${params.round}.md`);
   const detailsPath = join(runDir, `details-${params.round}.md`);
+  const existingDetailsMd = existsSync(detailsPath)
+    ? readFileSync(detailsPath, "utf8")
+    : null;
+  const existingReportMd = existsSync(reportPath)
+    ? readFileSync(reportPath, "utf8")
+    : null;
+  const preservedDetails = extractNarrativeBlocks(existingDetailsMd);
+  const preservedReport = extractNarrativeBlocks(existingReportMd);
   const resolved = resolveCoverageMatrix({
     runDir,
     roundName: params.round,
-    detailsMarkdown: existsSync(detailsPath)
-      ? readFileSync(detailsPath, "utf8")
-      : null,
-    reportMarkdown: existsSync(reportPath)
-      ? readFileSync(reportPath, "utf8")
-      : null,
+    detailsMarkdown: existingDetailsMd,
+    reportMarkdown: existingReportMd,
   });
 
   const counts = resolved.counts;
@@ -245,21 +440,47 @@ export function reportRenderCommand(params: {
       ? resolved.rows.map((row) => {
           const shortId = row.caseId.split(/\s+/)[0]!;
           const sc = storedById.get(shortId);
+          const meta = charterLint?.caseMeta?.[shortId];
           const mappedReqs =
             (sc?.mappedReqs?.length
               ? sc.mappedReqs
               : charterLint?.caseReqs?.[shortId]) ?? [];
-          const dims = sc?.dimensions ?? [];
+          const dims = sc?.dimensions?.length
+            ? sc.dimensions
+            : (meta?.dimensions ?? []);
+          const expSource =
+            row.expectationSource ??
+            sc?.expectationSource ??
+            meta?.expectationSource ??
+            "";
           const verified = row.verifiedReqs ?? sc?.verifiedReqs ?? [];
           const failed = row.failedReqs ?? sc?.failedReqs ?? [];
           const partial = row.partialReqs ?? sc?.partialReqs ?? [];
+          const checks = sc?.checks ?? row.checks ?? [];
+          const checkSummary =
+            checks.length > 0
+              ? (() => {
+                  const p = checks.filter((c) => c.status === "pass").map((c) => c.text);
+                  const f = checks.filter((c) => c.status === "fail").map((c) => c.text);
+                  const o = checks
+                    .filter((c) => c.status === "pending" || c.status === "blocked")
+                    .map((c) => c.text);
+                  const parts = [
+                    p.length > 0 ? `✓ ${p.join("、")}` : "",
+                    f.length > 0 ? `✗ ${f.join("、")}` : "",
+                    o.length > 0 ? `○ ${o.join("、")}` : "",
+                  ].filter(Boolean);
+                  return `断言 ${p.length + f.length}/${checks.length}（${parts.join("；")}）`;
+                })()
+              : "";
+          const summaryCell = [row.summary, checkSummary].filter(Boolean).join("；");
           const evLinks =
             row.evidenceLinks.length > 0
               ? row.evidenceLinks
                   .map((e) => `[${e.label}](${e.target})`)
                   .join("、")
               : "—";
-          return `| ${escapeCell(row.caseId)} | ${escapeCell(mappedReqs.join("、"))} | ${escapeCell(dims.join(", "))} | ${escapeCell(row.expectationSource ?? sc?.expectationSource ?? "")} | ${escapeCell(row.result)} | ${escapeCell(row.summary)} | ${escapeCell(verified.join("、"))} | ${escapeCell(failed.join("、"))} | ${escapeCell(partial.join("、"))} | ${evLinks} |`;
+          return `| ${escapeCell(row.caseId)} | ${escapeCell(mappedReqs.join("、"))} | ${escapeCell(dims.join(", "))} | ${escapeCell(expSource)} | ${escapeCell(row.result)} | ${escapeCell(summaryCell)} | ${escapeCell(verified.join("、"))} | ${escapeCell(failed.join("、"))} | ${escapeCell(partial.join("、"))} | ${evLinks} |`;
         })
       : ["| — | — | — | — | 未执行 | 尚未通过 `selftest run case` 录入场景结果 | — | — | — | — |"];
 
@@ -296,13 +517,19 @@ export function reportRenderCommand(params: {
     "",
     "## 2. 接口与数据对账明细",
     "",
-    "<!-- selftest:narrative:api-db -->",
-    "- <按需补充关键接口入参、响应要点与只读 SQL 核对>",
+    ...wrapNarrative(
+      "api-db",
+      preservedDetails,
+      "- <按需补充关键接口入参、响应要点与只读 SQL 核对>",
+    ),
     "",
     "## 3. UI 与页面展示（VIEW）明细",
     "",
-    "<!-- selftest:narrative:ui-view -->",
-    "- <按需补充页面交互、控制台健康度与双视口截图观察；主观观感归入探索发现>",
+    ...wrapNarrative(
+      "ui-view",
+      preservedDetails,
+      "- <按需补充页面交互、控制台健康度与双视口截图观察；主观观感归入探索发现>",
+    ),
     "",
     "## 4. 数据明细与执行过程记录",
     "",
@@ -352,9 +579,14 @@ export function reportRenderCommand(params: {
     : "未定义核心执行组";
 
   // Build grouped pending actions table from stored followUp objects
+  // Include failed cases that carry explicit followUp OR still have pending/blocked assertions
   const rawFollowUpRows: string[][] = [];
   for (const c of stored.cases) {
-    if (!["部分覆盖", "阻塞", "未执行", "待确认"].includes(c.status)) continue;
+    const openChecks = (c.checks ?? []).filter(
+      (chk) => chk.status === "pending" || chk.status === "blocked",
+    );
+    const requiresFollowUp = ["部分覆盖", "阻塞", "未执行", "待确认"].includes(c.status);
+    if (!requiresFollowUp && !c.followUp && openChecks.length === 0) continue;
     if (c.followUp) {
       rawFollowUpRows.push([
         c.id,
@@ -363,7 +595,16 @@ export function reportRenderCommand(params: {
         c.followUp.next,
         c.followUp.done,
       ]);
-    } else {
+    } else if (openChecks.length > 0) {
+      const names = openChecks.map((x) => x.text).join("、");
+      rawFollowUpRows.push([
+        c.id,
+        `尚有 ${openChecks.length} 条独立断言未闭环：${names}`,
+        "测试",
+        `续测并补齐断言：${names}`,
+        `全部剩余断言均获本地证据并确认通过或提交缺陷`,
+      ]);
+    } else if (requiresFollowUp) {
       rawFollowUpRows.push([
         c.id,
         "<待补充缺口原因>",
@@ -400,24 +641,39 @@ export function reportRenderCommand(params: {
     "> - **当前状态**：首次执行报告，暂无后续更正。",
     "<!-- selftest:status:end -->",
     "",
-    `> **元信息**：\`runId=${runFile.runId}\` ｜ 轮次 \`${params.round}\` ｜ 仓库模式 \`${repoMode}\` ｜ 分支/提交 \`${runFile.branch}\` (\`${roundObj.commit}\`) ｜ 环境 \`${runFile.env}\` ｜ 驱动 \`${roundObj.browserDriver ?? "none"}\` ｜ 清单 [charter.md](charter.md) ｜ 完整明细 [details-${params.round}.md](details-${params.round}.md)`,
+    `> **元信息**：\`runId=${runFile.runId}\` ｜ 轮次 \`${params.round}\` ｜ 仓库模式 \`${repoMode}\` ｜ 本地工作区 \`${runFile.branch}\` (\`${roundObj.commit}\`)${
+      roundObj.targetRef ? ` ｜ 目标版本 \`${roundObj.targetRef}\`` : ""
+    } ｜ 测试服部署版本 \`${roundObj.deployedVersion ?? "未知"}\` ｜ 环境 \`${runFile.env}\` ｜ 驱动 \`${roundObj.browserDriver ?? "none"}\` ｜ 清单 [charter.md](charter.md) ｜ 完整明细 [details-${params.round}.md](details-${params.round}.md)`,
     "",
     "## 1. 结论摘要",
     "",
-    "<!-- selftest:narrative:verdict -->",
-    `- **提测建议**：**${counts.fail > 0 ? "不建议提测" : review.coreCoverage?.unfinished.length ? "有风险提测" : "可提测"}**（请结合缺陷严重度与未覆盖风险复核）`,
-    "- **直接理由**：<请用 1–2 句写明产品级因果判断>",
+    ...wrapNarrative(
+      "verdict",
+      preservedReport,
+      [
+        `- **提测建议**：**${counts.fail > 0 ? "不建议提测" : review.coreCoverage?.unfinished.length ? "有风险提测" : "可提测"}**（请结合缺陷严重度与未覆盖风险复核）`,
+        "- **直接理由**：<请用 1–2 句写明产品级因果判断>",
+      ].join("\n"),
+    ),
     `- **需求点覆盖**：${reqSummaryDetail}`,
+    ...(review.assertionCoverage
+      ? [
+          `- **独立断言进度**：共 ${review.assertionCoverage.total} 条（已闭环 ${review.assertionCoverage.completed}/${review.assertionCoverage.total} = ${review.assertionCoverage.percent}%：通过 ${review.assertionCoverage.passed} / 失败 ${review.assertionCoverage.failed} / 阻塞 ${review.assertionCoverage.blocked} / 待补 ${review.assertionCoverage.pending}）`,
+        ]
+      : []),
     `- **场景统计（六态）**：共 ${counts.total} 项（通过 ${counts.pass} / 失败 ${counts.fail} / 部分覆盖 ${counts.partial} / 阻塞 ${counts.blocked} / 未执行 ${counts.untested} / 待确认 ${counts.pending}）；${coreLine}`,
     `- **执行时间与步数**：${timingSummaryLine}`,
     `- **已有单测（可选）**：${loaded.config.backend.run_unit_tests ? "已启用（请填写单测结果）" : "未启用（`backend.run_unit_tests: false`，默认跳过）"}`,
     "",
     "## 2. 待处理问题（产品视角）",
     "",
-    "<!-- selftest:narrative:defects -->",
-    counts.fail > 0
-      ? "<存在失败场景，请在此按产品短卡片格式逐项列出独立缺陷 [BUG-01] 及核心证据链接>"
-      : "本轮无已证实违反 PRD / 已确认预期的独立产品缺陷。",
+    ...wrapNarrative(
+      "defects",
+      preservedReport,
+      counts.fail > 0
+        ? "<存在失败场景，请在此按产品短卡片格式逐项列出独立缺陷 [BUG-01] 及核心证据链接>"
+        : "本轮无已证实违反 PRD / 已确认预期的独立产品缺陷。",
+    ),
     "",
     "## 3. 待补验证",
     "",

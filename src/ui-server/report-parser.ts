@@ -18,11 +18,20 @@ export interface EvidenceLinkRef {
   target: string;
 }
 
+export interface CoverageAssertionItem {
+  text: string;
+  status: "pass" | "fail" | "pending" | "blocked";
+  reqs?: string[];
+  evidence?: EvidenceLinkRef[];
+  note?: string;
+}
+
 export interface CoverageMatrixRow {
   caseId: string;
   verifiedReqs?: string[];
   failedReqs?: string[];
   partialReqs?: string[];
+  checks?: CoverageAssertionItem[];
   layer: CaseLayer;
   result: string;
   normalizedStatus: NormalizedCaseStatus;
@@ -340,6 +349,13 @@ export function parseCoverageFromCaseResultsJson(
         verifiedReqs?: string[];
         failedReqs?: string[];
         partialReqs?: string[];
+        checks?: Array<{
+          text?: string;
+          status?: string;
+          reqs?: string[];
+          evidence?: Array<{ label?: string; path?: string; target?: string }>;
+          note?: string;
+        }>;
         summary?: string;
         notes?: string;
         evidence?: Array<string | { label?: string; path?: string; target?: string }>;
@@ -386,12 +402,52 @@ export function parseCoverageFromCaseResultsJson(
         ""
       ).trim();
 
+      const checks: CoverageAssertionItem[] | undefined = Array.isArray(c.checks)
+        ? c.checks
+            .filter((chk) => chk && typeof chk.text === "string" && chk.text.trim())
+            .map((chk) => {
+              const stRaw = String(chk.status ?? "pending").trim().toLowerCase();
+              const status: CoverageAssertionItem["status"] =
+                stRaw === "pass" || stRaw === "passed" || stRaw === "通过"
+                  ? "pass"
+                  : stRaw === "fail" || stRaw === "failed" || stRaw === "失败"
+                    ? "fail"
+                    : stRaw === "blocked" || stRaw === "阻塞"
+                      ? "blocked"
+                      : "pending";
+              const evLinks: EvidenceLinkRef[] | undefined = Array.isArray(chk.evidence)
+                ? chk.evidence
+                    .map((ev) => {
+                      const rawTarget = String(ev.path ?? ev.target ?? "").trim();
+                      if (!rawTarget) return null;
+                      const target =
+                        rawTarget.includes("/") || existsSync(join(runDir, rawTarget))
+                          ? rawTarget
+                          : `evidence/${roundName}/${rawTarget}`;
+                      return {
+                        label: String(ev.label ?? "").trim() || basename(rawTarget),
+                        target,
+                      };
+                    })
+                    .filter((x): x is EvidenceLinkRef => x !== null)
+                : undefined;
+              return {
+                text: chk.text!.trim(),
+                status,
+                ...(Array.isArray(chk.reqs) ? { reqs: chk.reqs.map(String) } : {}),
+                ...(evLinks && evLinks.length > 0 ? { evidence: evLinks } : {}),
+                ...(typeof chk.note === "string" && chk.note.trim() ? { note: chk.note.trim() } : {}),
+              };
+            })
+        : undefined;
+
       rows.push({
         caseId,
         layer: inferCaseLayer(caseId, c.layer),
         ...(c.verifiedReqs !== undefined ? { verifiedReqs: Array.isArray(c.verifiedReqs) ? c.verifiedReqs : ["?"] } : {}),
         ...(c.failedReqs !== undefined ? { failedReqs: Array.isArray(c.failedReqs) ? c.failedReqs : ["?"] } : {}),
         ...(c.partialReqs !== undefined ? { partialReqs: Array.isArray(c.partialReqs) ? c.partialReqs : ["?"] } : {}),
+        ...(checks && checks.length > 0 ? { checks } : {}),
         result: statusText,
         normalizedStatus: normalizeCaseStatus(statusText),
         ...(expectationSource ? { expectationSource } : {}),

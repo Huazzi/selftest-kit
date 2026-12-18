@@ -56,6 +56,147 @@ export const CaseEvidenceSchema = z.object({
   path: z.string().min(1),
 });
 
+export const CASE_ASSERTION_STATUSES = [
+  "pass",
+  "fail",
+  "pending",
+  "blocked",
+] as const;
+
+export type CaseAssertionStatus = (typeof CASE_ASSERTION_STATUSES)[number];
+
+export const CaseAssertionSchema = z.object({
+  text: z.string().min(1),
+  status: z.enum(CASE_ASSERTION_STATUSES).default("pending"),
+  reqs: z.array(z.string()).optional(),
+  evidence: z.array(CaseEvidenceSchema).optional(),
+  note: z.string().optional(),
+});
+
+export type CaseAssertion = z.infer<typeof CaseAssertionSchema>;
+
+const ASSERTION_STATUS_ALIASES: Record<string, CaseAssertionStatus> = {
+  pass: "pass",
+  passed: "pass",
+  ok: "pass",
+  通过: "pass",
+  fail: "fail",
+  failed: "fail",
+  失败: "fail",
+  pending: "pending",
+  todo: "pending",
+  untested: "pending",
+  待测: "pending",
+  未执行: "pending",
+  blocked: "blocked",
+  block: "blocked",
+  阻塞: "blocked",
+};
+
+export function normalizeAssertionStatus(raw: string): CaseAssertionStatus {
+  const key = raw.trim().toLowerCase();
+  const mapped = ASSERTION_STATUS_ALIASES[raw.trim()] ?? ASSERTION_STATUS_ALIASES[key];
+  if (!mapped) {
+    throw new CliError(
+      `Invalid assertion status "${raw}". Expected pass | fail | pending | blocked (or 通过/失败/待测/阻塞).`,
+      2,
+    );
+  }
+  return mapped;
+}
+
+/**
+ * Parses `--check` expressions supporting both `"断言文本=pass"` and `"pass:断言文本"`.
+ */
+export function parseCheckSpec(raw: string): { text: string; status: CaseAssertionStatus } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new CliError("Empty --check expression.", 2);
+  }
+  // Form 1: "<text>=<status>" (use last '=' so assertion text may contain '=')
+  const lastEq = trimmed.lastIndexOf("=");
+  if (lastEq > 0 && lastEq < trimmed.length - 1) {
+    const right = trimmed.slice(lastEq + 1).trim();
+    const key = right.toLowerCase();
+    if (ASSERTION_STATUS_ALIASES[right] || ASSERTION_STATUS_ALIASES[key]) {
+      const text = trimmed.slice(0, lastEq).trim();
+      if (text) {
+        return { text, status: normalizeAssertionStatus(right) };
+      }
+    }
+  }
+  // Form 2: "<status>:<text>"
+  const colonIdx = trimmed.indexOf(":");
+  if (colonIdx > 0 && colonIdx < trimmed.length - 1) {
+    const left = trimmed.slice(0, colonIdx).trim();
+    const key = left.toLowerCase();
+    if (ASSERTION_STATUS_ALIASES[left] || ASSERTION_STATUS_ALIASES[key]) {
+      const text = trimmed.slice(colonIdx + 1).trim();
+      if (text) {
+        return { text, status: normalizeAssertionStatus(left) };
+      }
+    }
+  }
+  throw new CliError(
+    `Invalid --check "${raw}". Use "<断言文本>=pass|fail|pending|blocked" or "pass|fail|pending|blocked:<断言文本>".`,
+    2,
+  );
+}
+
+/**
+ * Automatically derives canonical 6-state scenario status from its assertions.
+ */
+export function deriveCaseStatusFromChecks(
+  checks: CaseAssertion[],
+): CanonicalCaseStatus {
+  if (checks.length === 0) return "未执行";
+  if (checks.some((c) => c.status === "fail")) return "失败";
+  const passCount = checks.filter((c) => c.status === "pass").length;
+  if (passCount === checks.length) return "通过";
+  if (passCount > 0) return "部分覆盖";
+  if (checks.some((c) => c.status === "blocked")) return "阻塞";
+  return "未执行";
+}
+
+/**
+ * Derives case-level verified/failed/partial REQ lists from assertion bindings.
+ */
+export function deriveCaseReqsFromChecks(checks: CaseAssertion[]): {
+  verifiedReqs: string[];
+  failedReqs: string[];
+  partialReqs: string[];
+  hasReqBindings: boolean;
+} {
+  const byReq = new Map<string, Set<CaseAssertionStatus>>();
+  for (const c of checks) {
+    for (const req of c.reqs ?? []) {
+      const norm = req.trim().toUpperCase();
+      if (!norm) continue;
+      const set = byReq.get(norm) ?? new Set<CaseAssertionStatus>();
+      set.add(c.status);
+      byReq.set(norm, set);
+    }
+  }
+  const verifiedReqs: string[] = [];
+  const failedReqs: string[] = [];
+  const partialReqs: string[] = [];
+  for (const [req, statuses] of byReq.entries()) {
+    if (statuses.has("fail")) {
+      failedReqs.push(req);
+    } else if (statuses.has("pass") && !statuses.has("pending") && !statuses.has("blocked")) {
+      verifiedReqs.push(req);
+    } else if (statuses.has("pass")) {
+      partialReqs.push(req);
+    }
+  }
+  return {
+    verifiedReqs,
+    failedReqs,
+    partialReqs,
+    hasReqBindings: byReq.size > 0,
+  };
+}
+
 export const CaseFollowUpSchema = z.object({
   reason: z.string().min(1),
   owner: z.string().min(1),
@@ -74,6 +215,7 @@ export const StoredCaseResultSchema = z.object({
   verifiedReqs: z.array(z.string()).optional(),
   failedReqs: z.array(z.string()).optional(),
   partialReqs: z.array(z.string()).optional(),
+  checks: z.array(CaseAssertionSchema).optional(),
   actualAndGaps: z.string().default(""),
   evidence: z.array(CaseEvidenceSchema).default([]),
   followUp: CaseFollowUpSchema.optional(),
@@ -187,6 +329,19 @@ export function loadCaseResultsFile(
         ...(Array.isArray(item.verifiedReqs) ? { verifiedReqs: item.verifiedReqs } : {}),
         ...(Array.isArray(item.failedReqs) ? { failedReqs: item.failedReqs } : {}),
         ...(Array.isArray(item.partialReqs) ? { partialReqs: item.partialReqs } : {}),
+        ...(Array.isArray(item.checks)
+          ? {
+              checks: (item.checks as Array<Record<string, unknown>>)
+                .filter((c) => c && typeof c === "object" && typeof c.text === "string" && c.text.trim())
+                .map((c) => ({
+                  text: String(c.text).trim(),
+                  status: normalizeAssertionStatus(String(c.status ?? "pending")),
+                  ...(Array.isArray(c.reqs) ? { reqs: c.reqs.map(String) } : {}),
+                  ...(Array.isArray(c.evidence) ? { evidence: c.evidence } : {}),
+                  ...(typeof c.note === "string" && c.note.trim() ? { note: c.note.trim() } : {}),
+                })),
+            }
+          : {}),
         actualAndGaps: String(item.actualAndGaps ?? item.summary ?? item.notes ?? "").trim(),
         evidence: evList,
         ...(item.followUp && typeof item.followUp === "object"

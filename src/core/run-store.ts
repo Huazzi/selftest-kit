@@ -174,6 +174,8 @@ export function startRun(params: {
   commit: string;
   repos?: RepoSnapshot[];
   repoCommits?: Record<string, string>;
+  targetRef?: string;
+  deployedVersion?: string;
   env: string;
   browserDriver?: BrowserDriver;
   prdFingerprints?: PrdFingerprint[];
@@ -201,6 +203,8 @@ export function startRun(params: {
         round: "R1",
         commit: params.commit,
         ...(params.repoCommits ? { repoCommits: params.repoCommits } : {}),
+        ...(params.targetRef ? { targetRef: params.targetRef } : {}),
+        ...(params.deployedVersion ? { deployedVersion: params.deployedVersion } : {}),
         startedAt: now.toISOString(),
         ...(params.browserDriver ? { browserDriver: params.browserDriver } : {}),
         status: "open",
@@ -236,6 +240,8 @@ export function nextRound(params: {
   runId: string;
   commit: string;
   repoCommits?: Record<string, string>;
+  targetRef?: string;
+  deployedVersion?: string;
   browserDriver?: BrowserDriver;
   prdFingerprints?: PrdFingerprint[];
   now?: Date;
@@ -261,6 +267,8 @@ export function nextRound(params: {
     round: newRoundName,
     commit: params.commit,
     ...(params.repoCommits ? { repoCommits: params.repoCommits } : {}),
+    ...(params.targetRef ? { targetRef: params.targetRef } : {}),
+    ...(params.deployedVersion ? { deployedVersion: params.deployedVersion } : {}),
     startedAt: now.toISOString(),
     ...(params.browserDriver ? { browserDriver: params.browserDriver } : {}),
     status: "open",

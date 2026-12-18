@@ -30,6 +30,12 @@ export interface PlannedCharterCase {
   reqCount: number;
 }
 
+export interface CharterCaseMeta {
+  title: string;
+  dimensions: ProductDimension[];
+  expectationSource: string;
+}
+
 export interface CharterLintResult {
   ok: boolean;
   totalReqs: number;
@@ -37,6 +43,7 @@ export interface CharterLintResult {
   uncoveredReqs: string[];
   totalCases: number;
   caseReqs?: Record<string, string[]>;
+  caseMeta?: Record<string, CharterCaseMeta>;
   plan?: {
     coreGroups: string[];
     coreCasesCount: number;
@@ -247,6 +254,7 @@ export function lintCharterMarkdown(
   const definedReqSet = new Set(definedReqs);
   const coveredReqSet = new Set<string>();
   const caseReqs: Record<string, string[]> = Object.create(null);
+  const caseMeta: Record<string, CharterCaseMeta> = Object.create(null);
   const groupIndex = headers.indexOf("执行组");
   const scopeIndex = headers.indexOf("安排");
   const conditionIndex = headers.indexOf("前提或暂缓原因");
@@ -267,7 +275,7 @@ export function lintCharterMarkdown(
   let coreCrossEntryCount = 0;
   let conditionalCrossEntryCount = 0;
   const targetMin = options?.targetMin ?? detectTargetMinFromCharter(markdown);
-  const execWindowMin = Math.round(targetMin * 0.8);
+  const execWindowMin = Math.round(targetMin * 0.85);
   if (!hasPlan) {
     warnings.push({ code: "MISSING_PLAN", severity: "warning",
       message: "旧清单未区分执行组和本轮安排，引用需求不代表本轮能验证。" });
@@ -393,11 +401,18 @@ export function lintCharterMarkdown(
     }
 
     // 4. Dimension tags (FUNC / RULE / ERR / VIEW / CONS)
+    const rowDims: ProductDimension[] = [];
     for (const d of VALID_DIMENSIONS) {
       if (new RegExp(`\\b${d}\\b`).test(dimText)) {
         dimensionCounts[d] += 1;
+        rowDims.push(d);
       }
     }
+    caseMeta[shortId] = {
+      title,
+      dimensions: rowDims,
+      expectationSource: sourceRaw,
+    };
   }
 
   const coveredReqs = definedReqs.filter((r) => coveredReqSet.has(r));
@@ -438,13 +453,13 @@ export function lintCharterMarkdown(
         warnings.push({
           code: "CORE_BUDGET_EXCEEDS_EXEC_WINDOW",
           severity: "warning",
-          message: `核心组估时合计 ${estimatedCoreMin} 分钟，已超过目标 ${targetMin} 分钟的 80% 执行窗（${execWindowMin} 分钟），将挤压收尾对账或导致超时。请削减核心次要项或放宽目标时长。`,
+          message: `核心组估时合计 ${estimatedCoreMin} 分钟，已超过目标 ${targetMin} 分钟的 85% 执行窗（${execWindowMin} 分钟），将挤压收尾对账或导致超时。请削减核心次要项或放宽目标时长。`,
         });
       } else if (estimatedCoreMin === execWindowMin && conditionalGroups.size > 0) {
         warnings.push({
           code: "CORE_BUDGET_EXCEEDS_EXEC_WINDOW",
           severity: "warning",
-          message: `核心组估时合计 ${estimatedCoreMin} 分钟已占满 80% 执行窗（${execWindowMin} 分钟），条件组（${[...conditionalGroups].join("、")}，覆盖 ${conditionalOnlyReqs.length} 个核心外 REQ）在本轮实际预算为 0 分钟；若含高风险跨入口项，请调入核心或使用分段续测。`,
+          message: `核心组估时合计 ${estimatedCoreMin} 分钟已占满 85% 执行窗（${execWindowMin} 分钟），条件组（${[...conditionalGroups].join("、")}，覆盖 ${conditionalOnlyReqs.length} 个核心外 REQ）在本轮实际预算为 0 分钟；若含高风险跨入口项，请调入核心或使用分段续测。`,
         });
       }
     }
@@ -465,6 +480,7 @@ export function lintCharterMarkdown(
     totalReqs: definedReqs.length,
     coveredReqs,
     caseReqs,
+    caseMeta,
     uncoveredReqs,
     totalCases: rows.length,
     ...(hasPlan ? { plan: {

@@ -18,18 +18,97 @@ function hasLocalEvidence(root: string, target: string): boolean {
   }
 }
 
+export interface AssertionCoverageSummary {
+  total: number;
+  passed: number;
+  failed: number;
+  pending: number;
+  blocked: number;
+  completed: number;
+  percent: number;
+  missingEvidence: string[];
+}
+
+export function summarizeAssertions(
+  runDir: string,
+  rows: CoverageMatrixRow[],
+): AssertionCoverageSummary | undefined {
+  let total = 0;
+  let passed = 0;
+  let failed = 0;
+  let pending = 0;
+  let blocked = 0;
+  const missingEvidence: string[] = [];
+  const root = existsSync(runDir) ? realpathSync(runDir) : runDir;
+
+  for (const row of rows) {
+    if (!row.checks || row.checks.length === 0) continue;
+    const id = row.caseId.split(/\s+/)[0]!;
+    const rowHasEvidence = row.evidenceLinks.some((link) =>
+      hasLocalEvidence(root, link.target),
+    );
+    for (const chk of row.checks) {
+      total += 1;
+      if (chk.status === "pass") passed += 1;
+      else if (chk.status === "fail") failed += 1;
+      else if (chk.status === "blocked") blocked += 1;
+      else pending += 1;
+
+      if (chk.status === "pass" || chk.status === "fail") {
+        const chkHasEvidence =
+          (chk.evidence?.some((link) => hasLocalEvidence(root, link.target)) ?? false) ||
+          rowHasEvidence;
+        if (!chkHasEvidence) {
+          missingEvidence.push(`${id}:${chk.text}`);
+        }
+      }
+    }
+  }
+  if (total === 0) return undefined;
+  const completed = passed + failed;
+  return {
+    total,
+    passed,
+    failed,
+    pending,
+    blocked,
+    completed,
+    percent: Math.round((1000 * completed) / total) / 10,
+    missingEvidence,
+  };
+}
+
 // A case may cover just one assertion of a mapped requirement, even on pass.
 export function requirementCoverage(runDir: string, charter: CharterLintResult, rows: CoverageMatrixRow[] = []) {
   const total = charter.totalReqs;
   if (!total) return;
   const rate = (count: number) => ({ count, percent: Math.round(1000 * count / total) / 10 });
   const passed = new Set<string>(), failed = new Set<string>(), partial = new Set<string>(), seen = new Set<string>();
+  // Track cross-scenario pending/blocked assertions bound to a REQ so partial cross-case REQs aren't falsely marked full
+  const reqHasOpenChecks = new Set<string>();
   const issues: string[] = [];
-  const annotated = rows.some(r => r.verifiedReqs || r.failedReqs || r.partialReqs);
+  const annotated = rows.some(
+    r =>
+      r.verifiedReqs ||
+      r.failedReqs ||
+      r.partialReqs ||
+      (r.checks && r.checks.some(c => c.reqs && c.reqs.length > 0)),
+  );
   if (annotated) for (const row of rows) {
     const id = row.caseId.split(/\s+/)[0]!;
     const mapped = charter.caseReqs?.[id] ?? [];
     const complete = row.verifiedReqs ?? [], bad = row.failedReqs ?? [], some = row.partialReqs ?? [];
+    // Record any open (pending/blocked) assertion bindings for this row
+    if (row.checks) {
+      for (const chk of row.checks) {
+        if (chk.status === "pending" || chk.status === "blocked") {
+          for (const r of chk.reqs ?? []) {
+            const norm = r.trim().toUpperCase();
+            if (norm) reqHasOpenChecks.add(norm);
+          }
+        }
+      }
+    }
     const claims = [...complete, ...bad, ...some];
     const tested = ["pass", "fail", "partial"].includes(row.normalizedStatus);
     if (seen.has(id)) issues.push(id + " 用例重复");
@@ -51,6 +130,14 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
       complete.forEach(req => passed.add(req));
       bad.forEach(req => failed.add(req));
       some.forEach(req => partial.add(req));
+    }
+  }
+  // Cross-scenario assertion consistency: if another scenario still has pending/blocked checks on a REQ,
+  // demote that REQ from passed -> partial (failures stay failed).
+  for (const openReq of reqHasOpenChecks) {
+    if (passed.has(openReq) && !failed.has(openReq)) {
+      passed.delete(openReq);
+      partial.add(openReq);
     }
   }
   // Priority across scenarios: failed > passed > partial (a confirmed failure cannot be washed away by another scenario passing)
@@ -105,7 +192,8 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
   const lint = charter ? lintCharterMarkdown(charter) : undefined;
   const plan = lint?.plan;
   const reqCoverage = lint && requirementCoverage(runDir, lint, matrix.rows);
-  if (!plan?.coreCases.length) return { matrix, reqCoverage };
+  const assertionCoverage = summarizeAssertions(runDir, matrix.rows);
+  if (!plan?.coreCases.length) return { matrix, reqCoverage, assertionCoverage };
   const root = realpathSync(runDir);
 
   const missing: string[] = [];
@@ -139,7 +227,7 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
   const warning = unfinished.length
     ? `核心验证不足，${total} 项中通过 ${passed}、失败 ${failed}、部分覆盖 ${partial}。请核对 ${unfinished.join("、")}，优先补测可执行断言，仍有缺口时报告受限结论。`
     : undefined;
-  return { matrix, reqCoverage, coreCoverage: {
+  return { matrix, reqCoverage, assertionCoverage, coreCoverage: {
     total, passed, failed, partial, unfinished, missing, invalid, withoutEvidence, untouchedGroups,
     independentChecks, warning,
   } };

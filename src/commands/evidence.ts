@@ -17,6 +17,57 @@ export function evidenceSanitizeCommand(params: {
   return sanitizeScan(abs);
 }
 
+function hasDefectCardsInReport(reportMarkdown: string): boolean {
+  const lines = reportMarkdown.split(/\r?\n/);
+  const startIdx = lines.findIndex((l) => /^##\s*2\.\s*待处理问题/.test(l.trim()));
+  if (startIdx < 0) return false;
+  let endIdx = lines.length;
+  for (let i = startIdx + 1; i < lines.length; i += 1) {
+    if (/^##\s+/.test(lines[i]!.trim())) {
+      endIdx = i;
+      break;
+    }
+  }
+  const sectionLines = lines
+    .slice(startIdx + 1, endIdx)
+    .filter((l) => !/<存在失败场景|<请用|<待补充/.test(l));
+  return sectionLines.some((l) =>
+    /^(?:###\s+|-\s+\*?\*?\[BUG-\d+\]|\*?\*?\[BUG-\d+\])/.test(l.trim()),
+  );
+}
+
+export interface EvidenceVerifyGates {
+  files: {
+    ok: boolean;
+    validLinks: number;
+    missing: number;
+    empty: number;
+    escaped: number;
+  };
+  report: {
+    ok: boolean;
+    placeholders: number;
+    missingDefectCards: boolean;
+    issues: string[];
+  };
+  assertions: {
+    ok: boolean;
+    issues: string[];
+  };
+  sanitize: {
+    ok: boolean;
+    scannedFiles: number;
+    skippedBinaryFiles: number;
+    findings: number;
+  };
+  coverage: {
+    coreTotal: number;
+    coreClosed: number;
+    reqVerifiedPercent: number | null;
+    warning?: string;
+  };
+}
+
 export function evidenceVerifyCommand(params: {
   cwd: string;
   configPath?: string;
@@ -38,10 +89,39 @@ export function evidenceVerifyCommand(params: {
     round: params.round,
     reportFileName: params.reportFile,
   });
-  const { matrix, coreCoverage, reqCoverage } = reviewCore(runDir, params.round, report.reportPath);
+  const { matrix, coreCoverage, reqCoverage, assertionCoverage } = reviewCore(runDir, params.round, report.reportPath);
+  const reportText = existsSync(report.reportPath)
+    ? readFileSync(report.reportPath, "utf8")
+    : "";
+
+  const reportIssues: string[] = [];
+  if (report.placeholders.length > 0) {
+    reportIssues.push(
+      `报告/明细仍含 ${report.placeholders.length} 处未填写模板占位符`,
+    );
+  }
+  const hasFailedCases = matrix.rows.some((r) => r.normalizedStatus === "fail");
+  const missingDefectCards =
+    Boolean(params.requireActions) &&
+    hasFailedCases &&
+    !hasDefectCardsInReport(reportText);
+  if (missingDefectCards) {
+    reportIssues.push(
+      "存在失败场景但主报告「## 2. 待处理问题」未写出缺陷短卡片（至少包含 ### 或 [BUG-xx]）",
+    );
+    report.warnings.push(reportIssues[reportIssues.length - 1]!);
+  }
+
+  const assertionIssues: string[] = [];
   if (reqCoverage?.issues.length) {
-    report.ok = false;
+    assertionIssues.push(...reqCoverage.issues);
     report.warnings.push(...reqCoverage.issues);
+  }
+  if (assertionCoverage?.missingEvidence.length) {
+    const msg =
+      "已判定断言缺少有效本地证据：" + assertionCoverage.missingEvidence.join("、");
+    assertionIssues.push(msg);
+    report.warnings.push(msg);
   }
   if (coreCoverage?.warning) report.warnings.push(coreCoverage.warning);
   if (params.requireActions) {
@@ -52,8 +132,9 @@ export function evidenceVerifyCommand(params: {
         ["核心断言缺少有效的本地证据", coreCoverage.withoutEvidence],
       ] as const) {
         if (ids.length) {
-          report.ok = false;
-          report.warnings.push(reason + "：" + ids.join("、"));
+          const msg = reason + "：" + ids.join("、");
+          assertionIssues.push(msg);
+          report.warnings.push(msg);
         }
       }
     }
@@ -62,12 +143,59 @@ export function evidenceVerifyCommand(params: {
       !row.followUps?.some(item => Object.values(item).every(v => v && !/^[-—]+$/.test(v))),
     );
     if (!matrix.rows.length || missing.length) {
-      report.ok = false;
-      report.warnings.push(!matrix.rows.length ? "未找到覆盖矩阵" :
-        "缺少完整补测建议：" + missing.map(row => row.caseId.split(/\s+/)[0]).join("、"));
+      const msg = !matrix.rows.length
+        ? "未找到覆盖矩阵"
+        : "缺少完整补测建议：" + missing.map(row => row.caseId.split(/\s+/)[0]).join("、");
+      assertionIssues.push(msg);
+      report.warnings.push(msg);
     }
   }
-  const preview = existsSync(report.reportPath) ? pendingPreview(readFileSync(report.reportPath, "utf8")) : undefined;
+
+  const filesOk =
+    report.missingLinks.length === 0 &&
+    report.emptyFiles.length === 0 &&
+    report.escapedPaths.length === 0;
+  const reportOk = report.placeholders.length === 0 && !missingDefectCards;
+  const assertionsOk = assertionIssues.length === 0;
+  const sanitizeOk = report.sanitize.clean;
+
+  // Overall ok is gated by the first 4 independent gates (coverage is informational)
+  report.ok = filesOk && reportOk && assertionsOk && sanitizeOk;
+
+  const gates: EvidenceVerifyGates = {
+    files: {
+      ok: filesOk,
+      validLinks: report.validLinks.length,
+      missing: report.missingLinks.length,
+      empty: report.emptyFiles.length,
+      escaped: report.escapedPaths.length,
+    },
+    report: {
+      ok: reportOk,
+      placeholders: report.placeholders.length,
+      missingDefectCards,
+      issues: reportIssues,
+    },
+    assertions: {
+      ok: assertionsOk,
+      issues: assertionIssues,
+    },
+    sanitize: {
+      ok: sanitizeOk,
+      scannedFiles: report.sanitize.scannedFiles,
+      skippedBinaryFiles: report.sanitize.skippedBinaryFiles,
+      findings: report.sanitize.findings.length,
+    },
+    coverage: {
+      coreTotal: coreCoverage?.total ?? 0,
+      coreClosed: coreCoverage ? coreCoverage.passed + coreCoverage.failed : 0,
+      reqVerifiedPercent:
+        reqCoverage?.verified?.percent ?? reqCoverage?.validVerified?.percent ?? null,
+      ...(coreCoverage?.warning ? { warning: coreCoverage.warning } : {}),
+    },
+  };
+
+  const preview = reportText ? pendingPreview(reportText) : undefined;
   if (preview) report.warnings.push("待补验证可从 " + preview.before + " 行合并到 " + preview.after + " 行，使用 --group-actions 预览。");
-  return { ...report, coreCoverage, reqCoverage, groupedActions: params.groupActions ? preview : undefined };
+  return { ...report, gates, coreCoverage, reqCoverage, assertionCoverage, groupedActions: params.groupActions ? preview : undefined };
 }

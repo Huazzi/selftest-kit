@@ -10,6 +10,7 @@ export interface SanitizeFinding {
 
 export interface SanitizeReport {
   scannedFiles: number;
+  skippedBinaryFiles: number;
   findings: SanitizeFinding[];
   clean: boolean;
 }
@@ -18,6 +19,7 @@ const SCANNABLE_EXTENSIONS = new Set([
   ".md",
   ".txt",
   ".json",
+  ".jsonl",
   ".yaml",
   ".yml",
   ".sql",
@@ -57,6 +59,11 @@ const SECRET_RULES: SecretRule[] = [
     name: "cookie-header",
     regex: /(?:^|[\s"])(?:Cookie|Set-Cookie)\s*[:=]\s*[^\n]{16,}/i,
   },
+  {
+    name: "cn-mobile-in-sensitive-field",
+    regex:
+      /(?:phone|mobile|tel|telephone|username|user_name|account|login_name|loginName|contact)["']?\s*[:=]\s*["']?1[3-9]\d{9}\b/i,
+  },
 ];
 
 function redactSnippet(lineText: string): string {
@@ -65,10 +72,18 @@ function redactSnippet(lineText: string): string {
   return `${trimmed.slice(0, 8)}...***REDACTED***`;
 }
 
-function collectFiles(targetPath: string, out: string[]): void {
+function collectFiles(
+  targetPath: string,
+  out: string[],
+  counters: { skippedBinaryFiles: number },
+): void {
   const st = statSync(targetPath);
   if (st.isFile()) {
-    out.push(targetPath);
+    if (SCANNABLE_EXTENSIONS.has(extname(targetPath).toLowerCase())) {
+      out.push(targetPath);
+    } else {
+      counters.skippedBinaryFiles += 1;
+    }
     return;
   }
   if (st.isDirectory()) {
@@ -77,12 +92,13 @@ function collectFiles(targetPath: string, out: string[]): void {
       const full = join(targetPath, entry);
       const entryStat = statSync(full);
       if (entryStat.isDirectory()) {
-        collectFiles(full, out);
-      } else if (
-        entryStat.isFile() &&
-        SCANNABLE_EXTENSIONS.has(extname(entry).toLowerCase())
-      ) {
-        out.push(full);
+        collectFiles(full, out, counters);
+      } else if (entryStat.isFile()) {
+        if (SCANNABLE_EXTENSIONS.has(extname(entry).toLowerCase())) {
+          out.push(full);
+        } else {
+          counters.skippedBinaryFiles += 1;
+        }
       }
     }
   }
@@ -94,7 +110,8 @@ export function sanitizeScan(targetPath: string): SanitizeReport {
   }
 
   const files: string[] = [];
-  collectFiles(targetPath, files);
+  const counters = { skippedBinaryFiles: 0 };
+  collectFiles(targetPath, files, counters);
   const findings: SanitizeFinding[] = [];
 
   for (const file of files) {
@@ -117,6 +134,7 @@ export function sanitizeScan(targetPath: string): SanitizeReport {
 
   return {
     scannedFiles: files.length,
+    skippedBinaryFiles: counters.skippedBinaryFiles,
     findings,
     clean: findings.length === 0,
   };

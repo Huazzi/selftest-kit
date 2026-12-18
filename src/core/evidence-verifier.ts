@@ -9,6 +9,12 @@ export interface EvidenceLinkIssue {
   reason: string;
 }
 
+export interface PlaceholderFinding {
+  sourceFile: string;
+  line: number;
+  snippet: string;
+}
+
 export interface EvidenceVerifyReport {
   ok: boolean;
   runDir: string;
@@ -19,8 +25,47 @@ export interface EvidenceVerifyReport {
   missingLinks: EvidenceLinkIssue[];
   emptyFiles: EvidenceLinkIssue[];
   escapedPaths: EvidenceLinkIssue[];
+  placeholders: PlaceholderFinding[];
   sanitize: SanitizeReport;
   warnings: string[];
+}
+
+const REPORT_PLACEHOLDER_PATTERNS: RegExp[] = [
+  /<请用[^>\n]{2,80}>/,
+  /<存在失败场景[^>\n]{2,120}>/,
+  /<待补充[^>\n]{2,80}>/,
+  /<待指定[^>\n]{2,80}>/,
+  /<按需补充[^>\n]{2,120}>/,
+  /<填写[^>\n]{2,80}>/,
+];
+
+export function scanReportPlaceholders(
+  markdown: string,
+  sourceFile: string,
+): PlaceholderFinding[] {
+  const findings: PlaceholderFinding[] = [];
+  const lines = markdown.split(/\r?\n/);
+  let inFence = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (/^\s*```/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    for (const re of REPORT_PLACEHOLDER_PATTERNS) {
+      const m = line.match(re);
+      if (m?.[0]) {
+        findings.push({
+          sourceFile,
+          line: i + 1,
+          snippet: m[0],
+        });
+        break;
+      }
+    }
+  }
+  return findings;
 }
 
 function isInsideDir(rootDir: string, candidatePath: string): boolean {
@@ -104,6 +149,7 @@ export function verifyRunEvidence(params: {
   const missingLinks: EvidenceLinkIssue[] = [];
   const emptyFiles: EvidenceLinkIssue[] = [];
   const escapedPaths: EvidenceLinkIssue[] = [];
+  const placeholders: PlaceholderFinding[] = [];
   const warnings: string[] = [];
 
   const seenPerSource = new Set<string>();
@@ -123,6 +169,7 @@ export function verifyRunEvidence(params: {
 
     const currentDir = dirname(currentMdPath);
     const markdown = readFileSync(currentMdPath, "utf8");
+    placeholders.push(...scanReportPlaceholders(markdown, sourceRel));
     const links = extractLocalMarkdownLinks(markdown);
 
     for (const link of links) {
@@ -220,10 +267,20 @@ export function verifyRunEvidence(params: {
 
   const sanitize = sanitizeScan(absRunDir);
 
+  if (placeholders.length > 0) {
+    warnings.push(
+      `发现 ${placeholders.length} 处未替换模板占位符：${placeholders
+        .slice(0, 5)
+        .map((p) => `${p.sourceFile}:L${p.line} ${p.snippet}`)
+        .join("；")}`,
+    );
+  }
+
   const ok =
     missingLinks.length === 0 &&
     emptyFiles.length === 0 &&
     escapedPaths.length === 0 &&
+    placeholders.length === 0 &&
     sanitize.clean;
 
   return {
@@ -236,6 +293,7 @@ export function verifyRunEvidence(params: {
     missingLinks,
     emptyFiles,
     escapedPaths,
+    placeholders,
     sanitize,
     warnings,
   };
