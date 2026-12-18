@@ -14,6 +14,7 @@ import {
   appendStepLog,
   buildPaceHint,
   computeRoundPace,
+  detectImplicitRetry,
   type PaceHint,
   readStepLog,
 } from "../core/step-log.js";
@@ -39,6 +40,7 @@ export interface ExecCommandResult {
   entry: StepLogEntry;
   pace?: PaceHint;
   routes?: string[];
+  output?: string;
 }
 
 export function runExecCommand(params: {
@@ -119,18 +121,30 @@ export function runExecCommand(params: {
   const ok = exitCode === 0;
   const note = [params.note, outcome.note].filter(Boolean).join(" · ");
 
+  const actionText = params.role
+    ? sanitizeActionText(["agent-browser", "[" + params.role + "]", ...args])
+    : sanitizeActionText(params.commandArgs);
+  const nowIso = new Date().toISOString();
+  let autoRetry = false;
+  if (!params.retry) {
+    try {
+      const prior = readStepLog(runDir, params.round);
+      autoRetry = detectImplicitRetry(prior, actionText, Date.parse(nowIso));
+    } catch {
+      // ignore if log does not exist yet
+    }
+  }
+
   const logged = appendStepLog(runDir, {
-    ts: new Date().toISOString(),
+    ts: nowIso,
     round: params.round,
     phase,
     driver: effectiveDriver ?? (params.role ? "agent-browser" : undefined),
-    action: params.role
-      ? sanitizeActionText(["agent-browser", "[" + params.role + "]", ...args])
-      : sanitizeActionText(params.commandArgs),
+    action: actionText,
     ok,
     exitCode,
     durationMs,
-    retry: Boolean(params.retry),
+    retry: Boolean(params.retry) || autoRetry,
     ...(note ? { note } : {}),
   });
 
@@ -150,6 +164,7 @@ export function runExecCommand(params: {
     logFile: logged.filePath,
     entry: logged.entry,
     ...("routes" in outcome && Array.isArray(outcome.routes) ? { routes: outcome.routes } : {}),
+    ...("output" in outcome && typeof outcome.output === "string" ? { output: outcome.output } : {}),
     ...(pace ? { pace } : {}),
   };
 }

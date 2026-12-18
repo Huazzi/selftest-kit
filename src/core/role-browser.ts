@@ -126,12 +126,18 @@ export interface WaitReadyOptions {
   textMarker?: string;
   waitApis: string[];
   timeoutMs: number;
+  sinceCount?: number;
+  afterId?: string;
+  allowHttpError?: boolean;
 }
 
 export function parseWaitReadyArgs(args: string[]): WaitReadyOptions {
   let textMarker: string | undefined;
   const waitApis: string[] = [];
   let timeoutMs = 12000;
+  let sinceCount: number | undefined;
+  let afterId: string | undefined;
+  let allowHttpError = false;
 
   for (let i = 1; i < args.length; i += 1) {
     const token = args[i]!;
@@ -152,34 +158,237 @@ export function parseWaitReadyArgs(args: string[]): WaitReadyOptions {
       }
       timeoutMs = parsed;
       i += 1;
+    } else if (token === "--since-count" && args[i + 1]) {
+      const parsed = Number.parseInt(args[i + 1]!, 10);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        throw new CliError("wait-ready --since-count must be a non-negative integer", 2);
+      }
+      sinceCount = parsed;
+      i += 1;
+    } else if (token === "--after-id" && args[i + 1]) {
+      afterId = args[i + 1]!.trim();
+      i += 1;
+    } else if (token === "--allow-http-error") {
+      allowHttpError = true;
     } else {
       throw new CliError(
-        "Usage: agent-browser wait-ready [--text <visible text>] [--wait-api <pathSubstring>] [--timeout-ms <500..30000>]",
+        "Usage: agent-browser wait-ready [--text <visible text>] [--wait-api <pathSubstring>] [--since-count <n> | --after-id <reqId>] [--allow-http-error] [--timeout-ms <500..30000>]",
         2,
       );
     }
   }
-  return { textMarker, waitApis, timeoutMs };
+  return { textMarker, waitApis, timeoutMs, sinceCount, afterId, allowHttpError };
+}
+
+export interface WaitApiEvaluation {
+  missing: string[];
+  httpErrors: Array<{ pattern: string; status: number; url: string }>;
+  matched: Array<{ pattern: string; status: number; url: string; id?: string }>;
+}
+
+export function extractRequestId(req: unknown): string | undefined {
+  if (!req || typeof req !== "object") return undefined;
+  const r = req as Record<string, unknown>;
+  const raw = r.id ?? r.requestId;
+  return raw !== undefined && raw !== null && String(raw).trim() !== ""
+    ? String(raw).trim()
+    : undefined;
+}
+
+export function sliceRequestsSince(
+  requests: unknown[],
+  options?: { sinceCount?: number; afterId?: string; seenIds?: Set<string> },
+): unknown[] {
+  if (options?.seenIds && options.seenIds.size > 0) {
+    return requests.filter((req, idx) => {
+      const id = extractRequestId(req);
+      if (id) return !options.seenIds!.has(id);
+      return options.sinceCount !== undefined ? idx >= options.sinceCount : true;
+    });
+  }
+  if (options?.afterId) {
+    const idx = requests.findIndex((req) => extractRequestId(req) === options.afterId);
+    if (idx >= 0) return requests.slice(idx + 1);
+  }
+  if (options?.sinceCount !== undefined) {
+    return requests.slice(Math.min(options.sinceCount, requests.length));
+  }
+  return requests;
+}
+
+/**
+ * Evaluates completed fetch/xhr business API requests against expected patterns.
+ * - Requests missing a valid numeric HTTP status (> 0) are treated as IN-FLIGHT (not matched).
+ * - HTTP 4xx/5xx responses are reported in `httpErrors` unless `allowHttpError` is set.
+ * - Uses the latest matching request per pattern so a stale historical 200 does not mask a new failure.
+ */
+export function evaluateWaitApiRequests(
+  requests: unknown[],
+  patterns: string[],
+  options?: {
+    sinceCount?: number;
+    afterId?: string;
+    seenIds?: Set<string>;
+    allowHttpError?: boolean;
+    expectHttp?: number;
+  },
+): WaitApiEvaluation {
+  if (patterns.length === 0) return { missing: [], httpErrors: [], matched: [] };
+  const scoped = sliceRequestsSince(requests, options);
+
+  const candidates: Array<{ url: string; lowerUrl: string; status: number; id?: string }> = [];
+  for (const req of scoped) {
+    if (!req || typeof req !== "object") continue;
+    const { url, resourceType, status } = req as Record<string, unknown>;
+    if (typeof url !== "string" || !url) continue;
+    if (resourceType && !/^(fetch|xhr)$/i.test(String(resourceType))) continue;
+    // Strict completion check: missing/null/<=0 status means still in-flight or unknown
+    if (status === undefined || status === null || status === "") continue;
+    const numStatus = Number(status);
+    if (!Number.isFinite(numStatus) || numStatus <= 0) continue;
+    candidates.push({
+      url,
+      lowerUrl: url.toLowerCase(),
+      status: numStatus,
+      id: extractRequestId(req),
+    });
+  }
+
+  const missing: string[] = [];
+  const httpErrors: Array<{ pattern: string; status: number; url: string }> = [];
+  const matched: Array<{ pattern: string; status: number; url: string; id?: string }> = [];
+
+  for (const pat of patterns) {
+    const lowerPat = pat.toLowerCase();
+    // Pick the latest matching completed request in scope
+    let latest: (typeof candidates)[number] | undefined;
+    for (let i = candidates.length - 1; i >= 0; i -= 1) {
+      if (candidates[i]!.lowerUrl.includes(lowerPat)) {
+        latest = candidates[i]!;
+        break;
+      }
+    }
+    if (!latest) {
+      missing.push(pat);
+      continue;
+    }
+    const statusFail =
+      options?.expectHttp !== undefined
+        ? latest.status !== options.expectHttp
+        : !options?.allowHttpError && latest.status >= 400;
+    if (statusFail) {
+      httpErrors.push({ pattern: pat, status: latest.status, url: latest.url });
+    } else {
+      matched.push({ pattern: pat, status: latest.status, url: latest.url, id: latest.id });
+    }
+  }
+
+  return { missing, httpErrors, matched };
 }
 
 export function findMissingApiPatterns(
   requests: unknown[],
   patterns: string[],
+  options?: { sinceCount?: number; afterId?: string; allowHttpError?: boolean },
 ): string[] {
-  if (patterns.length === 0) return [];
-  const candidateUrls: string[] = [];
-  for (const req of requests) {
-    if (!req || typeof req !== "object") continue;
-    const { url, resourceType, status } = req as Record<string, unknown>;
-    if (typeof url !== "string" || !url) continue;
-    if (resourceType && !/^(fetch|xhr)$/i.test(String(resourceType))) continue;
-    // If status is present, ensure the request has completed (status > 0)
-    if (status !== undefined && status !== null && Number(status) <= 0) continue;
-    candidateUrls.push(url.toLowerCase());
+  return evaluateWaitApiRequests(requests, patterns, options).missing;
+}
+
+export interface ActOptions {
+  verb: "click" | "fill" | "press" | "open";
+  target: string;
+  value?: string;
+  waitApis: string[];
+  expectHttp?: number;
+  allowHttpError: boolean;
+  textMarker?: string;
+  screenshotPath?: string;
+  includeSnapshot: boolean;
+  timeoutMs: number;
+}
+
+export function parseActArgs(args: string[]): ActOptions {
+  const verbRaw = args[1]?.trim().toLowerCase();
+  if (verbRaw !== "click" && verbRaw !== "fill" && verbRaw !== "press" && verbRaw !== "open") {
+    throw new CliError(
+      "Usage: agent-browser act <click|fill|press|open> <target> [value] [--wait-api <pat>] [--expect-http <code>] [--allow-http-error] [--text <visible>] [--screenshot <path>] [--no-snapshot] [--timeout-ms <500..30000>]",
+      2,
+    );
   }
-  return patterns.filter(
-    (pat) => !candidateUrls.some((u) => u.includes(pat.toLowerCase())),
-  );
+  const target = args[2]?.trim();
+  if (!target || target.startsWith("--")) {
+    throw new CliError(`act ${verbRaw} requires a target argument (e.g. @e12 or URL).`, 2);
+  }
+  let idx = 3;
+  let value: string | undefined;
+  if (verbRaw === "fill") {
+    const val = args[3];
+    if (val === undefined || val.startsWith("--")) {
+      throw new CliError("act fill requires <target> <value>.", 2);
+    }
+    value = val;
+    idx = 4;
+  }
+
+  const waitApis: string[] = [];
+  let expectHttp: number | undefined;
+  let allowHttpError = false;
+  let textMarker: string | undefined;
+  let screenshotPath: string | undefined;
+  let includeSnapshot = true;
+  let timeoutMs = 12000;
+
+  for (let i = idx; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (token === "--wait-api" && args[i + 1]) {
+      waitApis.push(
+        ...args[i + 1]!
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      );
+      i += 1;
+    } else if (token === "--expect-http" && args[i + 1]) {
+      const code = Number.parseInt(args[i + 1]!, 10);
+      if (!Number.isInteger(code) || code < 100 || code > 599) {
+        throw new CliError("act --expect-http must be an HTTP status code (100-599)", 2);
+      }
+      expectHttp = code;
+      i += 1;
+    } else if (token === "--allow-http-error") {
+      allowHttpError = true;
+    } else if (token === "--text" && args[i + 1]) {
+      textMarker = args[i + 1]!.trim();
+      i += 1;
+    } else if (token === "--screenshot" && args[i + 1]) {
+      screenshotPath = args[i + 1]!.trim();
+      i += 1;
+    } else if (token === "--no-snapshot") {
+      includeSnapshot = false;
+    } else if (token === "--timeout-ms" && args[i + 1]) {
+      const parsed = Number.parseInt(args[i + 1]!, 10);
+      if (!Number.isInteger(parsed) || parsed < 500 || parsed > 30000) {
+        throw new CliError("act --timeout-ms must be an integer between 500 and 30000", 2);
+      }
+      timeoutMs = parsed;
+      i += 1;
+    } else {
+      throw new CliError(`Unknown act option "${token}".`, 2);
+    }
+  }
+
+  return {
+    verb: verbRaw,
+    target,
+    value,
+    waitApis,
+    expectHttp,
+    allowHttpError,
+    textMarker,
+    screenshotPath,
+    includeSnapshot,
+    timeoutMs,
+  };
 }
 
 function sleepSyncMs(ms: number): void {
@@ -246,22 +455,28 @@ export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string,
     }
   }
   if (args[0] === "wait-ready") {
-    const { textMarker, waitApis, timeoutMs } = parseWaitReadyArgs(args);
+    const { textMarker, waitApis, timeoutMs, sinceCount, afterId, allowHttpError } =
+      parseWaitReadyArgs(args);
     try {
       // Best-effort networkidle (pages with SSE/polling may time out; do not hard-fail)
       spawnSync("agent-browser", [...prefix, "wait", "--load", "networkidle"], {
         cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"],
       });
+      let matchedApiSummary = "";
       if (waitApis.length > 0) {
         const deadline = Date.now() + timeoutMs;
-        let missing = [...waitApis];
+        let evalRes: WaitApiEvaluation = { missing: [...waitApis], httpErrors: [], matched: [] };
         while (Date.now() <= deadline) {
           try {
             const raw = capture("--json", "network", "requests");
             const data = JSON.parse(raw) as { success?: boolean; data?: { requests?: unknown[] } };
             if (data.success && Array.isArray(data.data?.requests)) {
-              missing = findMissingApiPatterns(data.data.requests, waitApis);
-              if (missing.length === 0) break;
+              evalRes = evaluateWaitApiRequests(data.data.requests, waitApis, {
+                sinceCount,
+                afterId,
+                allowHttpError,
+              });
+              if (evalRes.missing.length === 0) break;
             }
           } catch {
             // retry until deadline
@@ -269,11 +484,20 @@ export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string,
           if (Date.now() + 300 > deadline) break;
           sleepSyncMs(300);
         }
-        if (missing.length > 0) {
+        if (evalRes.missing.length > 0) {
           throw new Error(
-            `timed out (${timeoutMs}ms) waiting for business API response: ${missing.join(", ")}`,
+            `timed out (${timeoutMs}ms) waiting for completed business API response: ${evalRes.missing.join(", ")}`,
           );
         }
+        if (evalRes.httpErrors.length > 0) {
+          const errSummary = evalRes.httpErrors
+            .map((e) => `${e.pattern} -> HTTP ${e.status}`)
+            .join("; ");
+          throw new Error(`business API returned error status (${errSummary})`);
+        }
+        matchedApiSummary = evalRes.matched
+          .map((m) => `${m.pattern}(${m.status})`)
+          .join(", ");
       }
       const maskSelectors = loaded.config.browser.loading_mask_selectors ?? [];
       if (maskSelectors.length > 0) {
@@ -287,7 +511,7 @@ export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string,
         throw new Error(`hit expired_indicator "${cfg.expired_indicator}"`);
       }
       const details = [
-        waitApis.length > 0 ? `matched API [${waitApis.join(", ")}]` : "",
+        matchedApiSummary ? `matched API [${matchedApiSummary}]` : "",
         maskSelectors.length > 0 ? `${maskSelectors.length} mask selector(s) cleared` : "",
         textMarker ? `matched "${textMarker}"` : "",
       ].filter(Boolean);
@@ -300,6 +524,131 @@ export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string,
       return {
         exitCode: 1,
         note: `wait-ready failed (${detail}). Re-snapshot before interacting.`,
+      };
+    }
+  }
+  if (args[0] === "act") {
+    const opts = parseActArgs(args);
+    try {
+      // 1. Capture network baseline before action (never clears history so `discover` stays intact)
+      const beforeIds = new Set<string>();
+      let beforeCount = 0;
+      if (opts.waitApis.length > 0) {
+        try {
+          const preRaw = capture("--json", "network", "requests");
+          const preData = JSON.parse(preRaw) as {
+            success?: boolean;
+            data?: { requests?: unknown[] };
+          };
+          if (preData.success && Array.isArray(preData.data?.requests)) {
+            beforeCount = preData.data.requests.length;
+            for (const req of preData.data.requests) {
+              const id = extractRequestId(req);
+              if (id) beforeIds.add(id);
+            }
+          }
+        } catch {
+          // Proceed with empty baseline if network log isn't initialized yet
+        }
+      }
+
+      // 2. Execute the user action
+      if (opts.verb === "fill") {
+        capture("fill", opts.target, opts.value!);
+      } else {
+        capture(opts.verb, opts.target);
+      }
+
+      // 3. Wait for NEW matching completed requests only
+      let matchedApiSummary = "";
+      if (opts.waitApis.length > 0) {
+        const deadline = Date.now() + opts.timeoutMs;
+        let evalRes: WaitApiEvaluation = {
+          missing: [...opts.waitApis],
+          httpErrors: [],
+          matched: [],
+        };
+        while (Date.now() <= deadline) {
+          try {
+            const raw = capture("--json", "network", "requests");
+            const data = JSON.parse(raw) as {
+              success?: boolean;
+              data?: { requests?: unknown[] };
+            };
+            if (data.success && Array.isArray(data.data?.requests)) {
+              evalRes = evaluateWaitApiRequests(data.data.requests, opts.waitApis, {
+                seenIds: beforeIds,
+                sinceCount: beforeCount,
+                expectHttp: opts.expectHttp,
+                allowHttpError: opts.allowHttpError,
+              });
+              if (evalRes.missing.length === 0) break;
+            }
+          } catch {
+            // retry until deadline
+          }
+          if (Date.now() + 300 > deadline) break;
+          sleepSyncMs(300);
+        }
+        if (evalRes.missing.length > 0) {
+          throw new Error(
+            `timed out (${opts.timeoutMs}ms) waiting for NEW completed API response: ${evalRes.missing.join(", ")}`,
+          );
+        }
+        if (evalRes.httpErrors.length > 0) {
+          const errSummary = evalRes.httpErrors
+            .map((e) => `${e.pattern} -> HTTP ${e.status}`)
+            .join("; ");
+          throw new Error(`new API request failed (${errSummary})`);
+        }
+        matchedApiSummary = evalRes.matched
+          .map((m) => `${m.pattern}(${m.status})`)
+          .join(", ");
+      } else {
+        spawnSync("agent-browser", [...prefix, "wait", "--load", "networkidle"], {
+          cwd,
+          encoding: "utf8",
+          timeout: 5000,
+          stdio: ["ignore", "pipe", "ignore"],
+        });
+      }
+
+      // 4. Wait for loading masks to clear, optional visible text, and check session expiration
+      const maskSelectors = loaded.config.browser.loading_mask_selectors ?? [];
+      if (maskSelectors.length > 0) {
+        capture("wait", "--fn", buildWaitReadyMaskFn(maskSelectors));
+      }
+      if (opts.textMarker) {
+        capture("wait", "--text", opts.textMarker);
+      }
+      const currentHref = capture("get", "url");
+      if (cfg.expired_indicator && currentHref.includes(cfg.expired_indicator)) {
+        throw new Error(`hit expired_indicator "${cfg.expired_indicator}"`);
+      }
+
+      // 5. Optional screenshot + default interactive snapshot
+      if (opts.screenshotPath) {
+        capture("screenshot", opts.screenshotPath);
+      }
+      const snapshot = opts.includeSnapshot ? capture("snapshot", "-i") : undefined;
+
+      const details = [
+        `${opts.verb} ${opts.target}`,
+        matchedApiSummary ? `new API [${matchedApiSummary}]` : "",
+        maskSelectors.length > 0 ? `${maskSelectors.length} mask(s) cleared` : "",
+        opts.textMarker ? `text "${opts.textMarker}"` : "",
+        opts.screenshotPath ? `shot ${opts.screenshotPath}` : "",
+      ].filter(Boolean);
+      return {
+        exitCode: 0,
+        note: `Act ready (${details.join("; ")})`,
+        ...(snapshot !== undefined ? { output: snapshot } : {}),
+      };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      return {
+        exitCode: 1,
+        note: `act ${opts.verb} failed (${detail}). Re-snapshot before interacting.`,
       };
     }
   }

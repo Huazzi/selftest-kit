@@ -74,6 +74,9 @@ export const ConfigSchema = z.object({
       test_output_dir: z.string().default("src/test/java"),
       openapi_url: z.string().url().optional(),
       api_success_assertions: z.array(z.string().min(1)).default([]),
+      api_denied_assertions: z
+        .array(z.string().min(1))
+        .default(["success=false", "data#empty"]),
       backend_globs: z
         .array(z.string().min(1))
         .default(["**/*.java", "**/pom.xml", "**/build.gradle*", "src/main/**"]),
@@ -244,6 +247,8 @@ export const RunRoundSchema = z.object({
   round: z.string().regex(/^R[1-9]\d*$/, "Round must match R1, R2, ..."),
   commit: z.string().default("unknown"),
   repoCommits: z.record(z.string(), z.string()).optional(),
+  targetRef: z.string().optional(),
+  deployedVersion: z.string().optional(),
   startedAt: z.string().min(1),
   browserDriver: BrowserDriverSchema.optional(),
   status: RoundStatusSchema.default("open"),

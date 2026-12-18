@@ -370,6 +370,8 @@ export function buildProgram(): Command {
     .requiredOption("--slug <slug>", "Short English feature slug (e.g. order-submit)")
     .option("--title <title>", "Human-readable requirement title for charter.md")
     .option("--branch <branch>", "Override detected git branch")
+    .option("--target-ref <ref>", "User-specified target branch/commit under test (kept separate from local workspace branch)")
+    .option("--deployed-version <ver>", "Verified test-server deployed version/commit (or '未知')")
     .option("--driver <driver>", "Browser driver for R1 (agent-browser | playwright-mcp | ego-browser)")
     .option("--prd <path>", "Local PRD file/directory path(s) to fingerprint in run.json", collectOption, [])
     .action((opts, cmd) => {
@@ -381,6 +383,8 @@ export function buildProgram(): Command {
         slug: opts.slug,
         title: opts.title,
         branch: opts.branch,
+        targetRef: opts.targetRef,
+        deployedVersion: opts.deployedVersion,
         driver: opts.driver,
         prdPaths: opts.prd,
       });
@@ -397,6 +401,8 @@ export function buildProgram(): Command {
     .description("Open next round (R2, R3...) under an existing runId")
     .requiredOption("--run <runId>", "Existing runId")
     .option("--driver <driver>", "Browser driver for this round (useful for A/B bake-off)")
+    .option("--target-ref <ref>", "User-specified target branch/commit under test")
+    .option("--deployed-version <ver>", "Verified test-server deployed version/commit (or '未知')")
     .option("--prd <path>", "Local PRD file/directory path(s) to fingerprint for this round", collectOption, [])
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
@@ -405,6 +411,8 @@ export function buildProgram(): Command {
         configPath: g.configPath,
         workspaceRoot: g.workspaceRoot,
         runId: opts.run,
+        targetRef: opts.targetRef,
+        deployedVersion: opts.deployedVersion,
         driver: opts.driver,
         prdPaths: opts.prd,
       });
@@ -494,7 +502,12 @@ export function buildProgram(): Command {
             `  Reusable finished cases (${r.reusableCases.length}): ${r.reusableCases.map((c) => `${c.id}(${c.status})`).join(", ") || "none"}`,
             `  Remaining actionable cases (${r.remainingCases.length}):`,
             ...r.remainingCases.slice(0, 12).map(
-              (c) => `    - [${c.scope}/${c.group}] ${c.id} (${c.status})${c.next ? ` -> ${c.next}` : ""}`,
+              (c) =>
+                `    - [${c.scope}/${c.group}] ${c.id} (${c.status})${
+                  c.pendingAssertions && c.pendingAssertions.length > 0
+                    ? ` [待补断言: ${c.pendingAssertions.join("、")}]`
+                    : ""
+                }${c.next ? ` -> ${c.next}` : ""}`,
             ),
             ...(r.remainingCases.length > 12 ? [`    ... (+${r.remainingCases.length - 12} more)`] : []),
             `  Deferred / pending cases (${r.deferredCases.length}): ${r.deferredCases.map((c) => c.id).join(", ") || "none"}`,
@@ -659,14 +672,18 @@ export function buildProgram(): Command {
 
   runCmd
     .command("case")
-    .description("Incrementally upsert a scenario result into case-results-R<n>.json and show live core closure progress")
+    .description("Incrementally upsert a scenario result or assertion checklist into case-results-R<n>.json and auto-derive status/REQ coverage")
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .requiredOption("--id <caseId>", "Scenario / case ID (e.g. SC-01)")
-    .requiredOption("--status <status>", "Canonical 6-state status: 通过 | 失败 | 部分覆盖 | 阻塞 | 未执行 | 待确认")
+    .option("--status <status>", "Canonical 6-state status (optional when --plan or --check is provided; auto-derived from assertions)")
     .option("--title <title>", "Optional short scenario title")
     .option("--layer <layer>", "Optional layer (ui | api | db | other)")
+    .option("--dimensions <list>", "Optional comma-separated product dimensions (FUNC,RULE,ERR,VIEW,CONS)")
     .option("--source <source>", "Independent expectation source (e.g. PRD §2.1 | EXP-xxx | 待确认)")
+    .option("--plan <assertions>", "Semicolon-separated assertion checklist to initialize/append as pending (e.g. '来源范围;去重;再次发布')")
+    .option("--check <expr>", "Update/add an assertion result ('断言=pass|fail|pending|blocked' or 'pass:断言'; repeatable)", collectOption, [])
+    .option("--req <list>", "REQ ID(s) bound to the assertions declared/updated by --plan or --check (e.g. REQ-28,REQ-29)")
     .option("--verified-reqs <list>", "Comma/ideographic-comma separated fully evidenced passed REQ IDs")
     .option("--passed-reqs <list>", "Alias of --verified-reqs (fully evidenced passed REQ IDs)")
     .option("--failed-reqs <list>", "Comma/ideographic-comma separated fully evidenced failed REQ IDs")
@@ -688,8 +705,12 @@ export function buildProgram(): Command {
         id: opts.id,
         title: opts.title,
         layer: opts.layer,
+        dimensions: opts.dimensions,
         status: opts.status,
         source: opts.source,
+        plan: opts.plan,
+        checks: opts.check,
+        reqs: opts.req,
         verifiedReqs: opts.verifiedReqs,
         passedReqs: opts.passedReqs,
         failedReqs: opts.failedReqs,
@@ -706,6 +727,11 @@ export function buildProgram(): Command {
         (r) =>
           [
             `${r.replaced ? "Updated" : "Recorded"} ${r.item.id} (${r.item.status}) -> ${r.filePath} (${r.totalRecordedCases} case(s) total)`,
+            ...(r.assertionCoverage
+              ? [
+                  `  Assertions: ${r.assertionCoverage.completed}/${r.assertionCoverage.total} (${r.assertionCoverage.percent}%) — pass ${r.assertionCoverage.passed} / fail ${r.assertionCoverage.failed} / blocked ${r.assertionCoverage.blocked} / pending ${r.assertionCoverage.pending}`,
+                ]
+              : []),
             ...(r.coreCoverage
               ? [
                   `  Core closure: ${r.coreCoverage.passed} pass / ${r.coreCoverage.failed} fail / ${r.coreCoverage.partial} partial / ${r.coreCoverage.unfinished.length} unfinished${
@@ -790,6 +816,7 @@ export function buildProgram(): Command {
         role: opts.role,
       });
       if (!g.json && res.routes) process.stdout.write(res.routes.join("\n") + "\n");
+      if (!g.json && res.output) process.stdout.write(res.output + "\n");
       if (!g.json && opts.role && res.entry.note) process.stderr.write(res.entry.note + "\n");
       if (g.json) {
         process.stderr.write(`${JSON.stringify(res, null, 2)}\n`);
@@ -1266,7 +1293,8 @@ export function buildProgram(): Command {
     .option("--form", "Send body as application/x-www-form-urlencoded")
     .option("--timeout-ms <n>", "Request timeout in milliseconds", "15000")
     .option("--expect-http <code>", "Assert exact HTTP status code")
-    .option("--expect-json <expr>", "Assert JSON path (path=val | path!=val | path~substr; repeatable)", collectOption, [])
+    .option("--expect-json <expr>", "Assert JSON path (path=val | != | ~ | #exists | #absent | #empty | #len>=N; repeatable)", collectOption, [])
+    .option("--expect-denied", "Apply project backend.api_denied_assertions template (default: success=false + data#empty)")
     .option("--no-default-assertions", "Skip backend.api_success_assertions from config.yaml for this request")
     .option("--run <runId>", "Target runId (enables evidence saving, step-log, --capture, and --record-table)")
     .option("--round <round>", "Target round (e.g. R1)")
@@ -1317,6 +1345,7 @@ export function buildProgram(): Command {
             ? parseIntOpt(opts.expectHttp, "--expect-http")
             : undefined,
         expectJson: opts.expectJson,
+        expectDenied: Boolean(opts.expectDenied),
         noDefaultAssertions: opts.defaultAssertions === false,
         recordTable: opts.recordTable,
         recordIdPath: opts.recordIdPath,
@@ -1336,6 +1365,8 @@ export function buildProgram(): Command {
         (r) =>
           [
             `API ${r.ok ? "PASS" : "FAIL"}: HTTP ${r.httpStatus} (${r.durationMs}ms)${
+              r.purpose === "explore" ? " [explore]" : ""
+            }${
               r.sessionExpired ? " [SESSION EXPIRED]" : ""
             }`,
             ...r.assertions.map(
@@ -1434,9 +1465,17 @@ export function buildProgram(): Command {
         res,
         (r) =>
           r.clean
-            ? `Sanitize scan PASS: ${r.scannedFiles} file(s) scanned, 0 secret leaks detected.`
+            ? `Sanitize scan (text only) PASS: ${r.scannedFiles} text file(s) scanned, 0 secret leaks detected${
+                r.skippedBinaryFiles > 0
+                  ? ` (${r.skippedBinaryFiles} binary/image file(s) not scanned — review screenshots manually)`
+                  : ""
+              }.`
             : [
-                `Sanitize scan FAIL: ${r.findings.length} potential secret leak(s) in ${r.scannedFiles} file(s):`,
+                `Sanitize scan (text only) FAIL: ${r.findings.length} potential secret leak(s) in ${r.scannedFiles} text file(s)${
+                  r.skippedBinaryFiles > 0
+                    ? ` (${r.skippedBinaryFiles} binary/image file(s) not scanned)`
+                    : ""
+                }:`,
                 ...r.findings.map(
                   (f) => `  - ${f.file}:${f.line} [${f.rule}] ${f.snippet}`,
                 ),
@@ -1473,7 +1512,13 @@ export function buildProgram(): Command {
         (r) =>
           [
             `Evidence verify: ${r.ok ? "PASS" : "FAIL"} (${r.reportPath})`,
-            ...(r.reqCoverage ? [coverageText(r.reqCoverage)] : []),
+            `  Gates: files=${r.gates.files.ok ? "PASS" : "FAIL"} | report=${r.gates.report.ok ? "PASS" : "FAIL"} | assertions=${r.gates.assertions.ok ? "PASS" : "FAIL"} | sanitize=${r.gates.sanitize.ok ? "PASS" : "FAIL"} | coverage=core ${r.gates.coverage.coreClosed}/${r.gates.coverage.coreTotal}`,
+            ...(r.reqCoverage ? [`  ${coverageText(r.reqCoverage)}`] : []),
+            ...(r.assertionCoverage
+              ? [
+                  `  Assertions: ${r.assertionCoverage.completed}/${r.assertionCoverage.total} (${r.assertionCoverage.percent}%) — pass ${r.assertionCoverage.passed} / fail ${r.assertionCoverage.failed} / blocked ${r.assertionCoverage.blocked} / pending ${r.assertionCoverage.pending}`,
+                ]
+              : []),
             ...(r.coreCoverage ? [`  Core cases: ${r.coreCoverage.total} total, ${r.coreCoverage.passed} passed, ${r.coreCoverage.failed} failed, ${r.coreCoverage.unfinished.length} unfinished`] : []),
             `  Markdown files checked: ${r.checkedMarkdownFiles.length} (${r.checkedMarkdownFiles.join(", ")})`,
             `  Local links checked: ${r.totalLocalLinks} (unique valid: ${r.validLinks.length}, missing: ${r.missingLinks.length}, empty: ${r.emptyFiles.length}, escaped: ${r.escapedPaths.length})`,
@@ -1486,7 +1531,14 @@ export function buildProgram(): Command {
             ...r.escapedPaths.map(
               (p) => `  [ESCAPED] ${p.sourceFile}:L${p.line} ${p.target}: ${p.reason}`,
             ),
-            `  Sanitize: ${r.sanitize.clean ? "PASS" : `FAIL (${r.sanitize.findings.length} finding(s))`} (${r.sanitize.scannedFiles} file(s) scanned)`,
+            ...r.placeholders.map(
+              (p) => `  [PLACEHOLDER] ${p.sourceFile}:L${p.line} ${p.snippet}`,
+            ),
+            `  Sanitize (text only): ${r.sanitize.clean ? "PASS" : `FAIL (${r.sanitize.findings.length} finding(s))`} (${r.sanitize.scannedFiles} text file(s) scanned${
+              r.sanitize.skippedBinaryFiles > 0
+                ? `; ${r.sanitize.skippedBinaryFiles} binary/image file(s) not scanned`
+                : ""
+            })`,
             ...r.warnings.map((w) => `  [WARN] ${w}`),
             ...(r.groupedActions ? [r.groupedActions.markdownTable] : []),
           ].join("\n"),

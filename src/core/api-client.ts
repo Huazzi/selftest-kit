@@ -80,6 +80,14 @@ const DIAGNOSTIC_RESPONSE_HEADERS = new Set([
 const SENSITIVE_KEY_RE =
   /^(?:password|passwd|pwd|secret|client_?secret|access_?token|refresh_?token|id_?token|auth_?token|jwt|api_?key|private_?key|cookie|set_?cookie|session_?id|authorization)$/i;
 
+const PHONE_CONTEXT_KEY_RE =
+  /^(?:phone|mobile|tel|telephone|username|user_name|account|login_name|loginName|contact)$/i;
+const CN_MOBILE_EXACT_RE = /^1[3-9]\d{9}$/;
+
+function maskCnMobile(raw: string): string {
+  return `${raw.slice(0, 3)}****${raw.slice(7)}`;
+}
+
 const JWT_VALUE_RE =
   /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/;
 const BEARER_VALUE_RE = /^Bearer\s+[A-Za-z0-9._~+/=-]{16,}$/i;
@@ -515,6 +523,72 @@ export function evaluateAssertions(params: {
     const expr = rawExpr.trim();
     if (!expr) continue;
 
+    // Special suffix assertions:
+    //   path#exists | path#absent | path#empty | path#len(=|!=|>=|<=|>|<)N
+    const unaryMatch = expr.match(/^(.+?)#(exists|absent|empty)$/i);
+    if (unaryMatch?.[1] && unaryMatch[2]) {
+      const pathStr = unaryMatch[1].trim();
+      const pred = unaryMatch[2].toLowerCase();
+      const actualVal = getJsonPath(params.jsonBody, pathStr);
+      const isEmpty =
+        actualVal === undefined ||
+        actualVal === null ||
+        actualVal === "" ||
+        (Array.isArray(actualVal) && actualVal.length === 0) ||
+        (typeof actualVal === "object" &&
+          !Array.isArray(actualVal) &&
+          Object.keys(actualVal as Record<string, unknown>).length === 0);
+      const passed =
+        pred === "exists"
+          ? actualVal !== undefined && actualVal !== null
+          : pred === "absent"
+            ? actualVal === undefined || actualVal === null
+            : isEmpty;
+      results.push({
+        kind: "json",
+        expression: expr,
+        passed,
+        expected: `#${pred}`,
+        actual: formatVal(actualVal),
+      });
+      continue;
+    }
+
+    const lenMatch = expr.match(/^(.+?)#len\s*(>=|<=|!=|=|>|<)\s*(\d+)$/i);
+    if (lenMatch?.[1] && lenMatch[2] && lenMatch[3]) {
+      const pathStr = lenMatch[1].trim();
+      const cmp = lenMatch[2];
+      const expectedLen = Number.parseInt(lenMatch[3], 10);
+      const actualVal = getJsonPath(params.jsonBody, pathStr);
+      const actualLen =
+        Array.isArray(actualVal) || typeof actualVal === "string"
+          ? actualVal.length
+          : actualVal && typeof actualVal === "object"
+            ? Object.keys(actualVal as Record<string, unknown>).length
+            : -1;
+      const passed =
+        actualLen >= 0 &&
+        (cmp === "="
+          ? actualLen === expectedLen
+          : cmp === "!="
+            ? actualLen !== expectedLen
+            : cmp === ">="
+              ? actualLen >= expectedLen
+              : cmp === "<="
+                ? actualLen <= expectedLen
+                : cmp === ">"
+                  ? actualLen > expectedLen
+                  : actualLen < expectedLen);
+      results.push({
+        kind: "json",
+        expression: expr,
+        passed,
+        expected: `len ${cmp} ${expectedLen}`,
+        actual: actualLen >= 0 ? String(actualLen) : formatVal(actualVal),
+      });
+      continue;
+    }
+
     let op: "!=" | "~" | "=";
     let sepIdx = expr.indexOf("!=");
     if (sepIdx > 0) {
@@ -577,6 +651,9 @@ export function redactSensitiveData(value: unknown, key = ""): unknown {
   if (typeof value === "string") {
     if (JWT_VALUE_RE.test(value) || BEARER_VALUE_RE.test(value)) {
       return "[REDACTED]";
+    }
+    if (key && PHONE_CONTEXT_KEY_RE.test(key) && CN_MOBILE_EXACT_RE.test(value.trim())) {
+      return maskCnMobile(value.trim());
     }
     return value;
   }

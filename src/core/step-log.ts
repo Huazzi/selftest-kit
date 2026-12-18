@@ -205,11 +205,33 @@ export function extractTargetMinFromStartMarker(
   return undefined;
 }
 
+/**
+ * Detects whether an incoming action is an automatic retry of the same command
+ * that failed within the recent window (default 60s).
+ */
+export function detectImplicitRetry(
+  entries: StepLogEntry[],
+  action: string,
+  nowMs: number,
+  windowMs = 60_000,
+): boolean {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const e = entries[i]!;
+    const tsMs = Date.parse(e.ts);
+    if (!Number.isFinite(tsMs)) continue;
+    if (nowMs - tsMs > windowMs) break;
+    if (e.action === action) {
+      return !e.ok;
+    }
+  }
+  return false;
+}
+
 function classifyPaceAction(elapsedSec: number, targetSec: number): PaceAction {
   const overLimitSec = Math.max(50 * 60, targetSec);
   return elapsedSec >= overLimitSec
     ? "over-limit"
-    : elapsedSec >= targetSec * 0.8
+    : elapsedSec >= targetSec * 0.85
       ? "report"
       : elapsedSec >= targetSec * 0.5
         ? "core-only"

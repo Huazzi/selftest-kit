@@ -24,6 +24,7 @@ import {
   appendStepLog,
   buildPaceHint,
   computeRoundPace,
+  detectImplicitRetry,
   type PaceHint,
   readStepLog,
 } from "../core/step-log.js";
@@ -53,6 +54,7 @@ export interface ApiRequestParams {
   timeoutMs?: number;
   expectHttp?: number;
   expectJson?: string[];
+  expectDenied?: boolean;
   noDefaultAssertions?: boolean;
   recordTable?: string;
   recordIdPath?: string;
@@ -72,6 +74,7 @@ export interface ApiEvidenceFile {
   meta: {
     label?: string;
     case?: string;
+    purpose?: "acceptance" | "explore";
     runId?: string;
     round?: string;
     timestamp: string;
@@ -107,6 +110,7 @@ export interface ApiEvidenceFile {
 
 export interface ApiRequestCommandResult {
   ok: boolean;
+  purpose?: "acceptance" | "explore";
   httpStatus: number;
   durationMs: number;
   sessionExpired: boolean;
@@ -328,10 +332,14 @@ export async function apiRequestCommand(
   const sessionExpired =
     Boolean(params.role) && (res.status === 401 || isRedirectToLogin);
 
-  // Use explicit --expect-json if provided; otherwise fall back to config backend.api_success_assertions
+  // Combine --expect-denied template (when set) + explicit --expect-json, else fall back to backend.api_success_assertions
+  const deniedDefaults = params.expectDenied
+    ? loaded.config.backend.api_denied_assertions
+    : [];
+  const explicitJson = params.expectJson ?? [];
   const effectiveExpectJson =
-    params.expectJson && params.expectJson.length > 0
-      ? params.expectJson
+    params.expectDenied || explicitJson.length > 0
+      ? [...deniedDefaults, ...explicitJson]
       : !params.noDefaultAssertions &&
           loaded.config.backend.api_success_assertions.length > 0
         ? loaded.config.backend.api_success_assertions
@@ -474,10 +482,18 @@ export async function apiRequestCommand(
   const evidenceReqHeaders = filterRequestHeadersForEvidence(requestHeaders);
   const diagnosticResHeaders = extractDiagnosticResponseHeaders(res.headers);
 
+  const purpose: "acceptance" | "explore" | undefined =
+    params.testCase?.trim()
+      ? "acceptance"
+      : runDir && params.round
+        ? "explore"
+        : undefined;
+
   const evidenceObj: ApiEvidenceFile = {
     meta: {
       ...(params.label ? { label: params.label } : {}),
       ...(params.testCase ? { case: params.testCase } : {}),
+      ...(purpose ? { purpose } : {}),
       ...(params.runId ? { runId: params.runId } : {}),
       ...(params.round ? { round: params.round } : {}),
       timestamp: startedAt,
@@ -529,18 +545,26 @@ export async function apiRequestCommand(
   // Record in step-log with kind="api" (does not pollute UI step counts!)
   let pace: PaceHint | undefined;
   if (runDir && params.round) {
+    const apiAction = `${method} ${targetUrl.pathname}${
+      params.role ? ` [${params.role}]` : " [anon]"
+    }`;
+    let implicitRetry = false;
+    try {
+      const prior = readStepLog(runDir, params.round);
+      implicitRetry = detectImplicitRetry(prior, apiAction, Date.parse(startedAt));
+    } catch {
+      // ignore read errors on first log
+    }
     appendStepLog(runDir, {
       ts: startedAt,
       round: params.round,
       phase: StepPhaseSchema.parse(params.phase ?? "exec"),
       kind: "api",
-      action: `${method} ${targetUrl.pathname}${
-        params.role ? ` [${params.role}]` : " [anon]"
-      }`,
+      action: apiAction,
       ok,
       exitCode: ok ? 0 : 1,
       durationMs,
-      retry: false,
+      retry: implicitRetry,
       ...(sessionExpired ? { note: "session expired" } : {}),
     });
     try {
@@ -558,6 +582,7 @@ export async function apiRequestCommand(
 
   return {
     ok,
+    ...(purpose ? { purpose } : {}),
     httpStatus: res.status,
     durationMs,
     sessionExpired,
