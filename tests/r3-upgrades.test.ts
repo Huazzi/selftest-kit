@@ -304,7 +304,7 @@ describe("R3 upgrades: failedReqs, resume segments, charter lint, wait-api, and 
     expect(rendered.reportMarkdown).toContain("段间等待");
   });
 
-  it("flags core budget filling 80% exec window, coarse scenarios (>6 REQs), and unrepresented cross-entry risk", () => {
+  it("flags core budget filling 85% exec window, coarse scenarios (>6 REQs), and unrepresented cross-entry risk", () => {
     const reqRows = Array.from({ length: 12 }, (_, i) => {
       const id = `REQ-${String(i + 1).padStart(2, "0")}`;
       return `| ${id} | PRD §${i + 1} | 需求条目 ${id} |`;
@@ -314,7 +314,7 @@ describe("R3 upgrades: failedReqs, resume segments, charter lint, wait-api, and 
 
 ## 调度与测试范围
 - 执行至交付目标：30 分钟
-- G1 12分钟；G2 12分钟
+- G1 13分钟；G2 13分钟
 
 ## PRD 需求点清单（REQ）
 | 需求点 | 来源章节 | 产品要求摘要 |
@@ -332,8 +332,8 @@ ${reqRows}
 
     const lint = lintCharterMarkdown(charter, { targetMin: 30 });
     expect(lint.ok).toBe(true);
-    expect(lint.plan?.estimatedCoreMin).toBe(24);
-    expect(lint.plan?.execWindowMin).toBe(24);
+    expect(lint.plan?.estimatedCoreMin).toBe(26);
+    expect(lint.plan?.execWindowMin).toBe(26);
     expect(lint.plan?.conditionalOnlyReqs).toHaveLength(7);
     expect(lint.plan?.deferredOnlyReqs).toEqual(["REQ-11", "REQ-12"]);
 

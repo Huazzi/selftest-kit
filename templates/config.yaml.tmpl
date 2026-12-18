@@ -47,4 +47,6 @@ backend:
   # test_cmd: mvn test
   # test_output_dir: src/test/java
   # openapi_url: http://localhost:8080/v3/api-docs
+  # api_success_assertions: ["code=200"] # 默认成功业务断言（未传 --expect-json 时自动附加）
+  # api_denied_assertions: ["success=false", "data#empty"] # 配合 --expect-denied 使用的权限拒绝断言模板
   # escalation_globs: ["**/dto/**", "**/vo/**", "**/enums/**", "**/*Controller.java", "**/security/**"]

@@ -1,0 +1,55 @@
+{
+  "round": "R1",
+  "updatedAt": "2026-12-17T10:48:01.016Z",
+  "cases": [
+    {
+      "id": "SC-02",
+      "status": "失败",
+      "expectationSource": "PRD A §三③",
+      "failedReqs": [
+        "REQ-14"
+      ],
+      "actualAndGaps": "特定在班学生画像接口返回权限拒绝；另一学生全科画像可正常查看，缺无任务学生名单与切科清理组合。",
+      "evidence": [
+        {
+          "label": "受影响学生拒绝响应",
+          "path": "evidence/R1/sc02-rejected.json"
+        },
+        {
+          "label": "全科画像截图",
+          "path": "evidence/R1/sc02-portrait.png"
+        }
+      ],
+      "followUp": {
+        "reason": "BUG-02使特定在班学生画像主链路失败；切科清理未穷举",
+        "owner": "研发与测试",
+        "next": "修复在班校验一致性后逐学生复跑，并补无记录与切科组合",
+        "done": "所有有效在班学生均可进入当前学段全科画像"
+      }
+    },
+    {
+      "id": "SC-15",
+      "status": "失败",
+      "expectationSource": "PRD A §二、B §二",
+      "failedReqs": [
+        "REQ-02"
+      ],
+      "partialReqs": [
+        "REQ-21"
+      ],
+      "actualAndGaps": "班主任跨科学科菜单缺失（BUG-01）；未任课变体与合法全科任务详情待修复后复验。",
+      "evidence": [
+        {
+          "label": "班主任学科菜单截图",
+          "path": "evidence/R1/sc15-menu.png"
+        }
+      ],
+      "followUp": {
+        "reason": "BUG-01阻断班主任全科主链路；未任课变体尚无受控样例",
+        "owner": "研发与测试",
+        "next": "修复班主任全科范围后复验学科菜单与全科班级任务详情",
+        "done": "班主任在所带行政班可见全部开通学科并可进入合法任务详情"
+      }
+    }
+  ]
+}

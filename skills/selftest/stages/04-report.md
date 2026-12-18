@@ -14,7 +14,7 @@
      --auth-failures <登录失败次数> \
      --notes "<稳定性或异常简注>" --json
    ```
-   若本轮未产生步骤日志，显式传入实测值，不编造未采集的总步数。交付时分别列出目标、确认后墙钟时间、外部等待、有效执行时间和建轮总历时。`timeline` 的 `recordedSec` 与 `unaccountedSec` 反映日志实际覆盖与未归因间隔。
+   若本轮未产生步骤日志，显式传入实测值，不编造未采集的总步数。**单一数据源原则**：指标只写进 `run.json`，严禁另写 `metrics-R<n>.json` 等易过期的中间副本。交付时分别列出目标、确认后墙钟时间、外部等待、有效执行时间和建轮总历时。`timeline` 的 `recordedSec` 与 `unaccountedSec` 反映日志实际覆盖与未归因间隔。
 2. **汇总账本数据**：运行 `selftest record list --run <runId> --round <R1> --json`，确保报告与明细中的数据登记条数与 `run.json` 完全一致。
 3. **预生成本轮清理 SQL**（只生成，不执行）：
    ```bash
@@ -28,7 +28,7 @@
      ```bash
      selftest report render --run <runId> --round <R1> --write --json
      ```
-     若同轮通过 `selftest run resume` 完成了分段续测，更新 `case-results-R<n>.json` 后直接用 `--write --force` 刷新统一报告（自动输出各段有效时长与段间等待），再补全产品叙事与缺陷卡片即可，无需手工拼凑补丁计时 JSON。
+     若同轮通过 `selftest run resume` 完成了分段续测，更新 `case-results-R<n>.json` 后直接用 `--write --force` 刷新统一报告：**CLI 会自动从 `charter.md` 回填维度标签、保留成对锚点（`<!-- selftest:narrative:...:start/end -->`）中已填写的人工结论与缺陷卡片、只刷新确定性数据块**，不再需要手工拼凑补丁报告或计时 JSON。
    - 模型只需专注补全主报告的「提测建议与直接理由」、独立缺陷短卡片（`[BUG-01]`）、风险观察及必要的明细文字说明，无需手算 REQ 编号或手抄 DB 主键。
    - **按需增量更新项目经验备忘**：若本轮新发现了账号跨单位约束、已验证入口/接口路径、可复用造数最小参数、共享容器副作用（如发布清空选题篮）或表级联关系，向 `selftest/project-notes.md` 增量补充 2–5 行（脱敏、禁写密码/Cookie/Token，总篇幅保持 ≤ 200 行）。
    - **编写主报告 `<runDir>/report-R<n>.md` 与执行明细 `<runDir>/details-R<n>.md` 规范**：
@@ -53,11 +53,15 @@
 6. **证据链接与脱敏写作铁律**：
    - 所有本地证据必须使用指向 `runDir` 内的相对链接，源码线索路径用反引号（如 `` `backend:src/main/java/.../Controller.java:51` ``），禁止指向 worktree 的绝对路径链接。
    - 严禁写成 `[1]`、`[2]`，一律写语义名称（如 `[删除后列表仍显示视频截图]`、`[越权修改被拒响应]`）。
-7. **强制机器核查（递归校验主报告 + 明细文档的证据链接与脱敏）**：
+7. **强制机器核查（5 项独立门禁：文件 / 报告完整性 / 断言证据 / 文本脱敏 / 覆盖度）**：
    ```bash
    selftest evidence verify --run <runId> --round <R1> --require-actions --json
    ```
-   若返回 `ok: false`，补齐缺失的矩阵行、处理建议、证据或脱敏后重跑。通过、失败和部分覆盖的核心用例都要有可读取、非空的轮次内相对证据链接。还要单独核对 `coreCoverage` 中的 passed、failed、partial、unfinished 和 untouchedGroups。证据检查通过仅表示报告合规。核心缺口尚存时在结论中明示影响，无法补测时保留受限报告。不能用补测建议代替真实断言。
+   - `files`、`report`、`assertions`、`sanitize` 四项门禁任一不过，整体 `ok` 即为 `false`：
+     - **禁止残留未填写模板占位符**（如 `<请用...>`、`<存在失败场景...>`、`<待补充...>`、`<按需补充...>`）；存在失败场景时主报告 `## 2. 待处理问题` 必须有缺陷短卡片；
+     - **已判定为通过或失败的断言必须具备有效本地证据**；交付前抽检关键截图，确认未拍到加载动画或空白页；
+     - **诚实声明脱敏范围**：`sanitize` 仅扫描文本文件（含 `.jsonl` 与手机号上下文），输出中会明确列出未扫描的二进制/PNG 截图数（`skippedBinaryFiles`），**严禁把文本扫描通过写成“全部证据（含截图）脱敏无发现”**。
+   - 若返回 `ok: false`，补齐缺失的矩阵行、占位符、缺陷卡、处理建议、证据或脱敏后重跑。核心缺口尚存时在结论中明示影响，无法补测时保留受限报告。不能用补测建议代替真实断言。
    核证后以 `selftest run log-step --run <id> --round R1 --activity --action report` 记录交付终点（有独立实测时长再传 `--duration-ms`），重新执行步骤 1 更新指标，用 `run pace` 复算，在交付消息中给出实际耗时。报告撰写时不能预填尚未结束的计时。
 
 8. 若本轮涉及多驱动对照演练，将 `selftest run compare` 输出存为 `compare-R1-R2.md` 并在第 5 节引用。

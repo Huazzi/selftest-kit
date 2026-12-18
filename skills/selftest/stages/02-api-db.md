@@ -59,19 +59,20 @@
     --capture entityId=data.id \
     --json
 
-  # 示例：列表查询加 --filter-run-id（或 --pick），避免无关历史数据灌满证据
+  # 示例：列表查询加 --filter-run-id（或 --pick）与业务字段断言（支持 #len>=N / #exists / #absent / #empty）
   selftest api request \
     --run <runId> --round <R1> --case <SC-02> --label <SC-02_list> \
     --role <role> --method GET --path /xxx/list \
-    --filter-run-id --expect-http 200 --expect-json "code=200" --json
+    --filter-run-id --expect-http 200 --expect-json "code=200" --expect-json "data.items#len>=1" --json
 
-  # 示例：匿名未登录拦截（不传 --role）或跨角色越权测试（引用 {{var:entityId}}）
+  # 示例：匿名未登录拦截（不传 --role）或跨角色越权测试（推荐 --expect-denied 自动断言拒绝码 + data#empty）
   selftest api request \
     --run <runId> --round <R1> --case <SC-03> --label <SC-03_denied> \
-    --role <other_role> --method PUT --path /xxx/rename \
-    --body '{"id":"{{var:entityId}}","name":"hack"}' \
-    --expect-http 200 --expect-json "code=400" --json
+    --role <other_role> --method GET --path /xxx/detail \
+    --query "id={{var:entityId}}" \
+    --expect-http 200 --expect-denied --expect-json "data.questions#absent" --json
   ```
+- **正式验收 vs 探索请求硬规则**：在打开的轮次中，**所有正式验收请求必须传入 `--case <SC-xx>` 并附带具体业务字段 `--expect-json`（拒绝负例用 `--expect-denied`）**；未传 `--case` 的请求会被 CLI 自动标记为 `purpose: "explore"`，不作为正式验收证据。
 - **仅在兜底时借浏览器发包**：若某接口强依赖前端 JS 运行时签名或内存态加密导致纯 HTTP 无法调用，才退回在浏览器会话中执行同源 `fetch`。
 - 构造写操作请求体时，名称、备注等非受限文本字段**尽量带上 `runId` 前缀**。
 - 涉及“失败后原数据不变”类校验（`ERR` / `RULE`），**操作前先通过 DBHub 拍快照**，失败后再次核对确认原数据完好未受损。

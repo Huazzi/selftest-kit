@@ -298,7 +298,44 @@ describe("High-leverage efficiency & deterministic reporting upgrades", () => {
     expect(secondRender.written).toHaveLength(0);
     expect(secondRender.skipped).toHaveLength(2);
 
-    // 4. Rendered files pass strict evidence verify --require-actions out of the box!
+    // 4. Raw skeleton with unfilled narrative placeholders must be blocked by report gate
+    const rawVerify = evidenceVerifyCommand({
+      cwd,
+      runId,
+      round: "R1",
+      requireActions: true,
+    });
+    expect(rawVerify.ok).toBe(false);
+    expect(rawVerify.gates.report.ok).toBe(false);
+    expect(rawVerify.gates.report.placeholders).toBeGreaterThan(0);
+
+    // Fill narrative placeholders, then re-verify (should PASS) and ensure --force preserves narrative
+    const filledReport = rendered.reportMarkdown.replace(
+      "<请用 1–2 句写明产品级因果判断>",
+      "核心上传链路通过，SC-02 待补异常场景。",
+    );
+    const filledDetails = rendered.detailsMarkdown
+      .replace(
+        "- <按需补充关键接口入参、响应要点与只读 SQL 核对>",
+        "- POST /videos 返回 200 且入库 videos:101。",
+      )
+      .replace(
+        "- <按需补充页面交互、控制台健康度与双视口截图观察；主观观感归入探索发现>",
+        "- 页面无控制台报错，上传提示清晰。",
+      );
+    writeFileSync(rendered.reportPath, filledReport, "utf8");
+    writeFileSync(rendered.detailsPath, filledDetails, "utf8");
+
+    const forcedRender = reportRenderCommand({
+      cwd,
+      runId,
+      round: "R1",
+      write: true,
+      force: true,
+    });
+    expect(forcedRender.reportMarkdown).toContain("核心上传链路通过，SC-02 待补异常场景。");
+    expect(forcedRender.detailsMarkdown).toContain("POST /videos 返回 200 且入库 videos:101。");
+
     const verify = evidenceVerifyCommand({
       cwd,
       runId,
@@ -306,6 +343,10 @@ describe("High-leverage efficiency & deterministic reporting upgrades", () => {
       requireActions: true,
     });
     expect(verify.ok).toBe(true);
+    expect(verify.gates.files.ok).toBe(true);
+    expect(verify.gates.report.ok).toBe(true);
+    expect(verify.gates.assertions.ok).toBe(true);
+    expect(verify.gates.sanitize.ok).toBe(true);
     expect(verify.reqCoverage?.verified?.ids).toEqual(["REQ-01"]);
   });
 });
