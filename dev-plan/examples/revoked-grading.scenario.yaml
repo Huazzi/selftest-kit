@@ -1,0 +1,55 @@
+# SC-07 的拒绝打分子断言。仅供本地模拟，不能代表 SC-07 全部覆盖。
+schema: 1
+kind: scenario
+id: grading.revoked
+version: 1
+profile: mock-only
+contract: grading-demo-v1
+roles: [owner, publisher, learner]
+inputs: {marker: string}
+resources: {write: [fixture.demo]}
+case: SC-07
+requirements: [REQ-13]
+source: charter.SC-07
+coverage: partial
+distinct: [[owner, publisher]]
+steps:
+  - id: setup
+    action: fixture
+    ref: grading.create-class@1
+    with: {marker: "{{input.marker}}"}
+  - id: open
+    action: flow
+    ref: teacher.open-grading@1
+    with: {taskId: "{{step.setup.taskId}}", answerId: "{{step.setup.answerId}}"}
+  - id: dissolve
+    action: update
+    role: owner
+    method: PUT
+    path: "/demo/classes/{{step.setup.classId}}"
+    body: {active: false}
+    owned: {table: demo_class, id: "{{step.setup.classId}}"}
+    expect: {http: 200, code: 200, fields: {data.active: false}}
+  - id: denied
+    action: click
+    role: owner
+    page: "{{step.open.page}}"
+    target: {button: "35", matches: 1}
+    mutation: {table: demo_answer, id: "{{step.setup.answerId}}"}
+    wait:
+      request: {method: PUT, path: "/demo/answers/{{step.setup.answerId}}", http: 200, code: 420}
+      hidden: 退出批阅
+      visible: 任务详情
+      stableMs: 500
+      timeoutMs: 5000
+    evidence: [request, screenshot, snapshot]
+  - id: unchanged
+    action: dbCheck
+    probe: answerScore
+    with: {answerId: "{{step.setup.answerId}}"}
+    expect: {rows: 1, fields: {score: null}}
+assertions:
+  - {id: deny-save, step: denied, check: request, evidence: request}
+  - {id: stop-editing, step: denied, check: view, evidence: screenshot}
+  - {id: preserve-answer, step: unchanged, check: fields, evidence: db}
+outputs: {}

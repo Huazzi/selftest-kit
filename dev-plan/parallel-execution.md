@@ -1,6 +1,6 @@
 # 有限并行与子 Agent 接续协议
 
-[设计总览](README.md) · [完整计划样例](disband-class.plan.yaml) · [效果验收](assets-and-evaluation.md)
+[设计总览](README.md) · [完整计划样例](disband-class.plan.yaml) · [资源评估](resource-assessment.md) · [效果验收](assets-and-evaluation.md)
 
 面向首版实现。下文的建议默认值可以根据试点数据调整。宿主负责 Agent 的创建、接续和终止。Worker 是一轮内稳定的执行者编号，组是一次派发的业务单位，场景是最终验收与覆盖率的单位。一次尝试由 `round + group + attempt` 标识。
 
@@ -235,6 +235,7 @@ execution:
   assets:
     capture: candidate
     reuse: verified
+    persist: false
   metrics:
     detailed_timing: true
 ```
@@ -299,7 +300,7 @@ execution:
 
 ## 8. 实施与验收
 
-实施顺序为 P0 时间基线及只读预览 → P1a 资源核验、审核绑定、短锁和执行上下文 → P1b 会话与文件隔离 → P1c 占用与恢复 → P1d Skill 接续及汇总 → 测试服试点。启用真实并发前先在本地假驱动和独立进程中验证。
+并行子模块的实施顺序为 P0 时间基线及只读预览 → P1a 资源核验、审核绑定、短锁和执行上下文 → P1b 会话与文件隔离 → P1c 占用与恢复 → P1d Skill 接续及汇总 → 测试服试点。造数、Flow、证据处理与后续里程碑见[完整实施顺序](README.md#4-实施顺序与阶段出口)。启用真实并发前先在本地假驱动和独立进程中验证。
 
 | 编号 | 自动化或演练输入 | 预期结果 |
 |---|---|---|

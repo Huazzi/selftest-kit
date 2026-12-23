@@ -34,34 +34,11 @@
 4. 跨轮持久化遵循项目配置与审阅约定。候选标为 candidate，已验证且获准复用的版本标为 verified，失效标为 stale。没有第二次执行机会的动作保持候选。未启用持久化时仅保留本轮所需记录。
 5. 既有 [收尾规则](../skills/selftest/stages/05-finalize.md) 对生成 Playwright 或 JUnit 脚本有明确的人审条件。新增声明式资产需单独说明生命周期。自动捕获不等于授权修改业务仓、生成外部单测或确认产品预期。
 
-### 2.2 最小动作示例
+### 2.2 同一场景的三层示例
 
-下面是后续拟支持的 Flow 描述，文案和定位条件由项目实际页面校验后填入。当前 CLI 无法直接执行。
+使用[模拟班级 Fixture](examples/create-class.fixture.yaml)建立受控前态，通过[教师 Flow](examples/teacher-grading.flow.yaml)打开并保留原批阅页，再在[拒绝打分 Scenario](examples/revoked-grading.scenario.yaml)里验证接口、页面及数据库。完整语法见[公共资产协议](asset-management.md)。回放示例仅覆盖 SC-07 的部分断言。
 
-```yaml
-kind: flow
-id: teacher.open-grading
-version: 1
-state: candidate
-driver: agent-browser
-role: teacher
-inputs: [taskId, taskName]
-preconditions: [identityVerified, taskListReady]
-steps:
-  - action: locateCard
-    by: [taskId, taskName]
-    expectedMatches: 1
-  - action: clickWithinCard
-    text: 去批阅
-  - action: expectVisible
-    text: 退出批阅
-evidence: [page, matchingRequestSummary]
-onUnexpected: stopAndInspect
-```
-
-动作执行器只接受白名单原语。定位不得回放旧快照引用。匹配到多张同名卡片时停止，不能默认点第一张。区分本地切换、真实新请求、异步保存三类等待。只在确实应发请求时等待新接口，同时核实业务码。目标若是 UI 行为，保留真实页面操作和反馈断言。
-
-写入类动作沿用 [api-batch.ts](../src/commands/api-batch.ts) 的单笔主键登记约束。多条级联、文件上传、解散和删除等需要明确前态、授权和核验的步骤单独处理。每次写前检查当前组资源许可，写后即时登记。超时先对账，禁止整体重放。无法定位时保留现场交回 Agent。业务断言失败按实记录，禁止自动降低预期。
+[浏览器执行器](flow-engine.md)区分本地切换、真实接口和异步保存，仅在必要时传回局部快照。[数据构造引擎](fixture-engine.md)沿用真实业务接口和即时登记机制。两个引擎共享[证据处理流程](evidence-pipeline.md)。[回归选择](regression-selection.md)决定建议优先级，不改变产品预期。
 
 ### 2.3 失效判断
 
@@ -80,6 +57,7 @@ onUnexpected: stopAndInspect
 | P | 有限并行，原有动作 | 分离并行收益和协调成本 |
 | F | 单 Agent，允许本轮动作复用 | 量化缩短工具往返的贡献 |
 | PF | 有限并行和本轮动作复用 | 判断组合效果及副作用 |
+| PE | PF 加增量证据处理 | 隔离增量整理与报告生成的收益，检查交付屏障 |
 | R | 已验证资产回放 | 独立比较修复复测和回归时间 |
 
 先选资源独立度高、共享账号强依赖两类需求。对同一需求用 1、2、3 个子 Agent 上限做敏感性对照，不能突破需求档位。基准环境使用固定缺陷样例或已知异常路径。测试服发布变化、依赖故障和人为等待单独标出。条件允许时每组至少三次，交错运行顺序并报告中位数、范围和样本数。样本不足只发布观察值，不外推。

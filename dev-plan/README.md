@@ -2,9 +2,24 @@
 
 状态为待实施设计。基于仓库版本 `ace35c9`，范围包括 Skill、TypeScript CLI 和项目级测试资产。本文中的新增命令、参数和配置均为设计接口。现有工具尚未实现这些接口。
 
-- [调度与工程落地](parallel-execution.md) 给出分组算法、子 Agent 协作协议、并发控制、容错和实现顺序。
-- [22 个场景的完整分组示例](disband-class.plan.yaml) 使用已解散定向班需求，演示如何派发、复用、补派和降级。示例仅含计划数据，不含环境凭据。
-- [测试资产与效果验收](assets-and-evaluation.md) 说明怎样在首次测试中复用新动作、怎样评估时间和 Token 成本。
+## 设计索引与需求追溯
+
+**本轮交付完整设计，代码分阶段实施。** 下表是后续开发的核对清单。阶段表示实施先后，验收编号对应各模块末尾的可验证条件。表内新增能力均待实施和实测，已有工具能力作为实现基础。每批实施后在对应行补入提交、测试结果和遗留项，不得因首批未实现就删除后续设计。
+
+| 讨论结论 | 设计依据 | 首次交付 | 验收 |
+|---|---|---|---|
+| 首测优先，度量总时间、Token 和覆盖质量 | [基线与对照实验](assets-and-evaluation.md) | P0 | 对照实验及验收补充 |
+| 先业务预分组，核实账号和资源后再提交审核 | [资源评估](resource-assessment.md) | P1a | R01～R05、T11～T16 |
+| Skill 使用原生子 Agent，主 Agent 调度，最多 3 个子 Agent，按组复用与补派 | [并行协议](parallel-execution.md)、[22 个场景分组](disband-class.plan.yaml) | P1a～P1d | T01～T04 |
+| 会话、状态文件、变量、证据隔离，跨进程账本、资源占用和故障恢复 | [并发安全](parallel-execution.md#3-资源会话与状态文件) | P1a～P1d | T05～T10 |
+| API 快速准备数据与即时登记 | [Fixture 引擎](fixture-engine.md) | P1e | F01～F05 |
+| 减少 Agent 决策、浏览器往返和快照体积 | [Flow 引擎](flow-engine.md) | P1f | B01～B06 |
+| 测试与证据整理并行，报告增量更新 | [证据处理](evidence-pipeline.md) | P1g | E01～E05 |
+| 三层资产自动提取、同轮复用、跨轮检索与失效 | [资产管理](asset-management.md) | P1e～P2a | A01～A05 |
+| 首次探索、后续自动回放、异常接管 | [Scenario 回放](replay-engine.md) | P2b | S01～S05 |
+| Git Diff 辅助选择回归范围，保留黑盒预期及完整分母 | [精准回归](regression-selection.md) | P3 | G01～G05 |
+
+**贯穿示例**。先看 [SC-07 拒绝打分场景](examples/revoked-grading.scenario.yaml)，它依次调用[造数模板](examples/create-class.fixture.yaml)和[打开批阅页面](examples/teacher-grading.flow.yaml)，最后核验旧页面、接口和数据库。三个文件共用合成契约，仅供本地模拟。原有 [22 个场景分组](disband-class.plan.yaml) 继续保留原路径。
 
 ## 1. 已明确的方向
 
@@ -86,17 +101,47 @@ flowchart TD
 
 D、G、H 依赖 B 的稳定结果。E 至 I 仅在条件成立且预算允许时派发。若角色会话并存能力未知，则继续收紧共享账号的占用，必要时由主 Agent 串行执行。运行中按组补派，禁止为单个场景重建子 Agent。
 
-## 4. 范围与推进顺序
+## 4. 实施顺序与阶段出口
 
 | 阶段 | 交付范围 | 放行依据 |
 |---|---|---|
 | P0 基线 | 补足耗时分类、单 Agent 基线与规划预览 | 能解释首测耗时，预览不创建会话、不操作测试服 |
-| P1 有限并行 | 业务预分组、资源核验及重排、Worker 复用、资源管理、账本并发保护、故障恢复、汇总 | [并行验收矩阵](parallel-execution.md#8-实施与验收) 全部通过后开放试点 |
-| P2 首测动作复用 | 复用现有 API 批次与浏览器组合操作，增加受控 Flow | 同轮重复造数和重复导航可复用，异常保留现场 |
-| P3 资产跨轮复用 | 候选、验证、失效、定向回放 | 新一轮使用新数据复现断言，变更后可退回探索 |
+| P1a～P1d 并行基础 | P1a 资源核验、审核绑定、短锁和上下文 → P1b 会话与文件隔离 → P1c 占用与恢复 → P1d Skill 调度与增量汇总 | [并行验收矩阵](parallel-execution.md#8-实施与验收) 和资源验收通过，具备独立试点条件 |
+| P1e 快速造数 | 先落地最小公共资产格式、同轮候选和变量传递，再实现 Fixture | 新样例独立、逐笔对账、中断无重复写入 |
+| P1f 页面动作 | 复用上下文和公共格式，实现 Flow、定位、等待、快照压缩和接管 | 相同断言下减少 Agent 调用与返回量，失败保留现场 |
+| P1g 证据处理 | 统一事件、短批消费、增量草稿及最终屏障 | 与串行结论一致，证据完整，完成首测对照实验 |
+| P2a 持久资产 | 扩展同轮候选为项目索引、版本、检索、验证和失效 | 候选与可用版本隔离，变更可追溯 |
+| P2b 自动回放 | 组合 Fixture、Flow 和探针，按断言回放及接管 | 新一轮使用全新数据，故障注入能识别产品失败和脚本失效 |
+| P3 回归选择 | 增加变更映射、保守升级和双分母报告 | 缺少仓库、部署不明和空 Diff 均不遗漏必测集 |
+
+P1e～P1g 与多 Agent 并行共同服务首次测试。依赖关系允许分批试点。P1e、P1f 依赖 P1a～P1c 的上下文与安全机制，可先用 MAIN 串行测试。P1g 可在 P1d 后先接入已有 UI 和 API 事件。P2b 依赖 P1e～P1g 与 P2a。P3 的离线映射可独立验证，交付时必须同时支持有资产回放和无资产探索。
 
 P0、P1 先在 `agent-browser` 上试点。现有其他驱动继续走原有单 Agent 流程。首版不加入跨机器调度、模型服务、向量检索、全量自动生成端到端脚本或修改业务仓的能力。CLI 验证与 Skill 说明同时交付，已安装 Skill 另行同步版本。
 
-## 5. 试点建议
+## 5. 共用配置与执行协议
+
+阶段 1A 完成 PRD 清单后，复测可先做变更分析与场景匹配，再进入 1B 分组。阶段 1C 检查所有候选动作的资源与契约。阶段 1F 将目标集和锁定的依赖版本写入待审计划。执行时允许在原验收范围、授权和占用内替换为已验证的同轮动作，记录选用依据。涉及新增写入、角色或验收目标时先重新审核。回放结束仍通过统一的记账、证据和报告流程。
+
+以下是未来可选配置示例。项目原有驱动、环境、DBHub、角色与时间预算配置保持有效。
+
+```yaml
+execution:
+  parallel: {enabled: true, max_workers: 3, strategy: auto}
+  metrics: {detailed_timing: true}
+  fixture: {enabled: true}
+  flow: {enabled: true, timeout_ms: 5000, max_steps: 50, max_items: 10}
+  evidence: {mode: incremental, batch_size: 20}
+  assets: {capture: candidate, reuse: verified, persist: false}
+  replay: {enabled: false}
+  regression: {mode: suggest}
+```
+
+- 旧项目缺少 execution 时保持原流程。各 enabled 缺省关闭，evidence 默认 inline，regression 默认 off。capture 和 reuse 默认 off。示例允许本轮捕获、验证和复用，persist 为 false 时禁止自动发布到项目库。使用已有项目级资产还需 reuse 为 verified。suggest 仅给出回归建议。
+- 通过能力探测确认模块和协议版本。缺失模块时回到已支持的执行方式并报告影响。缺少必需的安全能力或无法满足明确验收目标时停止受影响的步骤。禁止静默丢弃断言、权限校验或证据。
+- 所有命令示例是设计合同。离线规划只读取本地输入，可落盘待审材料，在线预检单独进行。新业务命令使用 `--context` 绑定 run、round、有效审核、Worker、资源、角色、组与尝试。单 Agent 新功能由 MAIN 持有同等约束。任务包只传引用和最小必要信息。
+- 执行回执统一包含 status、operationId、outputs、evidence、checkpoint、nextAction。错误补充 code、retryable、脱敏原因和 writeState。命令状态和产品判定分别记录。未知写入统一返回 RECONCILE_REQUIRED，禁止因通用自动重试再次发包。
+- 每批交付同步更新 Skill、CLI、模板、自动化测试与用户文档。开发时先做本地模拟、错误注入及原有串行兼容验证，再做获准的测试服对照。逐项关闭开关可回退。回退前先停派、核清在途操作、保留账本和证据，任何版本均禁止自动执行清理。
+
+## 6. 试点建议
 
 项目显式开启并行，未配置的旧项目保持现状。规模阈值按上表固定，允许通过配置降低子 Agent 上限。首次试点以同范围、同证据要求下缩短首测时间为目标。40%～60% 为探索目标，尚无实测结论。先看瓶颈及并发安全，再依据对照数据决定是否扩大启用范围。

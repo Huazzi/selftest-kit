@@ -1,0 +1,31 @@
+# 只在本地合成页面演示。定位文本和路由均属于 mock-only 契约。
+schema: 1
+kind: flow
+id: teacher.open-grading
+version: 1
+profile: mock-only
+contract: grading-demo-v1
+roles: [owner]
+driver: agent-browser
+inputs: {taskId: id, answerId: id}
+resources: {read: [fixture.demo]}
+steps:
+  - id: list
+    action: open
+    role: owner
+    route: /demo/teacher/tasks
+    wait: {visible: 任务列表, timeoutMs: 5000}
+  - id: enter
+    action: click
+    role: owner
+    target: {within: {taskId: "{{input.taskId}}"}, button: 去批阅, matches: 1}
+    wait:
+      request: {method: GET, path: "/demo/answers/{{input.answerId}}", http: 200, code: 200}
+      visible: 退出批阅
+      timeoutMs: 5000
+    evidence: [request, screenshot]
+  - id: pin
+    action: pinPage
+    role: owner
+    capture: {gradingPage: page}
+outputs: {page: "{{step.pin.gradingPage}}"}

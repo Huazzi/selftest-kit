@@ -1,0 +1,48 @@
+# 仅供本地模拟器使用。路径、表名和响应结构均为合成契约。
+schema: 1
+kind: fixture
+id: grading.create-class
+version: 1
+profile: mock-only
+contract: grading-demo-v1
+roles: [owner, publisher, learner]
+inputs: {marker: string}
+resources: {write: [fixture.demo]}
+steps:
+  - id: room
+    action: create
+    role: owner
+    method: POST
+    path: /demo/classes
+    body: {name: "{{input.marker}}", teacher: "{{role.publisher}}", student: "{{role.learner}}"}
+    expect: {http: 200, code: 200}
+    capture: {classId: data.id}
+    record: {table: demo_class, id: data.id}
+  - id: publish
+    action: create
+    role: publisher
+    method: POST
+    path: /demo/tasks
+    body: {classId: "{{step.room.classId}}", name: "{{input.marker}}"}
+    expect: {http: 200, code: 200}
+    capture: {taskId: data.id}
+    record: {table: demo_task, id: data.id, parent: "demo_class:{{step.room.classId}}"}
+  - id: submit
+    action: create
+    role: learner
+    method: POST
+    path: /demo/answers
+    body: {taskId: "{{step.publish.taskId}}", answer: sample}
+    expect: {http: 200, code: 200}
+    capture: {answerId: data.id}
+    record: {table: demo_answer, id: data.id, parent: "demo_task:{{step.publish.taskId}}"}
+  - id: verify
+    action: read
+    role: owner
+    method: GET
+    path: "/demo/answers/{{step.submit.answerId}}"
+    expect: {http: 200, code: 200, fields: {data.taskId: "{{step.publish.taskId}}", data.score: null}}
+outputs:
+  classId: "{{step.room.classId}}"
+  taskId: "{{step.publish.taskId}}"
+  answerId: "{{step.submit.answerId}}"
