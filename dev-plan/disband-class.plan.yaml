@@ -1,0 +1,132 @@
+# 设计样例，非当前 CLI 配置。计划冻结前，生产实现需绑定真实 run、轮次及清单摘要。
+version: 1
+scope: full
+targetCount: 22
+workerCap: 3
+# W1..W3 仅表示首选执行者。首组按资源兼容性原子认领。
+# 假设预检已确认固定学科和身份下会话能够并存，未通过时使用文末的退化策略。
+sharedReads: [account.u1.profile, account.u2.profile, account.u1.session, account.u2.session]
+groups:
+  - id: A
+    priority: core
+    preferred: W1
+    cases: [SC-05, SC-06, SC-07, SC-08]
+    weight: 9
+    write: [fixture.ab, class.ab.a, class.ab.b, split.ab.shared, split.ab.onlyA]
+    phases:
+      - id: open
+        cases: [SC-05, SC-07, SC-08]
+        action: A/B 同发并准备重合学生和 A 独有学生，记录基线，两名教师保留解散前的批阅页
+      - id: dissolve
+        cases: [SC-05, SC-06, SC-07, SC-08]
+        action: 核验旧页均就绪，仅解散本组 A 班一次
+      - id: denied
+        cases: [SC-07]
+        action: 在旧页验证拒绝后的操作状态及原分数和批注，先完成数据库快照
+      - id: publisher
+        cases: [SC-05]
+        action: 再由发布人原页改另一题并回读，检查统计
+      - id: entries
+        cases: [SC-06, SC-08]
+        action: 非发布人检查旧入口，从 B 进入后改分并回读，验证无法批阅 A 独有学生
+    pinned: true
+  - id: B
+    priority: core
+    preferred: W2
+    cases: [SC-01, SC-02, SC-03, SC-04]
+    weight: 7
+    write: [fixture.history, task.history, task.control, split.history]
+    exports: [historyStable]
+    phases:
+      - id: setup
+        cases: [SC-01, SC-04]
+        action: 创建独立人工批阅任务和对照任务，留存基线后解散专用班
+      - id: read
+        cases: [SC-01, SC-02]
+        action: 在改分前核对历史任务详情与统计，缺少讲解素材的子断言单列
+      - id: mark
+        cases: [SC-03, SC-04]
+        action: 入口恢复、改分批注、刷新以及统计隔离验证，核实最终状态后导出引用
+  - id: C
+    priority: core
+    preferred: W3
+    cases: [SC-09, SC-10, SC-11]
+    weight: 6
+    write: [fixture.students, task.zero, task.self, task.restricted, task.expired]
+    phases:
+      - id: zero
+        cases: [SC-09]
+        action: 解散后先留存零提交统计，再提交并回读
+      - id: self
+        cases: [SC-10]
+        action: 独立自评任务提交和教师回读
+      - id: deny
+        cases: [SC-11]
+        action: 两个独立样例分别验证非接收人提交和迟交拒绝
+  - id: D
+    priority: core
+    preferred: W2
+    cases: [SC-12]
+    weight: 3
+    requires: [B.historyStable]
+    read: [task.history, split.history]
+    write: [export.history]
+  - id: E
+    priority: conditional
+    preferred: W3
+    cases: [SC-16]
+    weight: 4
+    when: 可创建专用零散班、同名班和不同成员，具备独立名单数据
+    write: [fixture.sameName, class.generated, class.sameName, task.generated]
+  - id: F
+    priority: conditional
+    preferred: W1
+    cases: [SC-17]
+    weight: 2
+    when: 有覆盖相应类型的合法样例，仅验证允许的只读子断言，涉及批阅写入另备受控数据
+    read: [fixture.controlTypes]
+  - id: G
+    priority: conditional
+    preferred: W2
+    cases: [SC-13]
+    weight: 1
+    when: 有未交学生且存在只读候选预览，不触发真实通知
+    requires: [B.historyStable]
+    read: [task.history]
+  - id: H
+    priority: conditional
+    preferred: W2
+    cases: [SC-14]
+    weight: 3
+    when: 有效目标班可用，可核对新旧统计
+    requires: [B.historyStable]
+    read: [task.history]
+    write: [fixture.republish, task.new]
+  - id: I
+    priority: conditional
+    preferred: W1
+    cases: [SC-15]
+    weight: 2
+    when: 已确认允许删除本轮独立创建且已登记的专用任务，无其他消费者
+    write: [fixture.deleteOnly, task.deleteOnly]
+    pinned: true
+deferred:
+  - {case: SC-18, reason: 缺少已核实的历史样例}
+  - {case: SC-19, reason: 缺少专用停用账号与管理授权}
+  - {case: SC-20, reason: 缺少第三名教师}
+  - {case: SC-22, reason: 缺少十人样例}
+pending:
+  - {case: SC-21, reason: 缺名占位文案待产品确认}
+# 一种可行的演示轨迹，不代表真实执行或固定顺序。
+exampleTrace:
+  - {worker: W1, claim: A, mode: start}
+  - {worker: W2, claim: B, mode: start}
+  - {worker: W3, claim: C, mode: start}
+  - {worker: W3, finish: C}
+  - {worker: W3, claim: E, mode: followup, if: E 条件满足且仍可派条件组}
+  - {worker: W2, finish: B, publish: historyStable}
+  - {worker: W2, claim: D, mode: followup}
+fallback:
+  - 同一用户登录互踢或身份切换影响他人时，将对应 account.uN.session 改为独占
+  - 临时切换偏好时独占 account.uN.profile，恢复并核实后再释放
+  - 账号级最近批阅、全局列表或统计受其他组写入影响时，相应读写双方都补充同一资源键并重新校验
