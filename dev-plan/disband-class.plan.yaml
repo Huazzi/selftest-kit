@@ -1,10 +1,40 @@
 # 设计样例，非当前 CLI 配置。计划冻结前，生产实现需绑定真实 run、轮次及清单摘要。
-version: 1
+version: 2
 scope: full
 targetCount: 22
 workerCap: 3
-# W1..W3 仅表示首选执行者。首组按资源兼容性原子认领。
-# 假设预检已确认固定学科和身份下会话能够并存，未通过时使用文末的退化策略。
+plannedWorkers: 2
+# 以下能力、约束与用户选择均为演示假设。真实计划需绑定本轮核验结果与用户决定。
+resourceAssessment:
+  idealFirstWave: [A, B, C]
+  accounts:
+    - {id: u1, roles: [teacher_a, student_a], org: school1, login: verified, fixedSessions: verified, publish: verifyAtExecution}
+    - {id: u2, roles: [teacher_b, student_b], org: school1, login: verified, fixedSessions: verified, createClass: verifyAtExecution}
+  # 角色名对应上表的用户。只读状态和写入能力分开。固定会话并存不代表可以同时修改偏好。
+  needs:
+    A: {roles: [teacher_a, teacher_b, student_a, student_b], distinctTeachers: 2, distinctStudents: 2, simultaneousTeacherPages: 2}
+    B: {roles: [teacher_a, student_a], distinctTeachers: 1, distinctStudents: 1}
+    C: {roles: [teacher_b, student_a, student_b], distinctTeachers: 1, distinctStudents: 2}
+    D: {roles: [teacher_a, teacher_b], distinctTeachers: 2}
+    E: {roles: [teacher_b, student_a, student_b], distinctStudents: 2}
+    F: {roles: [teacher_b]}
+    G: {roles: [teacher_a, teacher_b], distinctTeachers: 2}
+    H: {roles: [teacher_a]}
+    I: {roles: [teacher_b]}
+  conflicts:
+    - {groups: [A, B], key: account.u1.lastMark, resolution: serialize}
+  # 若写入能力无法从只读信息证明，执行时在各组第一次授权操作核实。
+  onCapabilityFailure: 暂停受影响组并核对实际结果，重匹配仍无解则请用户选择
+  finalFirstWave: [A, C]
+  queues:
+    W1: [A, B, D, G, H]
+    W2: [C, E, F, I]
+  # 以下决定用于演示资源沟通。最终计划仍需在闸门 1 独立确认。
+  decisions:
+    - {case: SC-18, reqs: [REQ-20, REQ-22], missing: 历史名单及可追溯基线, choice: defer}
+    - {case: SC-19, reqs: [REQ-06], missing: 专用停用账号和管理授权, choice: defer}
+    - {case: SC-20, reqs: [REQ-03, REQ-13], distinctTeachers: 3, available: 2, choice: defer}
+    - {case: SC-22, reqs: [REQ-07, REQ-18], distinctStudents: 10, available: 2, choice: defer}
 sharedReads: [account.u1.profile, account.u2.profile, account.u1.session, account.u2.session]
 groups:
   - id: A
@@ -12,7 +42,7 @@ groups:
     preferred: W1
     cases: [SC-05, SC-06, SC-07, SC-08]
     weight: 9
-    write: [fixture.ab, class.ab.a, class.ab.b, split.ab.shared, split.ab.onlyA]
+    write: [account.u1.lastMark, fixture.ab, class.ab.a, class.ab.b, split.ab.shared, split.ab.onlyA]
     phases:
       - id: open
         cases: [SC-05, SC-07, SC-08]
@@ -32,10 +62,10 @@ groups:
     pinned: true
   - id: B
     priority: core
-    preferred: W2
+    preferred: W1
     cases: [SC-01, SC-02, SC-03, SC-04]
     weight: 7
-    write: [fixture.history, task.history, task.control, split.history]
+    write: [account.u1.lastMark, fixture.history, task.history, task.control, split.history]
     exports: [historyStable]
     phases:
       - id: setup
@@ -49,7 +79,7 @@ groups:
         action: 入口恢复、改分批注、刷新以及统计隔离验证，核实最终状态后导出引用
   - id: C
     priority: core
-    preferred: W3
+    preferred: W2
     cases: [SC-09, SC-10, SC-11]
     weight: 6
     write: [fixture.students, task.zero, task.self, task.restricted, task.expired]
@@ -65,7 +95,7 @@ groups:
         action: 两个独立样例分别验证非接收人提交和迟交拒绝
   - id: D
     priority: core
-    preferred: W2
+    preferred: W1
     cases: [SC-12]
     weight: 3
     requires: [B.historyStable]
@@ -73,21 +103,21 @@ groups:
     write: [export.history]
   - id: E
     priority: conditional
-    preferred: W3
+    preferred: W2
     cases: [SC-16]
     weight: 4
     when: 可创建专用零散班、同名班和不同成员，具备独立名单数据
     write: [fixture.sameName, class.generated, class.sameName, task.generated]
   - id: F
     priority: conditional
-    preferred: W1
+    preferred: W2
     cases: [SC-17]
     weight: 2
     when: 有覆盖相应类型的合法样例，仅验证允许的只读子断言，涉及批阅写入另备受控数据
     read: [fixture.controlTypes]
   - id: G
     priority: conditional
-    preferred: W2
+    preferred: W1
     cases: [SC-13]
     weight: 1
     when: 有未交学生且存在只读候选预览，不触发真实通知
@@ -95,7 +125,7 @@ groups:
     read: [task.history]
   - id: H
     priority: conditional
-    preferred: W2
+    preferred: W1
     cases: [SC-14]
     weight: 3
     when: 有效目标班可用，可核对新旧统计
@@ -104,7 +134,7 @@ groups:
     write: [fixture.republish, task.new]
   - id: I
     priority: conditional
-    preferred: W1
+    preferred: W2
     cases: [SC-15]
     weight: 2
     when: 已确认允许删除本轮独立创建且已登记的专用任务，无其他消费者
@@ -120,13 +150,16 @@ pending:
 # 一种可行的演示轨迹，不代表真实执行或固定顺序。
 exampleTrace:
   - {worker: W1, claim: A, mode: start}
-  - {worker: W2, claim: B, mode: start}
-  - {worker: W3, claim: C, mode: start}
-  - {worker: W3, finish: C}
-  - {worker: W3, claim: E, mode: followup, if: E 条件满足且仍可派条件组}
-  - {worker: W2, finish: B, publish: historyStable}
-  - {worker: W2, claim: D, mode: followup}
+  - {worker: W2, claim: C, mode: start}
+  - {worker: W2, finish: C}
+  - {worker: W2, claim: E, mode: followup, if: E 条件满足且仍可派条件组}
+  - {worker: W1, finish: A}
+  - {worker: W1, claim: B, mode: followup}
+  - {worker: W2, finish: E}
+  - {worker: W1, finish: B, publish: historyStable}
+  - {worker: W1, claim: D, mode: followup}
+  - {worker: W1, finish: D}
 fallback:
-  - 同一用户登录互踢或身份切换影响他人时，将对应 account.uN.session 改为独占
-  - 临时切换偏好时独占 account.uN.profile，恢复并核实后再释放
+  - 会话并存未知、登录互踢或身份切换影响他人时，将对应 account.uN.session 改为独占
+  - 闸门 1 通过并获授权后临时切换偏好时独占 account.uN.profile，恢复并核实后再释放
   - 账号级最近批阅、全局列表或统计受其他组写入影响时，相应读写双方都补充同一资源键并重新校验
