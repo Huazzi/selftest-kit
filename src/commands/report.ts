@@ -25,6 +25,8 @@ import {
   groupPending,
   resolveCoverageMatrix,
 } from "../ui-server/report-parser.js";
+import { detailedTiming } from "../core/timing.js";
+import { replaceTimingBlock, timingBlock } from "../core/timing-report.js";
 import { atomicWriteFile } from "../utils/fs.js";
 import { CliError } from "../utils/output.js";
 
@@ -369,6 +371,7 @@ export function reportRenderCommand(params: {
   round: string;
   write?: boolean;
   force?: boolean;
+  timingOnly?: boolean;
 }): ReportRenderResult {
   const loaded = loadConfig(params.cwd, {
     configPath: params.configPath,
@@ -415,11 +418,18 @@ export function reportRenderCommand(params: {
 
   // Step log & timing metrics
   const steps = readStepLog(runDir, params.round);
+  const detailed = loaded.config.execution?.metrics?.detailed_timing;
+  if (params.timingOnly && (!detailed || !existingReportMd || params.force)) {
+    throw new CliError("--timing-only requires detailed_timing and an existing report without --force", 2);
+  }
   const stepSummary = steps.length > 0 ? summarizeStepLog(steps) : null;
   const pace =
     steps.length > 0
-      ? computeRoundPace(steps, { live: roundObj.status === "open" })
+      ? computeRoundPace(steps, { live: !detailed && roundObj.status === "open" })
       : null;
+
+  const timing = detailed
+    ? timingBlock(detailedTiming(steps, roundObj.startedAt), roundObj.metrics?.tokenUsage) : "";
 
   // DB records for this round
   const roundRecords = runFile.records.filter((r) => r.round === params.round);
@@ -633,7 +643,7 @@ export function reportRenderCommand(params: {
 
   const cleanupFile = roundObj.cleanup.sqlFile ?? `cleanup-${params.round}.sql`;
 
-  const reportMarkdown = [
+  const reportMarkdown = params.timingOnly ? replaceTimingBlock(existingReportMd!, timing) : [
     `# 自测报告：${title} · ${params.round}`,
     "",
     "<!-- selftest:status:start -->",
@@ -662,7 +672,9 @@ export function reportRenderCommand(params: {
         ]
       : []),
     `- **场景统计（六态）**：共 ${counts.total} 项（通过 ${counts.pass} / 失败 ${counts.fail} / 部分覆盖 ${counts.partial} / 阻塞 ${counts.blocked} / 未执行 ${counts.untested} / 待确认 ${counts.pending}）；${coreLine}`,
-    `- **执行时间与步数**：${timingSummaryLine}`,
+    timing && pace
+      ? `- **执行时间与步数**：目标 ${pace.targetMin} 分钟，耗时见第 6 节。UI 步骤 ${stepSummary?.uiStepsTotal ?? 0}（失败 ${stepSummary?.uiStepsFailed ?? 0}），API 请求 ${stepSummary?.apiStepsTotal ?? 0}（失败 ${stepSummary?.apiStepsFailed ?? 0}）`
+      : `- **执行时间与步数**：${timingSummaryLine}`,
     `- **已有单测（可选）**：${loaded.config.backend.run_unit_tests ? "已启用（请填写单测结果）" : "未启用（`backend.run_unit_tests: false`，默认跳过）"}`,
     "",
     "## 2. 待处理问题（产品视角）",
@@ -695,13 +707,17 @@ export function reportRenderCommand(params: {
       : []),
     `- **附件索引**：[执行明细](details-${params.round}.md) · [自测清单](charter.md) · [结构化结果](case-results-${params.round}.json) · [清理SQL](${cleanupFile}) · [DB账本](run.json)`,
     "",
+    ...(timing ? [timing] : []),
     "> 范围说明：本报告数据摘要段由 `selftest report render` 确定性生成；阶段 0–4 未修改业务源码与已有单测；未执行数据库清理。",
     "",
   ].join("\n");
 
   const written: string[] = [];
   const skipped: string[] = [];
-  if (params.write) {
+  if (params.write && params.timingOnly) {
+    atomicWriteFile(reportPath, reportMarkdown);
+    written.push(reportPath);
+  } else if (params.write) {
     if (!existsSync(detailsPath) || params.force) {
       atomicWriteFile(detailsPath, detailsMarkdown);
       written.push(detailsPath);
@@ -724,7 +740,7 @@ export function reportRenderCommand(params: {
     written,
     skipped,
     reportMarkdown,
-    detailsMarkdown,
+    detailsMarkdown: params.timingOnly ? existingDetailsMd ?? "" : detailsMarkdown,
     stats: {
       totalCases: counts.total,
       counts,

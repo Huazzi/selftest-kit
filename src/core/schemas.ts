@@ -225,6 +225,7 @@ export const TokenUsageSchema = z.object({
 export const RoundMetricsSchema = z.object({
   tokenUsage: TokenUsageSchema.optional(),
   timing: z.object({
+    boundary: z.enum(["start", "resume"]).optional(),
     before: TimingWindowSchema.optional(),
     after: TimingWindowSchema.optional(),
     interSegmentWaitSec: seconds.optional(),

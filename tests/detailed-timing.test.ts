@@ -6,6 +6,7 @@ import { runLogStepCommand, runMetricsCommand, runStartCommand } from "../src/co
 import { runExecCommand } from "../src/commands/exec.js";
 import { apiRequestCommand } from "../src/commands/api.js";
 import { readStepLog } from "../src/core/step-log.js";
+import { timingBlock } from "../src/core/timing-report.js";
 import { detailedTiming } from "../src/core/timing.js";
 import type { StepLogEntry } from "../src/core/schemas.js";
 
@@ -45,6 +46,17 @@ it("splits at confirmation, clips nested activities, unions workers, and exclude
   });
   expect(timing.interSegmentWaitSec).toBe(78);
   expect(timing.reportStageSec).toBe(8);
+});
+
+it("recognizes a legacy resume boundary, unions global waits and reports only verified endpoints", () => {
+  const entries = [step(10, 0, "resume"), step(11, 1, "click", "ui"),
+    step(16, 5, "external"), step(17, 4, "external"), step(18, 1, "verify")];
+  const timing = detailedTiming(entries, ts(0));
+  expect(timing).toMatchObject({ boundary: "resume", before: { wallSec: 10 },
+    after: { wallSec: 8, netSec: 2, categorySec: { external: 6 } }, reportStageSec: 1 });
+  expect(timingBlock(timing, { totalTokens: 42, inputTokens: 30, outputTokens: 12 })).toContain("42（输入 30，输出 12）");
+  entries.push({ ...step(19, 1, "verify"), ok: false });
+  expect(detailedTiming(entries, ts(0)).reportStageSec).toBeUndefined();
 });
 
 it("keeps the five longest gaps even under 120s and never guesses a confirmation", () => {

@@ -260,6 +260,7 @@ export interface StructuredReport {
   validationRows: ValidationSummaryRow[];
   expectationStatusMarkdown: string | null;
   cleanupProseMarkdown: string | null;
+  timingMarkdown: string | null;
   scopeNoteMarkdown: string | null;
 }
 

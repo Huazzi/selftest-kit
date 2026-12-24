@@ -314,6 +314,10 @@
         ></div>
       </section>
 
+      <section v-if="sr.timingMarkdown" class="panel section-card">
+        <div class="md-body" v-html="renderMd(sr.timingMarkdown)" @click="onMarkdownClick"></div>
+      </section>
+
       <!-- Scope Note Footer -->
       <div v-if="sr.scopeNoteMarkdown" class="scope-note">
         {{ sr.scopeNoteMarkdown }}

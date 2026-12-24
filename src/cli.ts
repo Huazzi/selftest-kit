@@ -769,10 +769,12 @@ export function buildProgram(): Command {
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--write", "Write generated report-R<n>.md and details-R<n>.md (skips existing files unless --force)")
+    .option("--timing-only", "Refresh only the generated timing block, preserving manual edits")
     .option("--force", "Overwrite existing report/details files when used with --write")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = reportRenderCommand({
+        timingOnly: Boolean(opts.timingOnly),
         cwd: g.cwd,
         configPath: g.configPath,
         workspaceRoot: g.workspaceRoot,

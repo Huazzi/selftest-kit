@@ -6,7 +6,8 @@ import { loadConfig } from "../core/config.js";
 import {
   verifyRunEvidence,
 } from "../core/evidence-verifier.js";
-import { findRunDir } from "../core/run-store.js";
+import { appendStepLog } from "../core/step-log.js";
+import { findRunDir, loadRunFile } from "../core/run-store.js";
 import { sanitizeScan, type SanitizeReport } from "../core/sanitizer.js";
 
 export function evidenceSanitizeCommand(params: {
@@ -84,6 +85,7 @@ export function evidenceVerifyCommand(params: {
   });
   const runsDir = join(loaded.workspaceRoot, "runs");
   const runDir = findRunDir(runsDir, params.runId);
+  const started = Date.now();
   const report = verifyRunEvidence({
     runDir,
     round: params.round,
@@ -197,5 +199,19 @@ export function evidenceVerifyCommand(params: {
 
   const preview = reportText ? pendingPreview(reportText) : undefined;
   if (preview) report.warnings.push("待补验证可从 " + preview.before + " 行合并到 " + preview.after + " 行，使用 --group-actions 预览。");
+  if (loaded.config.execution?.metrics?.detailed_timing && params.requireActions &&
+      !params.reportFile && !params.groupActions) {
+    try {
+      if (loadRunFile(runDir).rounds.some(r => r.round === params.round && r.status === "open")) {
+        const now = Date.now();
+        appendStepLog(runDir, {
+          ts: new Date(now).toISOString(), round: params.round, phase: "evidence", kind: "cmd",
+          category: "report", action: "verify", ok: report.ok, durationMs: Math.max(0, now - started), retry: false,
+        });
+      }
+    } catch {
+      report.warnings.push("未能记录本次核证耗时，请检查轮次与日志写入权限。");
+    }
+  }
   return { ...report, gates, coreCoverage, reqCoverage, assertionCoverage, groupedActions: params.groupActions ? preview : undefined };
 }

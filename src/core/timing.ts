@@ -59,7 +59,10 @@ function summarizeWindows(windows: Span[], activities: Activity[]): Window {
           owners.set(a.worker, a);
         }
       }
-      const categories = new Set([...owners.values()].map(a => a.category));
+      // A global external wait is deducted once, consistent with run pace.
+      const categories = [...active].some(a => a.category === "external")
+        ? new Set<StepCategory>(["external"])
+        : new Set([...owners.values()].map(a => a.category));
       if (!categories.size) {
         missing += at - prev;
         gaps.push({ from: new Date(prev).toISOString(), to: new Date(at).toISOString(), seconds: (at - prev) / 1000 });
@@ -100,8 +103,10 @@ export function detailedTiming(entries: StepLogEntry[], startedAt: string): Timi
     const category = categoryOf(e);
     if (e.operationId && e.event === "begin") pending.add(e.operationId);
     if (e.operationId && e.event === "end") pending.delete(e.operationId);
-    if (e.outputBytes !== undefined) outputs.push({ command: commandName(e), bytes: e.outputBytes, ts: e.ts });
-    if (e.kind === "cmd" && e.action === "verify" && e.ok) verified = end;
+    if (e.outputBytes !== undefined && Number.isFinite(Date.parse(e.ts))) {
+      outputs.push({ command: commandName(e), bytes: e.outputBytes, ts: new Date(e.ts).toISOString() });
+    }
+    if (e.kind === "cmd" && e.action === "verify") verified = e.ok ? end : undefined;
     if (e.action !== "api-batch" && category && ["ui", "api", "data", "db"].includes(category) && e.event !== "begin") {
       lastBusiness = Math.max(lastBusiness ?? end, end);
     }
@@ -114,9 +119,10 @@ export function detailedTiming(entries: StepLogEntry[], startedAt: string): Timi
     outputBytes: outputs.length ? outputs.reduce((sum, o) => sum + o.bytes, 0) : undefined,
     largestOutputs: outputs.sort((a, b) => b.bytes - a.bytes).slice(0, 5),
   };
-  const marker = entries.find(e => e.kind === "cmd" && e.action === "start");
+  const marker = entries.find(e => e.kind === "cmd" && (e.action === "start" || e.action === "resume"));
   const pace = computeRoundPace(entries, { live: false });
   if (!marker || !pace) return result;
+  result.boundary = pace.segments[0]!.kind;
   const confirmed = Date.parse(marker.ts);
   const start = Math.min(Date.parse(startedAt), Date.parse(pace.timeline.firstStart));
   if (Number.isFinite(start)) result.before = summarizeWindows([{ start, end: confirmed }], activities);

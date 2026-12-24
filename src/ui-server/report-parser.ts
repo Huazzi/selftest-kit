@@ -88,6 +88,7 @@ export interface StructuredReport {
   validationRows: ValidationSummaryRow[];
   expectationStatusMarkdown: string | null;
   cleanupProseMarkdown: string | null;
+  timingMarkdown: string | null;
   scopeNoteMarkdown: string | null;
 }
 
@@ -954,11 +955,13 @@ export function parseStructuredReport(params: {
     validationRows: [],
     expectationStatusMarkdown: null,
     cleanupProseMarkdown: null,
+    timingMarkdown: null,
     scopeNoteMarkdown: null,
   };
 
   if (!params.reportMarkdown) return empty;
-  const md = params.reportMarkdown;
+  const timing = params.reportMarkdown.match(/<!-- selftest:timing:start -->([\s\S]*?)<!-- selftest:timing:end -->/);
+  const md = timing ? params.reportMarkdown.replace(timing[0], "") : params.reportMarkdown;
 
   // Extract <!-- selftest:status:start --> ... <!-- selftest:status:end -->
   let statusBlockMarkdown: string | null = null;
@@ -1058,6 +1061,7 @@ export function parseStructuredReport(params: {
     validationRows: validationParsed.rows,
     expectationStatusMarkdown: validationParsed.expectationStatusMarkdown,
     cleanupProseMarkdown,
+    timingMarkdown: timing?.[1]?.trim() || null,
     scopeNoteMarkdown,
   };
 }
