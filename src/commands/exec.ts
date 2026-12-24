@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { runForwarded } from "../utils/child.js";
+import { categoryOf, stepContext, type StepContext } from "../core/timing.js";
 import { join } from "node:path";
 import { loadConfig } from "../core/config.js";
 import { runRoleBrowser } from "../core/role-browser.js";
@@ -17,6 +18,7 @@ import {
   detectImplicitRetry,
   type PaceHint,
   readStepLog,
+  stepLogPath,
 } from "../core/step-log.js";
 import { CliError } from "../utils/output.js";
 
@@ -43,7 +45,30 @@ export interface ExecCommandResult {
   output?: string;
 }
 
-export function runExecCommand(params: {
+export function execReceipt(res: ExecCommandResult, json: boolean, role?: string) {
+  if (json) return { stdout: "", stderr: JSON.stringify(res, null, 2) + "\n" };
+  let stdout = res.routes ? res.routes.join("\n") + "\n" : "";
+  if (res.output) stdout += res.output + "\n";
+  let stderr = role && res.entry.note ? res.entry.note + "\n" : "";
+  if (res.pace && (res.pace.action !== "continue" || res.pace.dbRecovery)) {
+    stderr +=
+      `[selftest pace${res.pace.segmentIndex ? ` seg ${res.pace.segmentIndex}` : ""}] ${res.pace.elapsedMin}/${res.pace.targetMin}min -> ${res.pace.action} (remaining ${res.pace.remainingMin}min${
+        res.pace.externalWaitMin > 0
+          ? `, excluded external wait ${res.pace.externalWaitMin}min`
+          : ""
+      }${
+        res.pace.totalActiveMin !== undefined
+          ? `, total active ${res.pace.totalActiveMin}min`
+          : ""
+      })\n` +
+      (res.pace.dbRecovery ? `[DB] ${res.pace.dbRecovery.message}\n` : "") +
+      (res.pace.coreWarning ? `[WARN] ${res.pace.coreWarning}\n` : "");
+  }
+  return { stdout, stderr };
+}
+
+export async function runExecCommand(params: StepContext & {
+  json?: boolean;
   cwd: string;
   configPath?: string;
   workspaceRoot?: string;
@@ -55,7 +80,7 @@ export function runExecCommand(params: {
   retry?: boolean;
   note?: string;
   commandArgs: string[];
-}): ExecCommandResult {
+}): Promise<ExecCommandResult> {
   if (params.commandArgs.length === 0) {
     throw new CliError(
       "No command specified after '--'. Example: selftest exec --run <id> --round R1 -- agent-browser snapshot -i",
@@ -109,12 +134,14 @@ export function runExecCommand(params: {
   ) {
     throw new CliError("--role requires the agent-browser driver and command", 2);
   }
+  const detailed = !!loaded.config.execution?.metrics?.detailed_timing;
+  const context = detailed ? stepContext(params, categoryOf({ phase, action: cmd! })) : undefined;
   const startedMs = Date.now();
   const outcome = params.role !== undefined
-    ? runRoleBrowser(loaded, params.cwd, runFile.runId, params.round, params.role, args)
-    : (() => {
-        const child = spawnSync(cmd!, args, { cwd: params.cwd, stdio: "inherit", shell: false });
-        return { exitCode: child.status ?? 1, note: child.error && "spawn error: " + child.error.message };
+    ? await runRoleBrowser(loaded, params.cwd, runFile.runId, params.round, params.role, args)
+    : await (async () => {
+        const child = await runForwarded(cmd!, args, params.cwd, detailed);
+        return { bytes: child.bytes, exitCode: child.status ?? 1, note: child.error && "spawn error: " + child.error.message };
       })();
   const durationMs = Math.max(0, Date.now() - startedMs);
   const { exitCode } = outcome;
@@ -135,7 +162,8 @@ export function runExecCommand(params: {
     }
   }
 
-  const logged = appendStepLog(runDir, {
+  const entry: StepLogEntry = {
+    ...context,
     ts: nowIso,
     round: params.round,
     phase,
@@ -146,11 +174,11 @@ export function runExecCommand(params: {
     durationMs,
     retry: Boolean(params.retry) || autoRetry,
     ...(note ? { note } : {}),
-  });
+  };
 
   let pace: PaceHint | undefined;
   try {
-    const entries = readStepLog(runDir, params.round);
+    const entries = [...readStepLog(runDir, params.round), entry];
     const computed = computeRoundPace(entries, {
       live: roundObj.status === "open",
     });
@@ -159,12 +187,25 @@ export function runExecCommand(params: {
     // Non-fatal: never block exec return on pace summary
   }
 
-  return {
+  const result: ExecCommandResult = {
     exitCode,
-    logFile: logged.filePath,
-    entry: logged.entry,
+    logFile: stepLogPath(runDir, params.round),
+    entry,
     ...("routes" in outcome && Array.isArray(outcome.routes) ? { routes: outcome.routes } : {}),
     ...("output" in outcome && typeof outcome.output === "string" ? { output: outcome.output } : {}),
     ...(pace ? { pace } : {}),
   };
+  const forwarded = "bytes" in outcome ? outcome.bytes : 0;
+  if (detailed && typeof forwarded === "number") {
+    // JSON includes the byte counter itself. Only its digit count can change.
+    let bytes = forwarded;
+    do {
+      entry.outputBytes = bytes;
+      const receipt = execReceipt(result, !!params.json, params.role);
+      bytes = forwarded + Buffer.byteLength(receipt.stdout) + Buffer.byteLength(receipt.stderr);
+    } while (params.json && bytes !== entry.outputBytes);
+    entry.outputBytes = bytes;
+  }
+  appendStepLog(runDir, entry);
+  return result;
 }

@@ -10,36 +10,28 @@ export class CliError extends Error {
   }
 }
 
+export function formatResult<T>(payload: T, formatHuman: (data: T) => string, jsonMode: boolean): string {
+  return (jsonMode ? JSON.stringify(payload, null, 2) : formatHuman(payload)) + "\n";
+}
+
 export function emitResult<T>(
   payload: T,
   formatHuman: (data: T) => string,
   jsonMode: boolean,
 ): void {
-  if (jsonMode) {
-    process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`);
-  } else {
-    process.stdout.write(`${formatHuman(payload)}\n`);
-  }
+  process.stdout.write(formatResult(payload, formatHuman, jsonMode));
+}
+
+export function formatCliError(err: CliError, jsonMode: boolean): string {
+  return formatResult({
+    ok: false, error: err.message, exitCode: err.exitCode,
+    ...(err.details !== undefined ? { details: err.details } : {}),
+  }, () => "Error: " + err.message, jsonMode);
 }
 
 export function emitError(err: unknown, jsonMode: boolean): number {
   if (err instanceof CliError) {
-    if (jsonMode) {
-      process.stderr.write(
-        `${JSON.stringify(
-          {
-            ok: false,
-            error: err.message,
-            exitCode: err.exitCode,
-            ...(err.details !== undefined ? { details: err.details } : {}),
-          },
-          null,
-          2,
-        )}\n`,
-      );
-    } else {
-      process.stderr.write(`Error: ${err.message}\n`);
-    }
+    process.stderr.write(formatCliError(err, jsonMode));
     return err.exitCode;
   }
 

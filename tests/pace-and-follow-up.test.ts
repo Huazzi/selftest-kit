@@ -272,7 +272,7 @@ it("accepts custom targetMin (5-120), excludes external waits, and returns activ
   expect(logged.entry.note).toContain("targetMin=45");
 
   // exec returns live pace hint automatically
-  const execRes = runExecCommand({
+  const execRes = await runExecCommand({
     cwd: args.cwd,
     runId: args.runId,
     round: args.round,

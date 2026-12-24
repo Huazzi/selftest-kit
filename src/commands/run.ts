@@ -26,6 +26,7 @@ import {
   type RoundMetrics,
   StepPhaseSchema,
 } from "../core/schemas.js";
+import { categoryOf, detailedTiming, stepContext, type StepContext } from "../core/timing.js";
 import {
   activityNames,
   appendStepLog,
@@ -439,6 +440,10 @@ export function runMetricsCommand(params: {
       );
     }
     fromLogMetrics = summarizeStepLog(entries);
+    if (loaded.config.execution?.metrics?.detailed_timing) {
+      const round = loadRunFile(runDir).rounds.find(r => r.round === params.round);
+      if (round) fromLogMetrics.timing = detailedTiming(entries, round.startedAt);
+    }
   }
 
   const metrics: RoundMetrics = {
@@ -465,7 +470,9 @@ export function runMetricsCommand(params: {
   return updateRoundMetrics(runsDir, params.runId, params.round, metrics);
 }
 
-export function runLogStepCommand(params: {
+export function runLogStepCommand(params: StepContext & {
+  event?: string;
+  operationId?: string;
   cwd: string;
   configPath?: string;
   workspaceRoot?: string;
@@ -512,6 +519,36 @@ export function runLogStepCommand(params: {
   if (params.activity && !activityNames.includes(params.action)) {
     throw new CliError("Expected activity: " + activityNames.join(", "), 2);
   }
+  const detailed = loaded.config.execution?.metrics?.detailed_timing;
+  const now = Date.now();
+  const kind = params.activity ? "cmd" : "ui";
+  const fallback = categoryOf({ kind, phase: phaseRes.data, action: params.action });
+  let context = detailed ? stepContext(params, fallback) : undefined;
+  let durationMs = params.durationMs;
+  let event: "begin" | "end" | undefined;
+  if (params.event !== undefined || params.operationId !== undefined) {
+    if (!detailed || !params.activity || !params.operationId?.trim() || !fallback ||
+        params.action.startsWith("db-") || durationMs !== 0 ||
+        (params.event !== "begin" && params.event !== "end")) {
+      throw new CliError("Paired timing requires detailed_timing, --activity, --event begin|end and --operation-id without a duration", 2);
+    }
+    event = params.event;
+    const prior = readStepLog(runDir, params.round).filter(e => e.operationId === params.operationId);
+    if (event === "begin" && prior.length) throw new CliError("Duplicate --operation-id", 2);
+    if (event === "end") {
+      const first = prior[0];
+      if (prior.length !== 1 || first?.event !== "begin" || first.action !== params.action ||
+          (params.worker && params.worker !== first.worker) || (params.group && params.group !== first.group) ||
+          (params.testCase && params.testCase !== first.case)) {
+        throw new CliError("No matching open activity for --operation-id", 2);
+      }
+      context = stepContext({ worker: first.worker, group: first.group, testCase: first.case }, first.category);
+      durationMs = now - Date.parse(first.ts);
+    }
+  }
+  if (context && params.activity && params.category && params.category !== fallback) {
+    throw new CliError("Activity category must match --action", 2);
+  }
   const dbEvent = params.activity && params.action.startsWith("db-");
   if (dbEvent) {
     const current = dbRecovery(readStepLog(runDir, params.round));
@@ -531,14 +568,16 @@ export function runLogStepCommand(params: {
   const mergedNote = noteParts.length > 0 ? noteParts.join("; ") : undefined;
 
   const logged = appendStepLog(runDir, {
-    ts: new Date().toISOString(),
+    ts: new Date(now).toISOString(),
+    ...context,
+    ...(event ? { event, operationId: params.operationId } : {}),
     ...(params.activity ? { kind: "cmd" as const } : {}),
     round: params.round,
     phase: phaseRes.data,
     driver: parseDriver(params.driver) ?? roundObj.browserDriver,
     action: params.action,
     ok: dbEvent && params.action === "db-down" ? false : params.ok,
-    durationMs: params.durationMs,
+    durationMs,
     retry: Boolean(params.retry),
     ...(mergedNote ? { note: mergedNote } : {}),
   });

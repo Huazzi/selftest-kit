@@ -34,7 +34,7 @@ afterEach(() => {
 });
 
 describe("Batch 2: step-log metrics, exec wrapper, report amendments, and preflight wording", () => {
-  it("auto-collects phased metrics via exec & log-step, aggregates with --from-log, and compares R1 vs R2", () => {
+  it("auto-collects phased metrics via exec & log-step, aggregates with --from-log, and compares R1 vs R2", async () => {
     const repo = makeTempDir();
     runInit({ cwd: repo, projectName: "demo" });
 
@@ -46,7 +46,7 @@ describe("Batch 2: step-log metrics, exec wrapper, report amendments, and prefli
     });
 
     // Prep step (should be tracked in phaseBreakdown.prep, NOT counted in exec uiStepsTotal)
-    const prepExec = runExecCommand({
+    const prepExec = await runExecCommand({
       cwd: repo,
       runId: started.runId,
       round: "R1",
@@ -57,7 +57,7 @@ describe("Batch 2: step-log metrics, exec wrapper, report amendments, and prefli
     expect(prepExec.exitCode).toBe(0);
 
     // Exec step 1: pass
-    const step1 = runExecCommand({
+    const step1 = await runExecCommand({
       cwd: repo,
       runId: started.runId,
       round: "R1",
@@ -68,7 +68,7 @@ describe("Batch 2: step-log metrics, exec wrapper, report amendments, and prefli
     expect(step1.exitCode).toBe(0);
 
     // Exec step 2: fail (verifies non-zero exitCode propagation + secret redaction in action log)
-    const step2 = runExecCommand({
+    const step2 = await runExecCommand({
       cwd: repo,
       runId: started.runId,
       round: "R1",
@@ -85,7 +85,7 @@ describe("Batch 2: step-log metrics, exec wrapper, report amendments, and prefli
     expect(step2.entry.action).not.toContain("secretToken123456789");
 
     // Recover step (retry=true) + evidence step
-    runExecCommand({
+    await runExecCommand({
       cwd: repo,
       runId: started.runId,
       round: "R1",
@@ -94,7 +94,7 @@ describe("Batch 2: step-log metrics, exec wrapper, report amendments, and prefli
       retry: true,
       commandArgs: ["node", "-e", "process.exit(0)"],
     });
-    runExecCommand({
+    await runExecCommand({
       cwd: repo,
       runId: started.runId,
       round: "R1",

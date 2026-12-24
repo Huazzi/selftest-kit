@@ -242,6 +242,28 @@ it("preflights the entire batch, registers before sending child requests and nev
   expect(calls).toBe(3);
 });
 
+it("counts one batch receipt without changing evidence purpose or request counts", async () => {
+  const cwd = setupTempProject();
+  const config = join(cwd, "selftest", "config.yaml");
+  writeFileSync(config, readFileSync(config, "utf8") + "execution: { metrics: { detailed_timing: true } }\n");
+  const { runId, runDir } = runStartCommand({ cwd, slug: "measure" });
+  const file = join(cwd, "create.json");
+  writeFileSync(file, JSON.stringify(["one", "two"].map(label => ({
+    label, path: "/create", expectHttp: 200, expectJson: ["code=200"], body: {},
+    recordTable: "items", recordIdPath: "id",
+  }))));
+  let id = 0;
+  const result = await apiBatchCommand({ cwd, runId, round: "R1", role: "teacher_a", file, json: true,
+    testCase: "SC-02", fetchImpl: async () => Response.json({ code: 200, id: ++id }) });
+  expect(result.ok).toBe(true);
+  const logs = readStepLog(runDir, "R1");
+  expect(logs.filter(e => e.kind === "api")).toHaveLength(2);
+  expect(logs.every(e => e.category === "data" && e.case === "SC-02")).toBe(true);
+  expect(logs.filter(e => e.outputBytes !== undefined).map(e => e.outputBytes))
+    .toEqual([Buffer.byteLength(JSON.stringify(result, null, 2)) + 1]);
+  expect(JSON.parse(readFileSync(result.results[0]!.evidencePath!, "utf8")).meta.purpose).toBe("explore");
+});
+
 it("stops on expired state, a business failure or a missing capture", async () => {
   for (const failure of ["expired", "business", "capture"]) {
     const cwd = setupTempProject();
@@ -259,16 +281,16 @@ it("stops on expired state, a business failure or a missing capture", async () =
   }
 });
 
-it("keeps role-bound sessions isolated and discovers only matching service routes", () => {
+it("keeps role-bound sessions isolated and discovers only matching service routes", async () => {
   const cwd = setupTempProject();
   const { runId } = runStartCommand({ cwd, slug: "role" });
   const run = (...args: string[]) => runExecCommand({
     cwd, runId, round: "R1", driver: "agent-browser", role: "teacher_a", commandArgs: ["agent-browser", ...args],
   });
-  expect(() => run("--session=other", "snapshot")).toThrow(/role session/);
-  expect(() => run("open", "--state", "other")).toThrow(/role session/);
-  expect(() => run("state", "load", "other")).toThrow(/role session/);
-  expect(() => run("verify", "Teacher")).toThrow(/verify_url/);
+  await expect(run("--session=other", "snapshot")).rejects.toThrow(/role session/);
+  await expect(run("open", "--state", "other")).rejects.toThrow(/role session/);
+  await expect(run("state", "load", "other")).rejects.toThrow(/role session/);
+  await expect(run("verify", "Teacher")).rejects.toThrow(/verify_url/);
   const request = { method: "GET", resourceType: "Fetch", headers: { Cookie: "secret" } };
   expect(observedRoutes("https://demo.test/api/v1", [
     ...["/api/v1/tasks/12?q=abc", "/api/v1/tasks/13", "/api/v10/other"].map(path => ({ ...request, url: "https://demo.test" + path })),
@@ -295,9 +317,9 @@ it("keeps role-bound sessions isolated and discovers only matching service route
   });
 
   // exec --role works even when round.browserDriver is undefined (browser.enabled=false in config)
-  expect(() => runExecCommand({
+  await expect(runExecCommand({
     cwd, runId, round: "R1", role: "teacher_a", commandArgs: ["agent-browser", "verify", "Teacher"],
-  })).toThrow(/verify_url/);
+  })).rejects.toThrow(/verify_url/);
 });
 
 it("supports {{var:...}} inside api batch REST paths, != in --where, and pre-redaction --where matching", async () => {

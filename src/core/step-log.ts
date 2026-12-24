@@ -73,7 +73,7 @@ function overlapMs(intervals: Interval[], start: number, end: number): number {
 }
 
 // The API logger timestamps requests at start, exec and log-step at completion.
-function stepInterval({ ts, durationMs, kind }: StepLogEntry): Interval {
+export function stepInterval({ ts, durationMs, kind }: StepLogEntry): Interval {
   const start = Date.parse(ts) - (kind === "api" ? 0 : durationMs);
   return { start, end: start + durationMs };
 }
@@ -110,7 +110,7 @@ export function stepTimeline(entries: StepLogEntry[]): RoundMetrics["timeline"] 
   };
 }
 
-export const activityNames = ["start", "resume", "db", "db-down", "db-probe", "db-ready", "fixture", "recovery", "external", "analysis", "report"];
+export const activityNames = ["start", "resume", "plan", "data", "env", "db", "db-down", "db-probe", "db-ready", "fixture", "recovery", "external", "analysis", "report"];
 
 // DBHub lives in the agent's MCP session. Only explicit recovery events change this state.
 export function dbRecovery(entries: StepLogEntry[]) {

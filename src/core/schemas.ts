@@ -48,6 +48,9 @@ export const PrdFingerprintSchema = z.object({
 export type PrdFingerprint = z.infer<typeof PrdFingerprintSchema>;
 
 export const ConfigSchema = z.object({
+  execution: z.object({
+    metrics: z.object({ detailed_timing: z.boolean().optional() }).optional(),
+  }).optional(),
   project: z.object({
     name: z.string().min(1),
     workspace_root: z.string().min(1).default("./selftest"),
@@ -168,11 +171,22 @@ export type StepPhase = z.infer<typeof StepPhaseSchema>;
 export const StepKindSchema = z.enum(["ui", "api", "cmd"]);
 export type StepKind = z.infer<typeof StepKindSchema>;
 
+export const ActivityCategorySchema = z.enum(["plan", "data", "db", "env", "analysis", "report", "external"]);
+export const StepCategorySchema = z.enum([...ActivityCategorySchema.options, "ui", "api", "evidence"]);
+export type StepCategory = z.infer<typeof StepCategorySchema>;
+
 export const StepLogEntrySchema = z.object({
   ts: z.string().min(1),
   round: z.string().regex(/^R[1-9]\d*$/),
   phase: StepPhaseSchema,
   kind: StepKindSchema.optional(),
+  worker: z.string().optional(),
+  group: z.string().optional(),
+  case: z.string().optional(),
+  category: StepCategorySchema.optional(),
+  outputBytes: z.number().int().nonnegative().optional(),
+  operationId: z.string().min(1).optional(),
+  event: z.enum(["begin", "end"]).optional(),
   driver: BrowserDriverSchema.optional(),
   action: z.string().min(1),
   ok: z.boolean(),
@@ -191,7 +205,34 @@ export const PhaseMetricBucketSchema = z.object({
 });
 export type PhaseMetricBucket = z.infer<typeof PhaseMetricBucketSchema>;
 
+const seconds = z.number().nonnegative();
+const TimingWindowSchema = z.object({
+  wallSec: seconds,
+  netSec: seconds,
+  categorySec: z.record(seconds),
+  unaccountedSec: seconds,
+  longestGaps: z.array(z.object({ from: z.string(), to: z.string(), seconds })),
+});
+
+export const TokenUsageSchema = z.object({
+  totalTokens: z.number().int().nonnegative(),
+  inputTokens: z.number().int().nonnegative(),
+  cachedInputTokens: z.number().int().nonnegative().optional(),
+  outputTokens: z.number().int().nonnegative(),
+  reasoningOutputTokens: z.number().int().nonnegative().optional(),
+});
+
 export const RoundMetricsSchema = z.object({
+  tokenUsage: TokenUsageSchema.optional(),
+  timing: z.object({
+    before: TimingWindowSchema.optional(),
+    after: TimingWindowSchema.optional(),
+    interSegmentWaitSec: seconds.optional(),
+    reportStageSec: seconds.optional(),
+    unfinished: z.number().int().nonnegative(),
+    outputBytes: z.number().int().nonnegative().optional(),
+    largestOutputs: z.array(z.object({ command: z.string(), bytes: z.number(), ts: z.string() })),
+  }).optional(),
   timeline: z.object({
     firstStart: z.string(),
     lastEnd: z.string(),

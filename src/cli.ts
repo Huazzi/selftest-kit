@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Command } from "commander";
-import { apiRequestCommand } from "./commands/api.js";
-import { apiBatchCommand } from "./commands/api-batch.js";
+import { apiRequestCommand, formatApiResult } from "./commands/api.js";
+import { apiBatchCommand, formatBatchResult } from "./commands/api-batch.js";
 import { charterLintCommand } from "./commands/charter.js";
 import { coverageText } from "./core/core-coverage.js";
 import {
@@ -16,7 +16,7 @@ import {
   evidenceSanitizeCommand,
   evidenceVerifyCommand,
 } from "./commands/evidence.js";
-import { runExecCommand } from "./commands/exec.js";
+import { execReceipt, runExecCommand } from "./commands/exec.js";
 import {
   expectCheckCommand,
   expectConfirmCommand,
@@ -50,6 +50,10 @@ import {
 } from "./commands/run.js";
 import { runUiCommand } from "./commands/ui.js";
 import { CliError, emitError, emitResult } from "./utils/output.js";
+
+function stepOptions(opts: { worker?: string; group?: string; case?: string; category?: string }) {
+  return { worker: opts.worker, group: opts.group, testCase: opts.case, category: opts.category };
+}
 
 interface GlobalOpts {
   json?: boolean;
@@ -581,12 +585,18 @@ export function buildProgram(): Command {
 
   runCmd
     .command("log-step")
+    .option("--case <id>", "Timing case ID")
+    .option("--worker <id>", "Timing attribution only")
+    .option("--group <id>", "Timing group")
+    .option("--category <name>", "Timing category: plan|data|db|env|analysis|report")
     .description("Append a structured step entry to step-log-R<n>.jsonl (for MCP tools like playwright-mcp)")
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--phase <phase>", "Step phase: prep | exec | evidence | recover", "exec")
     .requiredOption("--action <summary>", "Short action summary")
-    .option("--activity", "Non-UI interval: --action start|db|db-down|db-probe|db-ready|fixture|recovery|external|analysis|report")
+    .option("--activity", "Non-UI interval: --action start|plan|data|env|db|db-down|db-probe|db-ready|fixture|recovery|external|analysis|report")
+    .option("--event <event>", "Begin or end a measured activity (begin|end)")
+    .option("--operation-id <id>", "Unique activity ID within this round")
     .option("--target-min <n>", "With --activity --action start: persist round target budget (5-120 min) for automatic pace hints")
     .option("--ok <bool>", "Whether the step succeeded (true|false; required for db-probe)")
     .option("--duration-ms <n>", "Duration in milliseconds", "0")
@@ -600,6 +610,7 @@ export function buildProgram(): Command {
       }
       const okBool = String(opts.ok).toLowerCase() !== "false";
       const res = runLogStepCommand({
+        ...stepOptions(opts), event: opts.event, operationId: opts.operationId,
         cwd: g.cwd,
         configPath: g.configPath,
         workspaceRoot: g.workspaceRoot,
@@ -791,6 +802,10 @@ export function buildProgram(): Command {
   // --- exec ---
   program
     .command("exec")
+    .option("--case <id>", "Timing case ID")
+    .option("--worker <id>", "Timing attribution only")
+    .option("--group <id>", "Timing group")
+    .option("--category <name>", "Timing category: plan|data|db|env|analysis|report")
     .description("Run a CLI command (e.g. agent-browser) transparently while auto-logging step metrics")
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
@@ -800,9 +815,10 @@ export function buildProgram(): Command {
     .option("--role <role>", "Bind agent-browser to the round's role session and state. Supports verify <text>, wait-ready, batch, and discover")
     .option("--note <text>", "Optional note for step-log")
     .argument("<cmd...>", "Command and arguments to execute (place after --)")
-    .action((cmdArgs: string[], opts, cmd) => {
+    .action(async (cmdArgs: string[], opts, cmd) => {
       const g = getGlobalOpts(cmd);
-      const res = runExecCommand({
+      const res = await runExecCommand({
+        ...stepOptions(opts), json: g.json,
         cwd: g.cwd,
         configPath: g.configPath,
         workspaceRoot: g.workspaceRoot,
@@ -815,26 +831,9 @@ export function buildProgram(): Command {
         commandArgs: cmdArgs,
         role: opts.role,
       });
-      if (!g.json && res.routes) process.stdout.write(res.routes.join("\n") + "\n");
-      if (!g.json && res.output) process.stdout.write(res.output + "\n");
-      if (!g.json && opts.role && res.entry.note) process.stderr.write(res.entry.note + "\n");
-      if (g.json) {
-        process.stderr.write(`${JSON.stringify(res, null, 2)}\n`);
-      } else if (res.pace && (res.pace.action !== "continue" || res.pace.dbRecovery)) {
-        process.stderr.write(
-          `[selftest pace${res.pace.segmentIndex ? ` seg ${res.pace.segmentIndex}` : ""}] ${res.pace.elapsedMin}/${res.pace.targetMin}min -> ${res.pace.action} (remaining ${res.pace.remainingMin}min${
-            res.pace.externalWaitMin > 0
-              ? `, excluded external wait ${res.pace.externalWaitMin}min`
-              : ""
-          }${
-            res.pace.totalActiveMin !== undefined
-              ? `, total active ${res.pace.totalActiveMin}min`
-              : ""
-          })\n` +
-          (res.pace.dbRecovery ? `[DB] ${res.pace.dbRecovery.message}\n` : "") +
-          (res.pace.coreWarning ? `[WARN] ${res.pace.coreWarning}\n` : ""),
-        );
-      }
+      const receipt = execReceipt(res, g.json, opts.role);
+      if (receipt.stdout) process.stdout.write(receipt.stdout);
+      if (receipt.stderr) process.stderr.write(receipt.stderr);
       if (res.exitCode !== 0) {
         process.exitCode = res.exitCode;
       }
@@ -1265,6 +1264,10 @@ export function buildProgram(): Command {
 
   apiCmd
     .command("batch")
+    .option("--case <id>", "Timing case ID")
+    .option("--worker <id>", "Timing attribution only")
+    .option("--group <id>", "Timing group")
+    .option("--category <name>", "Timing category: plan|data|db|env|analysis|report")
     .description("Create fixtures sequentially with assertions and immediate registration. Stop on the first failure")
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Open round")
@@ -1272,15 +1275,16 @@ export function buildProgram(): Command {
     .requiredOption("--file <file>", "JSON array of creation steps")
     .action(async (opts, cmd) => {
       const g = getGlobalOpts(cmd);
-      const result = await apiBatchCommand({ ...g, runId: opts.run, round: opts.round, role: opts.role, file: opts.file });
-      emitResult(result, r => r.results.map(step =>
-        [step.label, step.ok ? "OK" : "STOP · reconcile before resuming", step.httpStatus, step.ledger?.id, step.evidencePath].join(" ")
-      ).join("\n"), g.json);
+      const result = await apiBatchCommand({ ...g, ...stepOptions(opts), runId: opts.run, round: opts.round, role: opts.role, file: opts.file });
+      emitResult(result, formatBatchResult, g.json);
       if (!result.ok) process.exitCode = 1;
     });
 
   apiCmd
     .command("request")
+    .option("--worker <id>", "Timing attribution only")
+    .option("--group <id>", "Timing group")
+    .option("--category <name>", "Timing category: plan|data|db|env|analysis|report")
     .description("Send a direct HTTP API request with in-memory role auth, dual-layer assertions, lean redacted evidence, and optional auto-record")
     .requiredOption("--path <pathOrUrl>", "Relative API path (joined to env.api_base_url) or full URL")
     .option("--method <method>", "HTTP method (GET|POST|PUT|DELETE|PATCH)", "GET")
@@ -1328,7 +1332,7 @@ export function buildProgram(): Command {
         runId: opts.run,
         round: opts.round,
         phase: opts.phase,
-        testCase: opts.case,
+        ...stepOptions(opts), json: g.json,
         label: opts.label,
         role: opts.role,
         bearerEnv: opts.bearerEnv,
@@ -1360,45 +1364,7 @@ export function buildProgram(): Command {
         savePath: opts.save,
       });
 
-      emitResult(
-        res,
-        (r) =>
-          [
-            `API ${r.ok ? "PASS" : "FAIL"}: HTTP ${r.httpStatus} (${r.durationMs}ms)${
-              r.purpose === "explore" ? " [explore]" : ""
-            }${
-              r.sessionExpired ? " [SESSION EXPIRED]" : ""
-            }`,
-            ...r.assertions.map(
-              (a) =>
-                `  [${a.passed ? "OK" : "FAIL"}] ${a.expression} (expected=${a.expected}, actual=${a.actual})`,
-            ),
-            ...(r.ledger
-              ? [
-                  r.ledger.registered
-                    ? `  [LEDGER] Registered ${r.ledger.table}:${r.ledger.id}`
-                    : `  [WARN] Ledger: ${r.ledger.warning}`,
-                ]
-              : []),
-            ...(r.capturedKeys.length > 0
-              ? [`  [VARS] Captured: ${r.capturedKeys.join(", ")}`]
-              : []),
-            ...(r.evidencePath ? [`  [EVIDENCE] ${r.evidencePath}`] : []),
-            ...(r.warnings?.map((w) => `  [WARN] ${w}`) ?? []),
-            ...(r.pace
-              ? [
-                  `  [PACE] ${r.pace.elapsedMin}/${r.pace.targetMin}min -> ${r.pace.action} (remaining ${r.pace.remainingMin}min${
-                    r.pace.externalWaitMin > 0
-                      ? `, excluded external wait ${r.pace.externalWaitMin}min`
-                      : ""
-                  })`,
-                  ...(r.pace.dbRecovery ? [`  [DB] ${r.pace.dbRecovery.message}`] : []),
-                  ...(r.pace.coreWarning ? [`  [WARN] ${r.pace.coreWarning}`] : []),
-                ]
-              : []),
-          ].join("\n"),
-        g.json,
-      );
+      emitResult(res, formatApiResult, g.json);
 
       if (!res.ok) {
         process.exitCode = 1;

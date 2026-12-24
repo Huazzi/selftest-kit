@@ -19,7 +19,8 @@ import {
 } from "../core/api-client.js";
 import { loadConfig } from "../core/config.js";
 import { addRecord, findRunDir, loadRunFile } from "../core/run-store.js";
-import { StepPhaseSchema } from "../core/schemas.js";
+import { stepContext, categoryOf, type StepContext } from "../core/timing.js";
+import { type StepLogEntry, StepPhaseSchema } from "../core/schemas.js";
 import {
   appendStepLog,
   buildPaceHint,
@@ -29,16 +30,17 @@ import {
   readStepLog,
 } from "../core/step-log.js";
 import { atomicWriteFile, ensureDir } from "../utils/fs.js";
-import { CliError } from "../utils/output.js";
+import { CliError, formatResult, formatCliError } from "../utils/output.js";
 
-export interface ApiRequestParams {
+export interface ApiRequestParams extends StepContext {
+  json?: boolean;
+  batchCase?: string;
   cwd: string;
   configPath?: string;
   workspaceRoot?: string;
   runId?: string;
   round?: string;
   phase?: string;
-  testCase?: string;
   label?: string;
   role?: string;
   bearerEnv?: string;
@@ -126,6 +128,43 @@ export interface ApiRequestCommandResult {
   responseBody: unknown;
   warnings?: string[];
   pace?: PaceHint;
+}
+
+export function formatApiResult(r: ApiRequestCommandResult) {
+  return [
+    `API ${r.ok ? "PASS" : "FAIL"}: HTTP ${r.httpStatus} (${r.durationMs}ms)${
+      r.purpose === "explore" ? " [explore]" : ""
+    }${
+      r.sessionExpired ? " [SESSION EXPIRED]" : ""
+    }`,
+    ...r.assertions.map(
+      (a) =>
+        `  [${a.passed ? "OK" : "FAIL"}] ${a.expression} (expected=${a.expected}, actual=${a.actual})`,
+    ),
+    ...(r.ledger
+      ? [
+          r.ledger.registered
+            ? `  [LEDGER] Registered ${r.ledger.table}:${r.ledger.id}`
+            : `  [WARN] Ledger: ${r.ledger.warning}`,
+        ]
+      : []),
+    ...(r.capturedKeys.length > 0
+      ? [`  [VARS] Captured: ${r.capturedKeys.join(", ")}`]
+      : []),
+    ...(r.evidencePath ? [`  [EVIDENCE] ${r.evidencePath}`] : []),
+    ...(r.warnings?.map((w) => `  [WARN] ${w}`) ?? []),
+    ...(r.pace
+      ? [
+          `  [PACE] ${r.pace.elapsedMin}/${r.pace.targetMin}min -> ${r.pace.action} (remaining ${r.pace.remainingMin}min${
+            r.pace.externalWaitMin > 0
+              ? `, excluded external wait ${r.pace.externalWaitMin}min`
+              : ""
+          })`,
+          ...(r.pace.dbRecovery ? [`  [DB] ${r.pace.dbRecovery.message}`] : []),
+          ...(r.pace.coreWarning ? [`  [WARN] ${r.pace.coreWarning}`] : []),
+        ]
+      : []),
+  ].join("\n");
 }
 
 function parseHeaderPairs(rawHeaders: string[] = []): Record<string, string> {
@@ -265,6 +304,11 @@ export async function apiRequestCommand(
   );
   Object.assign(requestHeaders, customHeaders);
 
+  const detailed = loaded.config.execution?.metrics?.detailed_timing;
+  const context = detailed && runDir ? stepContext(
+    { ...params, testCase: params.testCase ?? params.batchCase },
+    params.fixtureBody ? "data" : categoryOf({ kind: "api", phase: StepPhaseSchema.parse(params.phase ?? "exec"), action: method }),
+  ) : undefined;
   const timeoutMs = params.timeoutMs ?? 15000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -285,8 +329,16 @@ export async function apiRequestCommand(
     });
   } catch (err) {
     const durationMs = Math.max(0, Date.now() - startMs);
+    const failure = new CliError(
+      `API request failed (${method} ${targetUrl.toString()}): ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+      1,
+    );
     if (runDir && params.round) {
       appendStepLog(runDir, {
+        ...context,
+        ...(detailed ? { outputBytes: Buffer.byteLength(formatCliError(failure, !!params.json)) } : {}),
         ts: startedAt,
         round: params.round,
         phase: StepPhaseSchema.parse(params.phase ?? "exec"),
@@ -298,12 +350,7 @@ export async function apiRequestCommand(
         note: `network error: ${err instanceof Error ? err.message : String(err)}`,
       });
     }
-    throw new CliError(
-      `API request failed (${method} ${targetUrl.toString()}): ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-      1,
-    );
+    throw failure;
   } finally {
     clearTimeout(timer);
   }
@@ -544,6 +591,7 @@ export async function apiRequestCommand(
 
   // Record in step-log with kind="api" (does not pollute UI step counts!)
   let pace: PaceHint | undefined;
+  let entry: StepLogEntry | undefined;
   if (runDir && params.round) {
     const apiAction = `${method} ${targetUrl.pathname}${
       params.role ? ` [${params.role}]` : " [anon]"
@@ -555,7 +603,8 @@ export async function apiRequestCommand(
     } catch {
       // ignore read errors on first log
     }
-    appendStepLog(runDir, {
+    entry = {
+      ...context,
       ts: startedAt,
       round: params.round,
       phase: StepPhaseSchema.parse(params.phase ?? "exec"),
@@ -566,11 +615,11 @@ export async function apiRequestCommand(
       durationMs,
       retry: implicitRetry,
       ...(sessionExpired ? { note: "session expired" } : {}),
-    });
+    };
     try {
       const rf = loadRunFile(runDir);
       const roundObj = rf.rounds.find((r) => r.round === params.round);
-      const entries = readStepLog(runDir, params.round);
+      const entries = [...readStepLog(runDir, params.round), entry];
       const computed = computeRoundPace(entries, {
         live: roundObj ? roundObj.status === "open" : true,
       });
@@ -580,7 +629,7 @@ export async function apiRequestCommand(
     }
   }
 
-  return {
+  const result: ApiRequestCommandResult = {
     ok,
     ...(purpose ? { purpose } : {}),
     httpStatus: res.status,
@@ -594,4 +643,11 @@ export async function apiRequestCommand(
     ...(warnings.length > 0 ? { warnings } : {}),
     ...(pace ? { pace } : {}),
   };
+  if (entry && runDir) {
+    if (detailed && !params.fixtureBody) {
+      entry.outputBytes = Buffer.byteLength(formatResult(result, formatApiResult, !!params.json));
+    }
+    appendStepLog(runDir, entry);
+  }
+  return result;
 }

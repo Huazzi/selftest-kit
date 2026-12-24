@@ -1,3 +1,4 @@
+import { runForwarded } from "../utils/child.js";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { type LoadedConfig, resolvePathFromRepo } from "./config.js";
@@ -397,7 +398,7 @@ function sleepSyncMs(ms: number): void {
   Atomics.wait(arr, 0, 0, ms);
 }
 
-export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string, round: string, role: string, args: string[]) {
+export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string, round: string, role: string, args: string[]) {
   const cfg = loaded.config.browser.roles[role];
   if (!/^[\p{L}\p{N}_-]+$/u.test(role) || !cfg?.state_file) throw new CliError("Expected a configured role with state_file", 2);
   const state = resolvePathFromRepo(loaded.repoRoot, cfg.state_file);
@@ -406,6 +407,7 @@ export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string,
       (args[0] === "state" && args[1] === "load")) {
     throw new CliError("Use the role session and state from config. To reload, close this session and verify again.", 2);
   }
+  const measure = !!loaded.config.execution?.metrics?.detailed_timing;
   const prefix = ["--session", ["selftest", runId, round, role].join("-"), "--state", state];
   const capture = (...command: string[]) => {
     const child = spawnSync("agent-browser", [...prefix, ...command], {
@@ -654,16 +656,14 @@ export function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string,
   }
   if (args[0] === "batch") {
     const { normalizedArgs, stepCount } = normalizeRoleBatchArgs(args);
-    const child = spawnSync("agent-browser", [...prefix, ...normalizedArgs], {
-      cwd, stdio: "inherit", shell: false,
-    });
+    const child = await runForwarded("agent-browser", [...prefix, ...normalizedArgs], cwd, measure);
     const note = child.error
       ? child.error.message
       : stepCount > 0
         ? `batch (${stepCount} step(s), --bail)`
         : "batch (stdin, --bail)";
-    return { exitCode: child.status ?? 1, note };
+    return { exitCode: child.status ?? 1, note, bytes: child.bytes };
   }
-  const child = spawnSync("agent-browser", [...prefix, ...args], { cwd, stdio: "inherit", shell: false });
-  return { exitCode: child.status ?? 1, note: child.error?.message };
+  const child = await runForwarded("agent-browser", [...prefix, ...args], cwd, measure);
+  return { exitCode: child.status ?? 1, note: child.error?.message, bytes: child.bytes };
 }
