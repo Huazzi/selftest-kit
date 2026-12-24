@@ -12,7 +12,9 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
-import { findRunDir, loadRunFile } from "../core/run-store.js";
+import { TokenUsageSchema, type RoundMetrics } from "../core/schemas.js";
+import { isExecutionStep, readStepLog } from "../core/step-log.js";
+import { findRunDir, loadRunFile, updateRoundMetrics } from "../core/run-store.js";
 import { atomicWriteFile, ensureDir, findPackageRoot } from "../utils/fs.js";
 
 export type CodexSessionMode = "new" | "rerun";
@@ -49,6 +51,7 @@ export interface LaunchSessionRequest {
   /** Optional runtime hints injected from selftest/config.yaml */
   repoMode?: "none" | "single" | "multi";
   runUnitTests?: boolean;
+  detailedTiming?: boolean;
 }
 
 export interface TimelineItem {
@@ -107,6 +110,8 @@ export interface LiveCodexSession {
   updatedAt: string;
   errorMessage: string | null;
   launchConfig: LaunchSessionRequest;
+  tokenUsage?: RoundMetrics["tokenUsage"];
+  usageRound?: string;
   promptText: string;
   items: TimelineItem[];
   pendingApprovals: PendingApprovalItem[];
@@ -664,6 +669,28 @@ export class CodexSessionManager {
     }
   }
 
+  // One app-server thread per launched task. "total" is a cumulative snapshot,
+  // not a delta. Keep early notifications until the agent creates its round.
+  private flushUsage(session: LiveCodexSession): void {
+    const { linkedRunId, linkedRound } = session.disk;
+    if (!session.tokenUsage || !linkedRunId || !linkedRound || !session.launchConfig.detailedTiming) return;
+    if (session.items.some(i => i.type === "commandExecution" && i.status === "inProgress")) return;
+    const runsDir = join(this.workspaceRoot, "runs");
+    try {
+      const run = loadRunFile(findRunDir(runsDir, linkedRunId));
+      const round = run.rounds.find(r => r.round === linkedRound);
+      // Discovery also displays pre-existing rounds in rerun mode. Never charge them.
+      if (!round || !(Date.parse(round.startedAt) >= Date.parse(session.startedAt))) return;
+      if (session.mode === "rerun" && linkedRunId !== session.launchConfig.rerunRunId) return;
+      if (session.mode === "new" && linkedRound !== "R1") return;
+      session.usageRound ??= linkedRound;
+      if (linkedRound !== session.usageRound || round.metrics?.tokenUsage?.totalTokens === session.tokenUsage.totalTokens) return;
+      updateRoundMetrics(runsDir, linkedRunId, linkedRound, { tokenUsage: session.tokenUsage });
+    } catch {
+      // Telemetry must not interrupt a turn. Retry on its next lifecycle event.
+    }
+  }
+
   private handleServerNotification(
     method: string,
     params: Record<string, unknown>,
@@ -672,6 +699,15 @@ export class CodexSessionManager {
     if (!session) return;
 
     const now = new Date().toISOString();
+
+    if (method === "thread/tokenUsage/updated" && session.launchConfig.detailedTiming) {
+      const usage = TokenUsageSchema.safeParse((params.tokenUsage as { total?: unknown } | undefined)?.total);
+      if (usage.success && usage.data.totalTokens >= (session.tokenUsage?.totalTokens ?? 0)) {
+        session.tokenUsage = usage.data;
+        this.flushUsage(session);
+      }
+      return;
+    }
 
     if (method === "turn/started") {
       const turn = params.turn as { id?: string } | undefined;
@@ -692,6 +728,7 @@ export class CodexSessionManager {
       session.updatedAt = now;
       this.enrichSessionWithDiskState(session);
 
+      this.flushUsage(session);
       if (turn?.status === "interrupted") {
         session.status = "interrupted";
       } else if (turn?.status === "failed") {
@@ -786,6 +823,7 @@ export class CodexSessionManager {
       session.updatedAt = now;
       if (done) {
         this.enrichSessionWithDiskState(session);
+        this.flushUsage(session);
         this.persistSession(session);
       }
       this.emitToSubscribers(session.sessionId, "session", session);
@@ -903,6 +941,7 @@ export class CodexSessionManager {
     let reportExists = false;
     let reportFileName: string | null = null;
     let stepCount = 0;
+    let executionStarted = false;
 
     if (runDir) {
       try {
@@ -930,8 +969,9 @@ export class CodexSessionManager {
 
         const stepLogPath = join(runDir, `step-log-${linkedRound}.jsonl`);
         if (existsSync(stepLogPath)) {
-          const content = readFileSync(stepLogPath, "utf8").trim();
-          stepCount = content ? content.split(/\r?\n/).length : 0;
+          const steps = readStepLog(runDir, linkedRound);
+          stepCount = steps.length;
+          executionStarted = steps.some(isExecutionStep);
         }
       } catch {
         // ignore
@@ -952,7 +992,7 @@ export class CodexSessionManager {
     const userTurnCount = session.items.filter((i) => i.type === "userMessage").length;
     if (reportExists) {
       session.stage = "gate2";
-    } else if (stepCount > 0 || (charterExists && (userTurnCount >= 2 || session.launchConfig.reuseCharter))) {
+    } else if (executionStarted || (charterExists && (userTurnCount >= 2 || session.launchConfig.reuseCharter))) {
       session.stage = "executing";
     } else if (charterExists) {
       session.stage = "gate1";

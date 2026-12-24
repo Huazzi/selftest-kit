@@ -54,6 +54,11 @@ export function readStepLog(runDir: string, round: string): StepLogEntry[] {
   return entries;
 }
 
+// Planning and approval timers can exist before the first execution step.
+export function isExecutionStep(e: StepLogEntry): boolean {
+  return !(e.kind === "cmd" && (e.category === "plan" || e.category === "external"));
+}
+
 type Interval = { start: number; end: number };
 
 function mergeIntervals(intervals: Interval[]): Interval[] {

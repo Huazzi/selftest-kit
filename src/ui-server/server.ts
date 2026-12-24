@@ -37,7 +37,7 @@ import {
   loadRunFile,
 } from "../core/run-store.js";
 import { ConfigSchema, type RunFile, type SelftestConfig } from "../core/schemas.js";
-import { readStepLog } from "../core/step-log.js";
+import { isExecutionStep, readStepLog } from "../core/step-log.js";
 import { atomicWriteFile, ensureDir, findPackageRoot } from "../utils/fs.js";
 import {
   browseLocalDirectory,
@@ -326,7 +326,7 @@ function hasRoundExecutionActivity(
   rf: RunFile,
   roundName: string,
 ): boolean {
-  if (existsSync(join(runDir, `step-log-${roundName}.jsonl`))) return true;
+  if (readStepLog(runDir, roundName).some(isExecutionStep)) return true;
   if (rf.records.some((r) => r.round === roundName)) return true;
   const evDir = join(runDir, "evidence", roundName);
   if (existsSync(evDir)) {
@@ -1116,6 +1116,7 @@ export function createUiServer(options: UiServerOptions): {
     // 14. POST /api/codex/sessions
     if (method === "POST" && pathname === "/api/codex/sessions") {
       const body = (await readJsonBody(req)) as LaunchSessionRequest;
+      let detailedTiming = false;
       let repoMode = body.repoMode;
       let runUnitTests = body.runUnitTests;
       try {
@@ -1123,6 +1124,7 @@ export function createUiServer(options: UiServerOptions): {
           configPath: options.configPath,
           workspaceRoot: options.workspaceRoot,
         });
+        detailedTiming = !!loaded.config.execution?.metrics?.detailed_timing;
         repoMode ??= resolveEffectiveRepoMode(loaded);
         runUnitTests ??= loaded.config.backend.run_unit_tests;
       } catch {
@@ -1145,6 +1147,7 @@ export function createUiServer(options: UiServerOptions): {
         model: body.model || undefined,
         repoMode,
         runUnitTests,
+        detailedTiming,
       });
       sendJson(res, 201, { ok: true, session });
       return;

@@ -7,9 +7,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runInit } from "../src/commands/init.js";
-import { addRecord, nextRound, startRun } from "../src/core/run-store.js";
+import { addRecord, loadRunFile, nextRound, startRun } from "../src/core/run-store.js";
 import { createUiServer } from "../src/ui-server/server.js";
 import {
   parseDetailsSections,
@@ -371,6 +371,10 @@ process.stdin.on("data", (d) => {
       const turnId = "turn_" + turnSeq;
       send({ id: msg.id, result: { turn: { id: turnId } } });
       send({ method: "turn/started", params: { threadId: "thr_mock_1", turn: { id: turnId } } });
+      for (const n of [turnSeq, turnSeq, 1]) {
+        send({ method: "thread/tokenUsage/updated", params: { threadId: "thr_mock_1", turnId,
+          tokenUsage: { total: { inputTokens: 80*n, cachedInputTokens: 10, outputTokens: 20*n, totalTokens: 100*n } } } });
+      }
       if (turnSeq === 1) {
         // 1) Auto-safe command approval (should be auto-accepted by bridge)
         send({
@@ -401,6 +405,10 @@ process.stdin.on("data", (d) => {
 `,
     );
 
+    const runsDir = join(repo, "selftest", "runs");
+    mkdirSync(runsDir, { recursive: true });
+    writeFileSync(join(repo, "selftest", "config.yaml"),
+      "project: {name: demo}\nexecution: {metrics: {detailed_timing: true}}\n");
     const srv = createUiServer({
       cwd: repo,
       codexBin: process.execPath,
@@ -491,6 +499,8 @@ process.stdin.on("data", (d) => {
         ),
       ).toBe(true);
 
+      // Usage can arrive before the first round is created.
+      const run = startRun({ runsDir, slug: "timing", branch: "main", commit: "abc", env: "test" });
       // 5. Send follow-up Gate 1 confirmation message
       const msgRes = await fetch(
         `${url}/api/codex/sessions/${started.session.sessionId}/message`,
@@ -513,6 +523,24 @@ process.stdin.on("data", (d) => {
           (i) => i.type === "agentMessage" && i.text?.includes("继续执行阶段 2"),
         ),
       ).toBe(true);
+      expect(loadRunFile(run.runDir).rounds[0]?.metrics?.tokenUsage).toEqual({
+        totalTokens: 200, inputTokens: 160, cachedInputTokens: 10, outputTokens: 40,
+      });
+
+      const rerun = await fetch(url + "/api/codex/sessions", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "rerun", rerunRunId: run.runId, prdPaths: [prdDir] }),
+      });
+      const { session } = await rerun.json() as { session: { sessionId: string } };
+      await new Promise(r => setTimeout(r, 100));
+      expect(loadRunFile(run.runDir).rounds[0]?.metrics?.tokenUsage?.totalTokens).toBe(200);
+      nextRound({ runsDir, runId: run.runId, commit: "def" });
+      await fetch(url + "/api/codex/sessions/" + session.sessionId + "/message", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "继续" }),
+      });
+      await vi.waitFor(() => {
+        expect(loadRunFile(run.runDir).rounds.map(r => r.metrics?.tokenUsage?.totalTokens)).toEqual([200, 400]);
+      });
     } finally {
       await srv.close();
     }
