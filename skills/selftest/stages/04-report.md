@@ -6,6 +6,8 @@
 
 ## 操作步骤
 
+开启详细计时后，在进入报告阶段时用 `selftest run log-step --run <id> --round R1 --activity --action report --event begin --operation-id report-1` 记录起点。沿用阶段 3 的配对规则。
+
 1. **汇总本轮执行指标**（优先从 `step-log-R<n>.jsonl` 自动汇总）：
    ```bash
    selftest run metrics \
@@ -33,7 +35,7 @@
    - **按需增量更新项目经验备忘**：若本轮新发现了账号跨单位约束、已验证入口/接口路径、可复用造数最小参数、共享容器副作用（如发布清空选题篮）或表级联关系，向 `selftest/project-notes.md` 增量补充 2–5 行（脱敏、禁写密码/Cookie/Token，总篇幅保持 ≤ 200 行）。
    - **编写主报告 `<runDir>/report-R<n>.md` 与执行明细 `<runDir>/details-R<n>.md` 规范**：
    - 严格参考 Skill 内置模板 [../templates/report.md.tmpl](../templates/report.md.tmpl) 与 [../templates/details.md.tmpl](../templates/details.md.tmpl)。
-   - 主报告固定 5 块（产品黑盒视角，篇幅随缺陷数线性增长）：
+   - 主报告保留原有 5 节，开启详细计时时追加第 6 节「耗时构成」（产品黑盒视角，篇幅随缺陷数线性增长）：
      1. **顶部状态块 + 一行元信息**（`<!-- selftest:status:start -->` ~ `<!-- selftest:status:end -->` 仅保留“首次执行报告，暂无后续更正”，供 `selftest run amend` 自动刷新）。
      2. **`1. 结论摘要`**：提测建议及理由。全部 PRD 需求点分完整验证（通过、未满足分列）、部分验证、未覆盖（明列编号），另列核心组结果。场景按下述六态互斥统计（通过、失败、部分覆盖、阻塞、未执行、待确认），独立缺陷去重。R2 起附跨轮变化。未执行单测不写通过。
      3. **`2. 待处理问题`**：产品缺陷使用**固定短卡片**（先写产品与用户视角：状态/业务影响、PRD 依据、用户最小复现、PRD 期望与实际表现、核心截图与证据、修复验收；最后附可选的「排查线索（给研发）」）；影响测试可信度的环境/配置问题分开标注。**同一缺陷只写一次，其他位置仅引编号。**
@@ -62,7 +64,14 @@
      - **已判定为通过或失败的断言必须具备有效本地证据**；交付前抽检关键截图，确认未拍到加载动画或空白页；
      - **诚实声明脱敏范围**：`sanitize` 仅扫描文本文件（含 `.jsonl` 与手机号上下文），输出中会明确列出未扫描的二进制/PNG 截图数（`skippedBinaryFiles`），**严禁把文本扫描通过写成“全部证据（含截图）脱敏无发现”**。
    - 若返回 `ok: false`，补齐缺失的矩阵行、占位符、缺陷卡、处理建议、证据或脱敏后重跑。核心缺口尚存时在结论中明示影响，无法补测时保留受限报告。不能用补测建议代替真实断言。
-   核证后以 `selftest run log-step --run <id> --round R1 --activity --action report` 记录交付终点（有独立实测时长再传 `--duration-ms`），重新执行步骤 1 更新指标，用 `run pace` 复算，在交付消息中给出实际耗时。报告撰写时不能预填尚未结束的计时。
+   开启详细计时后，标准主报告的 `--require-actions` 核证会自动记下结果。通过后结束报告活动，再更新指标与主报告计时块。不要用 `--force` 覆盖手工正文。Token 以渲染时已收到的桥接事件为准，手工 CLI 的未知值保留原样。
+   ```bash
+   selftest run log-step --run <id> --round R1 --activity --action report --event end --operation-id report-1
+   selftest run metrics --run <id> --round R1 --from-log
+   selftest report render --run <id> --round R1 --timing-only --write
+   ```
+
+   未开启时，核证后以 `selftest run log-step --run <id> --round R1 --activity --action report` 记录交付终点（有独立实测时长再传 `--duration-ms`），重新执行步骤 1 更新指标，用 `run pace` 复算，在交付消息中给出实际耗时。报告撰写时不能预填尚未结束的计时。
 
 8. 若本轮涉及多驱动对照演练，将 `selftest run compare` 输出存为 `compare-R1-R2.md` 并在第 5 节引用。
 

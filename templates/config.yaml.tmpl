@@ -5,6 +5,11 @@ project:
   base_branch: origin/main
 {{REPOS_BLOCK}}
 
+# 【可选】记录活动分类、回执字节与桥接 Token，在报告中展示耗时构成。
+execution:
+  metrics:
+    detailed_timing: false
+
 # 【必填】测试目标环境地址（严禁填写生产地址）
 env:
   frontend_base_url: http://localhost:3000

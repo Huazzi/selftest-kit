@@ -16,6 +16,12 @@
   selftest run next-round --run <runId> [--driver <driver>] [--target-ref <目标分支或提交>] [--deployed-version <部署版本或未知>] [--prd <prd路径>...] --json
   ```
 
+开启详细计时后，建轮即开始记录规划。下例用本轮唯一的活动 ID，结束时用同一 ID 配对。建轮前的预检仅在有实测时长时用 `--action env --duration-ms <毫秒>` 补记，避免把重叠时间算入规划。
+
+```bash
+selftest run log-step --run <id> --round R1 --phase prep --activity --action plan --event begin --operation-id plan-1
+```
+
 ### 2. 通读 PRD，提炼编号需求点（`REQ-01..REQ-N`）
 逐节阅读 PRD 文档、静态原型或需求要点，把每条可验收的产品要求提炼成简洁、可核对的编号需求点，写入 `charter.md` 的 `## PRD 需求点清单（REQ）`：
 - 例：`REQ-01 | PRD §2.1 | 教师可在教辅题目下上传讲解视频并实时保存，支持替换与删除`
@@ -92,6 +98,8 @@ selftest charter lint --run <runId> [--target-min <15|30|自定义>] --json
 - 若返回 `ok: false`（例如存在空预期来源、预期来源误引了业务源码路径、引用了未定义的 `REQ-xx`、分层字段缺失或将 `待确认` 排入核心）：**立即修正 `charter.md` 并重跑直到 `PASS`**。
 - 若出现 `CORE_SCOPE_OVER_BUDGET`、`CORE_BUDGET_EXCEEDS_EXEC_WINDOW`、`SCENARIO_TOO_COARSE` 或 `RISK_CLASS_UNREPRESENTED_IN_CORE` 告警：调整核心与条件分组、拆分过粗场景或抽调跨入口代表进首轮核心，或在闸门 1 明确提请用户确认。
 - 查看 `uncoveredReqs`（未覆盖需求点）和 `pendingConfirmCases`（待确认用例）。
+
+开启详细计时时，清单就绪后以 `--action plan --event end --operation-id plan-1` 结束规划。提交人审时用相同命令前缀记 `--action external --event begin --operation-id gate-1`，收到答复立即用 `end` 配对。需要修订时换新 ID，分别记录修订和等待。确认后按阶段 3 记录一次 `start`，不得提前启动执行预算。
 
 **强制暂停（人工闸门 1）**：向用户清晰汇报：
 1. PRD 需求点总数与诚实的预算分层：**核心预算内预计覆盖 REQ 数（`plan.coreReqs`） vs 仅在条件组（视剩余预算或续测，`plan.conditionalOnlyReqs`） vs 本轮暂缓/待确认（`plan.deferredOnlyReqs`）**，以及未覆盖 `REQ-xx`；

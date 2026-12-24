@@ -111,6 +111,36 @@ selftest init --blackbox
 - 按组填写结果矩阵。`run pace` 和 `evidence verify` 通过 coreCoverage 区分已通过、已失败、部分覆盖、未完成编号及无实测结果的核心组。`--require-actions` 还会拒绝核心行缺失、重复、无法识别或实测断言没有证据链接的报告。未完成项如实列明且有补测动作时可以交付受限报告，CLI 会保留覆盖告警。
 - 场景覆盖矩阵统一为六态：**通过、失败、部分覆盖、阻塞、未执行、待确认**（不符合 PRD 或已确认业务预期 `EXP-xxx` 统一归入「失败」，「预期来源」作为独立字段标注 `PRD` / `EXP-xxx`）。主报告「3. 待补验证」表按模板列出关联用例、原因、建议负责人、下一步、验收标准，UI 通过完整编号映射到矩阵，支持搜索负责人、原因或预期来源。旧版混合状态保留为未细分。历史报告可在同目录加 `report-R1-actions.md`，沿用该节标题和表头补充操作建议，不改原判定。
 
+### 首测耗时构成（P0，可选）
+
+在目标项目的 `selftest/config.yaml` 中开启，省略或设为 `false` 沿用原流程。开启后再发起新的自测会话。
+
+```yaml
+execution:
+  metrics:
+    detailed_timing: true
+```
+
+- 步骤可选 `--worker W1 --group A --case SC-01`，仅用于归属。手工造数、找入口、准备 SQL 可加 `--category data`，登录用 `--category env`。`api request --case` 原有验收语义不变。
+- 外部活动支持 `plan / data / db / env / analysis / report / external`，兼容 `fixture / recovery` 和原有 DB 事件。可传实测 `--duration-ms`，也可按下例配对，ID 在轮内唯一。漏记结束保留未知。只有实际全局等待记为 `external`。
+- 建轮后记录规划，人工确认前后单独记录等待，确认后记一次 `start`。旧日志如先出现 `resume` 则沿用该执行起点。统计截至最后一条日志，确认前从建轮或更早的首条记录算起。未记录的建轮前活动无法追溯。续测段间等待单列。
+- `exec` 和 `api` 统计 CLI 输出的 UTF-8 字节数，含换行和错误输出，批量请求只计整批回执。直接继承交互终端的子命令不计，宿主二次截断不在度量范围。桥接会话读取累计 Token 并写入当轮 `metrics.tokenUsage`。手工运行或事件缺失时报告显示未知，不能按字节估算。
+- `run metrics --from-log` 更新 `metrics.timing`。主报告第 6 节展示确认前后构成、最长未归因间隔、核证阶段、最大回执和渲染时的 Token。报告阶段从最后一次业务操作到标准主报告严格核证通过，可能与其他分类重叠。缺少端点时保留未知。
+
+```bash
+# 非 CLI 活动示例，两次调用之间实际执行只读对账
+selftest run log-step --run <id> --round R1 --activity --action db --event begin --operation-id check-1
+selftest run log-step --run <id> --round R1 --activity --action db --event end --operation-id check-1
+
+# report render --write 生成并补全主报告后，按原流程核证
+selftest evidence verify --run <id> --round R1 --require-actions
+# 核证通过、结束报告活动后，只刷新自动计时块，保留人工正文与执行明细
+selftest run metrics --run <id> --round R1 --from-log
+selftest report render --run <id> --round R1 --timing-only --write
+```
+
+[历史基线与试点条件](dev-plan/p0-baseline.md)
+
 ## 4. 第 1 周多浏览器驱动对照演练
 
 针对同一份 `charter.md`：
