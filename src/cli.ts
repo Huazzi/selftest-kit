@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Command } from "commander";
+import { actSequence } from "./commands/act-seq.js";
 import { apiRequestCommand, formatApiResult } from "./commands/api.js";
 import { apiBatchCommand, formatBatchResult } from "./commands/api-batch.js";
 import { charterLintCommand } from "./commands/charter.js";
@@ -815,6 +816,9 @@ export function buildProgram(): Command {
   // --- exec ---
   program
     .command("exec")
+    .option("--file <file>", "act-seq JSON array")
+    .option("--params <name=value>", "act-seq parameter (repeatable)", collectOption, [])
+    .option("--screenshot-dir <name>", "New act-seq evidence folder name")
     .option("--brief", "Save redacted network evidence and return a summary")
     .option("--label <label>", "Network evidence name")
     .option("--rows <path>", "Network response array")
@@ -837,6 +841,16 @@ export function buildProgram(): Command {
     .argument("<cmd...>", "Command and arguments to execute (place after --)")
     .action(async (cmdArgs: string[], opts, cmd) => {
       const g = getGlobalOpts(cmd);
+      if (cmdArgs[0] === "act-seq") {
+        if (cmdArgs.length !== 1 || !opts.file || !opts.role || opts.writeTable || opts.brief) {
+          throw new CliError("exec act-seq requires --role and --file; declare writes in the file.", 2);
+        }
+        const result = await actSequence({ ...g, ...stepOptions(opts), runId: opts.run, round: opts.round,
+          role: opts.role, file: opts.file, params: opts.params, screenshotDir: opts.screenshotDir });
+        emitResult(result, v => JSON.stringify(v), g.json);
+        if (!result.ok) process.exitCode = 1;
+        return;
+      }
       const res = await runExecCommand({
         ...stepOptions(opts), json: g.json,
         cwd: g.cwd,

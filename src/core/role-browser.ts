@@ -309,7 +309,7 @@ export function findMissingApiPatterns(
 }
 
 export interface ActOptions {
-  verb: "click" | "fill" | "press" | "open";
+  verb: "click" | "fill" | "press" | "open" | "select";
   target: string;
   value?: string;
   waitApis: string[];
@@ -323,9 +323,9 @@ export interface ActOptions {
 
 export function parseActArgs(args: string[]): ActOptions {
   const verbRaw = args[1]?.trim().toLowerCase();
-  if (verbRaw !== "click" && verbRaw !== "fill" && verbRaw !== "press" && verbRaw !== "open") {
+  if (verbRaw !== "click" && verbRaw !== "fill" && verbRaw !== "press" && verbRaw !== "open" && verbRaw !== "select") {
     throw new CliError(
-      "Usage: agent-browser act <click|fill|press|open> <target> [value] [--wait-api <pat>] [--expect-http <code>] [--allow-http-error] [--text <visible>] [--screenshot <path>] [--no-snapshot] [--timeout-ms <500..30000>]",
+      "Usage: agent-browser act <click|fill|press|open|select> <target> [value] [--wait-api <pat>] [--expect-http <code>] [--allow-http-error] [--text <visible>] [--screenshot <path>] [--no-snapshot] [--timeout-ms <500..30000>]",
       2,
     );
   }
@@ -335,10 +335,10 @@ export function parseActArgs(args: string[]): ActOptions {
   }
   let idx = 3;
   let value: string | undefined;
-  if (verbRaw === "fill") {
+  if (verbRaw === "fill" || verbRaw === "select") {
     const val = args[3];
     if (val === undefined || val.startsWith("--")) {
-      throw new CliError("act fill requires <target> <value>.", 2);
+      throw new CliError("act fill/select requires <target> <value>.", 2);
     }
     value = val;
     idx = 4;
@@ -411,8 +411,17 @@ function sleepSyncMs(ms: number): void {
   Atomics.wait(arr, 0, 0, ms);
 }
 
+export interface SequenceGuard {
+  operation: string;
+  screenshot?: string;
+  expectedHttp?: number;
+  candidates?: number;
+  status?: number;
+  snapshot?: string[];
+}
+
 export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string, round: string, role: string, args: string[],
-  beforeWrite?: () => void, brief?: BriefOptions & { file: string }) {
+  beforeWrite?: () => void, brief?: BriefOptions & { file: string }, guard?: SequenceGuard) {
   const cfg = loaded.config.browser.roles[role];
   if (!/^[\p{L}\p{N}_-]+$/u.test(role) || !cfg?.state_file) throw new CliError("Expected a configured role with state_file", 2);
   const state = resolvePathFromRepo(loaded.repoRoot, cfg.state_file);
@@ -430,6 +439,27 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
     if (child.status !== 0) throw new Error("agent-browser " + command[0] + " failed or timed out");
     return child.stdout.trim();
   };
+  function checkPage() {
+    if (!guard) return;
+    const url = new URL(capture("get", "url"));
+    if (url.origin !== new URL(loaded.config.env.frontend_base_url!).origin ||
+        (cfg?.expired_indicator && url.href.includes(cfg.expired_indicator)) ||
+        /(?:^|\/)(login|signin|sso)(?:[/?#]|$)/i.test(url.pathname + url.hash)) {
+      throw new Error("Unexpected origin or login page");
+    }
+    if (!capture("get", "text", "body").trim()) throw new Error("Blank page");
+  }
+  function failureSnapshot() {
+    if (!guard) return;
+    try {
+      // Structural snapshot only: omit input values, visible names and user text.
+      guard.snapshot = capture("snapshot", "-i").split("\n").flatMap(line => {
+        const ref = line.match(/\[ref=(e\d+)\]/);
+        const role = line.match(/^\s*- ([a-z]+)\b/);
+        return role && ref ? [(role[1] + " @" + ref[1]).slice(0, 64)] : [];
+      }).slice(0, 24);
+    } catch { guard.snapshot = []; }
+  }
   if (brief) {
     const command = args.filter(s => s !== "--json");
     if (command[0] !== "network" || !(
@@ -505,6 +535,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
                 sinceCount,
                 afterId,
                 requestId,
+                expectHttp: guard?.expectedHttp,
                 allowHttpError,
               });
               if (evalRes.missing.length === 0) break;
@@ -520,6 +551,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
             `timed out (${timeoutMs}ms) waiting for completed business API response: ${evalRes.missing.join(", ")}`,
           );
         }
+        if (guard) guard.status = evalRes.httpErrors[0]?.status ?? evalRes.matched[0]?.status;
         if (evalRes.httpErrors.length > 0) {
           const errSummary = evalRes.httpErrors
             .map((e) => `${e.pattern} -> HTTP ${e.status}`)
@@ -538,9 +570,11 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
         capture("wait", "--text", textMarker);
       }
       const currentHref = capture("get", "url");
-      if (cfg.expired_indicator && currentHref.includes(cfg.expired_indicator)) {
+      if (!guard && cfg.expired_indicator && currentHref.includes(cfg.expired_indicator)) {
         throw new Error(`hit expired_indicator "${cfg.expired_indicator}"`);
       }
+      checkPage();
+      if (guard?.screenshot) capture("screenshot", guard.screenshot);
       const details = [
         matchedApiSummary ? `matched API [${matchedApiSummary}]` : "",
         maskSelectors.length > 0 ? `${maskSelectors.length} mask selector(s) cleared` : "",
@@ -551,6 +585,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
         note: `Page ready${details.length > 0 ? ` (${details.join("; ")})` : ""}`,
       };
     } catch (err) {
+      failureSnapshot();
       const detail = err instanceof Error ? err.message : String(err);
       return {
         exitCode: 1,
@@ -565,6 +600,15 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
     }
     const requestIds = new Set<string>();
     try {
+      if (guard && opts.verb !== "open") {
+        checkPage();
+        const masks = loaded.config.browser.loading_mask_selectors ?? [];
+        if (masks.length) capture("wait", "--fn", buildWaitReadyMaskFn(masks));
+        if (opts.verb !== "press") {
+          guard.candidates = Number(capture("get", "count", opts.target));
+          if (guard.candidates !== 1) throw new Error("Expected exactly one matching element");
+        }
+      }
       // 1. Capture network baseline before action (never clears history so `discover` stays intact)
       const beforeIds = new Set<string>();
       let beforeCount = 0;
@@ -589,11 +633,11 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
         }
       }
 
-      if (beforeWrite && !baselineReady) throw new Error("No network baseline; write not dispatched");
+      if ((beforeWrite || (guard && opts.waitApis.length)) && !baselineReady) throw new Error("No network baseline; write not dispatched");
       beforeWrite?.();
       // 2. Execute the user action
-      if (opts.verb === "fill") {
-        capture("fill", opts.target, opts.value!);
+      if (opts.verb === "fill" || opts.verb === "select") {
+        capture(opts.verb, opts.target, opts.value!);
       } else {
         capture(opts.verb, opts.target);
       }
@@ -641,8 +685,10 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
           const errSummary = evalRes.httpErrors
             .map((e) => `${e.pattern} -> HTTP ${e.status}`)
             .join("; ");
+          if (guard) guard.status = evalRes.httpErrors[0]?.status;
           throw new Error(`new API request failed (${errSummary})`);
         }
+        if (guard) guard.status = evalRes.matched[0]?.status;
         matchedApiSummary = evalRes.matched
           .map((m) => `${m.pattern}(${m.status})`)
           .join(", ");
@@ -664,10 +710,11 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
         capture("wait", "--text", opts.textMarker);
       }
       const currentHref = capture("get", "url");
-      if (cfg.expired_indicator && currentHref.includes(cfg.expired_indicator)) {
+      if (!guard && cfg.expired_indicator && currentHref.includes(cfg.expired_indicator)) {
         throw new Error(`hit expired_indicator "${cfg.expired_indicator}"`);
       }
 
+      checkPage();
       // 5. Optional screenshot + default interactive snapshot
       if (opts.screenshotPath) {
         capture("screenshot", opts.screenshotPath);
@@ -688,6 +735,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
         ...(snapshot !== undefined ? { output: snapshot } : {}),
       };
     } catch (err) {
+      failureSnapshot();
       const detail = err instanceof Error ? err.message : String(err);
       return {
         exitCode: 1,

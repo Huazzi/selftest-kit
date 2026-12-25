@@ -4,7 +4,7 @@ import { runForwarded } from "../utils/child.js";
 import { categoryOf, stepContext, type StepContext } from "../core/timing.js";
 import { join } from "node:path";
 import { loadConfig } from "../core/config.js";
-import { runRoleBrowser } from "../core/role-browser.js";
+import { runRoleBrowser, type SequenceGuard } from "../core/role-browser.js";
 import { beginWrite, findRunDir, loadRunFile, reconcileMessage, saveRunFile } from "../core/run-store.js";
 import {
   type BrowserDriver,
@@ -84,6 +84,7 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
   retry?: boolean;
   note?: string;
   writeTable?: string;
+  guard?: SequenceGuard;
   commandArgs: string[];
 }): Promise<ExecCommandResult> {
   if (params.commandArgs.length === 0) {
@@ -153,7 +154,7 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
   } : undefined;
   const startedMs = Date.now();
   const outcome = params.role !== undefined
-    ? await runRoleBrowser(loaded, params.cwd, runFile.runId, params.round, params.role, args, beforeWrite, brief)
+    ? await runRoleBrowser(loaded, params.cwd, runFile.runId, params.round, params.role, args, beforeWrite, brief, params.guard)
     : await (async () => {
         const child = await runForwarded(cmd!, args, params.cwd, detailed);
         return { bytes: child.bytes, exitCode: child.status ?? 1, note: child.error && "spawn error: " + child.error.message };
@@ -173,7 +174,7 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
   const note = [params.note, outcome.note, write && reconcileMessage(write.entry),
     write?.requestIds.length && "requestIds=" + write.requestIds.join(",")].filter(Boolean).join(" · ");
 
-  const actionText = params.role
+  const actionText = params.guard ? "agent-browser act-seq " + params.guard.operation : params.role
     ? sanitizeActionText(["agent-browser", "[" + params.role + "]", ...args])
     : sanitizeActionText(params.commandArgs);
   const nowIso = new Date().toISOString();
@@ -198,7 +199,7 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
     exitCode,
     durationMs,
     retry: Boolean(params.retry) || autoRetry,
-    ...(note ? { note } : {}),
+    ...(note && !params.guard ? { note } : {}),
   };
 
   let pace: PaceHint | undefined;
@@ -222,7 +223,8 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
     ...(pace ? { pace } : {}),
   };
   const forwarded = "bytes" in outcome ? outcome.bytes : 0;
-  if (detailed && typeof forwarded === "number") {
+  if (params.guard && note && !ok) result.output = note;
+  if (detailed && !params.guard && typeof forwarded === "number") {
     // JSON includes the byte counter itself. Only its digit count can change.
     let bytes = forwarded;
     do {

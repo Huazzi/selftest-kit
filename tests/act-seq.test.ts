@@ -1,0 +1,80 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { actSequence } from "../src/commands/act-seq.js";
+import { runStartCommand } from "../src/commands/run.js";
+import { readStepLog } from "../src/core/step-log.js";
+
+const browser = vi.hoisted(() => vi.fn());
+vi.mock("node:child_process", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, spawnSync: (cmd: string, args: string[], opts: object) => {
+    if (cmd !== "agent-browser") return actual.spawnSync(cmd, args, opts);
+    return { status: 0, stdout: browser(...args.slice(4)) ?? "" };
+  }};
+});
+
+let cwd: string;
+beforeEach(() => {
+  cwd = mkdtempSync(join(tmpdir(), "kit-seq-"));
+  writeFileSync(join(cwd, "state.json"), "{}");
+  writeFileSync(join(cwd, "config.yaml"), [
+    "project: { name: seq, repo_mode: none }",
+    "browser: { roles: { student: { state_file: './state.json' } } }",
+    "env: { frontend_base_url: 'https://demo.test' }",
+    "execution: { metrics: { detailed_timing: true } }",
+  ].join("\n"));
+  browser.mockReset();
+});
+afterEach(() => rmSync(cwd, { recursive: true, force: true }));
+
+function setup(steps: unknown[], page = "ok") {
+  const configPath = join(cwd, "config.yaml");
+  const { runId, runDir } = runStartCommand({ cwd, configPath, slug: "seq" });
+  const file = join(cwd, "flow.json");
+  writeFileSync(file, JSON.stringify(steps));
+  browser.mockImplementation((cmd, op) => {
+    if (cmd === "get" && op === "url") return "https://demo.test/" + page;
+    if (cmd === "get" && op === "text") return page === "blank" ? "" : "Tasks";
+    if (cmd === "get" && op === "count") return page === "ambiguous" ? "2" : "1";
+    if (cmd === "snapshot") return '- button "secret" [ref=e1]';
+  });
+  return { runDir, execute: () => actSequence({ cwd, configPath, runId, round: "R1", role: "student",
+    params: ["name=demo"], testCase: "SC-01", file, json: true }) };
+}
+
+const click = { action: "click", target: ".card", write: false };
+it.each(["ambiguous", "login", "blank"])("stops on %s before clicking", async page => {
+  const { execute } = setup([click, { action: "screenshot" }], page);
+  const result = await execute();
+  expect(result.failure?.step).toBe(1);
+  expect(result.failure?.snapshot).toEqual(["button @e1"]);
+  if (page === "ambiguous") expect(result.failure?.candidates).toBe(2);
+  expect(browser.mock.calls.some(([cmd]) => cmd === "click" || cmd === "screenshot")).toBe(false);
+  expect(JSON.stringify(result)).not.toContain("secret");
+  expect(Buffer.byteLength(JSON.stringify(result, null, 2))).toBeLessThan(8192);
+});
+
+it("validates all steps before dispatch", async () => {
+  const { execute } = setup([click, { ...click, write: true, writeTable: "tasks" }]);
+  await expect(execute()).rejects.toThrow(/waitApi/);
+  expect(browser).not.toHaveBeenCalled();
+});
+
+it("uses one bounded receipt, with individual timings and no input values", async () => {
+  const { execute, runDir } = setup([
+    { action: "open", target: "/tasks" }, { action: "fill", target: "#name", value: "{{param:name}}", write: false },
+    { action: "select", target: "#kind", value: "one", write: false }, click,
+    { action: "wait" }, { action: "expectText", text: "Tasks" }, { action: "screenshot" },
+  ]);
+  const result = await execute();
+  expect(result).toMatchObject({ ok: true, completed: 7 });
+  expect(browser).toHaveBeenCalledWith("fill", "#name", "demo");
+  expect(JSON.parse(readFileSync(join(runDir, result.evidence), "utf8")).steps).toHaveLength(7);
+  const log = readStepLog(runDir, "R1");
+  expect(JSON.stringify(log)).not.toContain("demo");
+  const bytes = Buffer.byteLength(JSON.stringify(result, null, 2)) + 1;
+  expect(bytes).toBeLessThan(2048);
+  expect(log.filter(e => e.outputBytes).map(e => e.outputBytes)).toEqual([bytes]);
+});

@@ -117,8 +117,9 @@ function summarizeWindows(windows: Span[], activities: Activity[]): Window {
 
 // Never copy arbitrary command arguments, paths, or notes into reports.
 function commandName(e: StepLogEntry) {
+  if (e.action.startsWith("agent-browser act-seq ")) return "exec act-seq";
   if (e.kind === "api") return "api request " + (/^(GET|POST|PUT|DELETE|PATCH)\b/.exec(e.action)?.[0] ?? "");
-  if (e.kind === "cmd") return "api batch";
+  if (e.kind === "cmd") return e.action === "act-seq" ? "exec act-seq" : "api batch";
   const verb = /^agent-browser (?:\[[^\]]+\] )?([a-z-]+)\b/.exec(e.action)?.[1];
   return verb ? "agent-browser " + verb : "exec";
 }
