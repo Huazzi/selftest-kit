@@ -2,6 +2,12 @@
 
 当 `selftest/config.yaml` 中 `browser.driver: agent-browser`（或本轮 `--driver agent-browser`）时加载本规范。
 
+## 批量定位与健康证据
+
+- `selftest exec act-seq` 的 click、fill、select 使用稳定 CSS。整个页面必须恰好匹配一个元素且该元素可见，隐藏副本也计入总数。页面动态变化时用单步 act 加新快照的 @eN。批次会在运行前拒绝 @ 引用。
+- 若已用 `get count '#week'` 探测，检查输出值恰为 1，返回码为零只说明查询成功。0、多匹配、隐藏或结果不明时先停下重新定位。出现弹窗或日期控件时核对选中的实际值再提交，避免新旧值拼接。
+- 需要可引用的错误计数时使用 `selftest exec --run <id> --round R1 --role <role> --brief --label sc01-errors -- agent-browser errors`。也可换新标签查询 console。引用 evidencePath 指向的 JSON，含命令、角色、时间、退出码、去掉首尾空白后的 JSON 字节数和条数。console 统计全部消息。非零时另查脱敏明细。空文件、失败或无法解析的输出不能证明零错误。
+
 ## 原语命令映射
 
 有登录态的角色统一用 `selftest exec --run <id> --round R1 --role <role> -- agent-browser <命令>`。下表省略包装前缀。CLI 按 run、轮次和角色隔离命名会话，每条指令都传同一份 `--state`，不要混用默认会话或 `state load`。首次登录未生成文件时先按预检授权单独保存。
@@ -10,7 +16,7 @@
 | --- | --- |
 | `LOAD_AUTH(role)` | `selftest exec --run <id> --round R1 --phase recover --role <role> -- agent-browser verify "<角色页面特有可见文本>"`。验证配置的具体 `verify_url`、过期标志及文本后，用同一前缀执行 `snapshot -i` 核实账号、身份、单位。更换状态文件或需重新加载时先在该角色会话执行 `close` 再 `verify`。失败停止该角色操作，核对在途写入，禁止盲重放。 |
 | `NAVIGATE(url)` | 基于 `env.frontend_base_url` 打开目标页面：<br>`agent-browser open "<url>"`<br>`agent-browser snapshot -i`（获取带 `@e1`、`@e2` 的可交互无障碍树引用）。 |
-| `INTERACT(step)` | 优先用无障碍树引用操作（`click @e3`、`fill @e5 "<runId>_测试数据"`、`select @e7 "..."`）。连续确定性步骤优先用 `selftest exec --run <id> --round R1 --role <role> -- agent-browser batch "open <url>" "wait --text ..." "screenshot <path>"`（CLI 自动附加 `--bail` 失败即停并强制角色隔离，也支持 stdin JSON 管道），减少对话往返；每次 DOM 重大变化后重新 `snapshot -i`。 |
+| `INTERACT(step)` | 单步用最新无障碍树引用操作（`click @e3`、`fill @e5 "<runId>_测试数据"`、`select @e7 "..."`）。连续确定性步骤优先用 `selftest exec --run <id> --round R1 --role <role> -- agent-browser batch "open <url>" "wait --text ..." "screenshot <path>"`（CLI 自动附加 `--bail` 失败即停并强制角色隔离，也支持 stdin JSON 管道），减少对话往返；每次 DOM 重大变化后重新 `snapshot -i`。 |
 | `ACT(verb, target)` | **推荐首选**：`selftest exec --run <id> --round R1 --role <role> -- agent-browser act <click\|fill\|press\|open> <target> [value] [--wait-api "<接口片段>"] [--expect-http 200] [--text "<可见文本>"] [--screenshot <path>] [--no-snapshot]`。操作前自动记录网络请求基线（不清空历史），执行操作后**仅等待本次新产生的目标请求完成**（缺失状态码算未完成、4xx/5xx 直接报错），再清加载遮罩、截图并默认输出最新 `snapshot -i`，1 次调用替代 4–5 次往返。 |
 | `WAIT_READY([text], [api])` | 单独等待页面就绪时使用 `selftest exec --run <id> --round R1 --role <role> -- agent-browser wait-ready [--wait-api "<接口路径片段>"] [--since-count <n> \| --after-id <reqId>] [--allow-http-error] [--text "<可见文本>"] [--timeout-ms 12000]`：严格要求目标请求存在有效 HTTP 状态码且非 4xx/5xx，再清除 `browser.loading_mask_selectors` 并校验未命中 `expired_indicator`。 |
 | `ASSERT_DOM(expect)` | 通过 `snapshot -i` 或 `get text` / `is visible` 做机械核对。禁止仅靠肉眼臆测。 |

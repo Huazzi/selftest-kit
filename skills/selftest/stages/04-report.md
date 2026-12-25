@@ -8,6 +8,8 @@
 
 开启详细计时后，在进入报告阶段时用 `selftest run log-step --run <id> --round R1 --activity --action report --event begin --operation-id report-1` 记录起点。沿用阶段 3 的配对规则。
 
+先检查 `run case` 返回的 `reqCoverage.warnings` 和报告中的“覆盖复核”。逐项核对完整与部分标注的证据，对独立缺口补绑未决断言并重新渲染。通过且无未决断言的场景自动退出待补表，历史 followUp 保留，无需手填“已完成”。
+
 1. **汇总本轮执行指标**（优先从 `step-log-R<n>.jsonl` 自动汇总）：
    ```bash
    selftest run metrics \

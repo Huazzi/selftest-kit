@@ -765,6 +765,7 @@ export function buildProgram(): Command {
                 ]
               : []),
             ...(r.reqCoverage ? [`  ${coverageText(r.reqCoverage)}`] : []),
+            ...(r.reqCoverage?.warnings ?? []).map(w => "  [WARN] " + w),
           ].join("\n"),
         g.json,
       );

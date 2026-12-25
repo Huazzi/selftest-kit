@@ -32,7 +32,7 @@
 
 1. **确定契约**。优先看已提供的 OpenAPI。需要从页面发现时，在已核验角色的具体页面完成一次列表查询，再运行 `selftest exec --run <id> --round R1 --role <role> -- agent-browser discover`。只读取该会话已有网络记录，输出配置 API 前缀下的候选方法与相对路径。核实动态段、必填字段、分页和业务成功码。路径本身不能证明可写或有权限。
 2. **筛选可复用样例**。例如 `selftest api request --run <id> --round R1 --role <role> --label list-a --path <列表路径> --expect-http 200 --expect-json code=200 --pick data.items --where status=published --where hasVideo=true --max-items 3 --json`。按实际契约替换字段和断言。多个 `--where` 对单个数组逐条取交集，支持等值和 `字段~子串`，在截断前执行。只筛选当前响应的脱敏展示与证据，断言检查原响应。读取 `_matchedCount`，核对候选 ID 的详情、角色、单位及权限。当前页为空不能证明全库无样例。不对历史样例做破坏性修改，不把查询结果当作已完成 UI 验证。
-   对大列表优先用 `--label <新标签> --brief --request-pick switchTime --pick data.total --rows data.list --fields id,startTime,endTime --max-items 30`，按契约选择字段。保留完整脱敏 JSON 证据，断言仍检查原响应。不与 `--where`、过滤参数混用。核对 count、shown 和 missingArray，缺行、缺键或 null 有歧义时读取证据，完整排序与去重须覆盖全部命中行。
+   对大列表优先用 `--label <新标签> --brief --request-pick switchTime --pick data.total --rows data.list --fields id,startTime,endTime --max-items 30`，按契约选择字段。保留完整脱敏 JSON 证据，断言仍检查原响应。不与 `--where`、过滤参数混用。核对 count、shown 和 missingArray。行投影的 missingFields 按字段列出已展示行的零基下标，例如 `{"submitTime":[0,2]}` 表示第一和第三行缺键，显式 null 不列入。未展示行仍需查原证据。缺行、缺键或 null 有歧义时读取证据，完整排序与去重须覆盖全部命中行。
 3. **按场景创建数据**。需要特定前后态、对照组或独立写入时直接新建。多个已确认的一次一条的 JSON 创建请求可写到私有临时文件，执行 `selftest api batch --run <id> --round R1 --role <role> --file <临时文件> --json`。以下仅演示格式，替换为已确认的业务契约、唯一标签和本轮标记，不填凭据。
 
 ```json

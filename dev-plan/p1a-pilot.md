@@ -25,7 +25,7 @@ selftest exec --run <id> --round R1 --role student --brief --label network-list 
 selftest exec --run <id> --round R1 --role student --brief --label network-detail --request-pick switchTime --pick data.total --rows data.list --fields id,startTime -- agent-browser network request <requestId>
 ```
 
-默认行为保持不变。摘要模式下 API 断言仍针对原始响应，完整脱敏 JSON 留在证据文件。Network 列表仅展示最近记录，详情保留可用的 JSON 请求与响应正文，排除请求头、URL 查询串及非 JSON 正文。缺失数组会返回 missingArray。shown 小于 count 时不得据摘要证明全表无遗漏。投影中缺字段和显式 null 都显示 null，判断缺失时查原证据或使用存在性断言。不要将凭据放进参数、路径、截图或标签。
+默认行为保持不变。摘要模式下 API 断言仍针对原始响应，完整脱敏 JSON 留在证据文件。Network 列表仅展示最近记录，详情保留可用的 JSON 请求与响应正文，排除请求头、URL 查询串及非 JSON 正文。缺失数组会返回 missingArray。shown 小于 count 时不得据摘要证明全表无遗漏。行投影中缺字段和显式 null 均占用 null 槽位，missingFields 仅列缺字段的已展示行下标（从 0 起）。不要将凭据放进参数、路径、截图或标签。
 
 ## 串行 UI
 
@@ -42,7 +42,7 @@ selftest exec act-seq --run <id> --round R1 --role student --case SC-07 --file f
 ]
 ```
 
-动作包括 open、click、fill、press、select、wait、expectText、screenshot。fill 和 select 另传 value；press 的 target 为按键。wait 可传 text 或 waitApi。需要验证本次新增请求时，将 waitApi 放在触发动作上。用稳定的唯一选择器，交互步骤须显式标明 write:false 或提供 writeTable 和单一 waitApi。写入后只允许等待、检查文字和截图，必须先按 write.entry 核实并登记主键再继续交互。仅允许配置的前端源，正文为空时保守停止，纯画布等无文本页面请拆成单步。失败时提供结构化快照（角色和引用，不包含输入值）。截图目录是当轮证据下未占用的单级目录名。
+动作包括 open、click、fill、press、select、wait、expectText、screenshot。fill 和 select 另传 value；press 的 target 为按键。wait 可传 text 或 waitApi。需要验证本次新增请求时，将 waitApi 放在触发动作上。click/fill/select 用唯一可见 CSS，@eN 仅用于单步 act，交互步骤须显式标明 write:false 或提供 writeTable 和单一 waitApi。写入后只允许等待、检查文字和截图，必须先按 write.entry 核实并登记主键再继续交互。仅允许配置的前端源，正文为空时保守停止，纯画布等无文本页面请拆成单步。失败时提供结构化快照（角色和引用，不包含输入值）。截图目录是当轮证据下未占用的单级目录名。
 
 ## 跨角色批次
 
