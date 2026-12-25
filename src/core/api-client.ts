@@ -78,7 +78,7 @@ const DIAGNOSTIC_RESPONSE_HEADERS = new Set([
 // Precision credential key matcher: redacts genuine secrets/auth tokens
 // while preserving business fields such as `versionToken`, `csrfToken`? (no, versionToken is preserved!)
 const SENSITIVE_KEY_RE =
-  /^(?:password|passwd|pwd|secret|client_?secret|access_?token|refresh_?token|id_?token|auth_?token|jwt|api_?key|private_?key|cookie|set_?cookie|session_?id|authorization)$/i;
+  /^(?:password|passwd|pwd|token|secret|client_?secret|access_?token|refresh_?token|id_?token|auth_?token|jwt|api_?key|private_?key|cookie|set[_-]?cookie|session_?id|authorization)$/i;
 
 const PHONE_CONTEXT_KEY_RE =
   /^(?:phone|mobile|tel|telephone|username|user_name|account|login_name|loginName|contact)$/i;

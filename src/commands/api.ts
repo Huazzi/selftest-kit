@@ -1,3 +1,4 @@
+import { briefBody, checkBrief, type BriefOptions } from "../core/receipt.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
@@ -32,7 +33,7 @@ import {
 import { atomicWriteFile, ensureDir } from "../utils/fs.js";
 import { CliError, formatResult, formatCliError } from "../utils/output.js";
 
-export interface ApiRequestParams extends StepContext {
+export interface ApiRequestParams extends StepContext, BriefOptions {
   json?: boolean;
   batchCase?: string;
   cwd: string;
@@ -125,6 +126,7 @@ export interface ApiRequestCommandResult {
     warning?: string;
   };
   capturedKeys: string[];
+  brief?: boolean;
   responseBody: unknown;
   warnings?: string[];
   pace?: PaceHint;
@@ -148,6 +150,7 @@ export function formatApiResult(r: ApiRequestCommandResult) {
             : `  [WARN] Ledger: ${r.ledger.warning}`,
         ]
       : []),
+    ...(r.brief ? [JSON.stringify(r.responseBody)] : []),
     ...(r.capturedKeys.length > 0
       ? [`  [VARS] Captured: ${r.capturedKeys.join(", ")}`]
       : []),
@@ -233,6 +236,10 @@ export async function apiRequestCommand(
     s !== undefined ? interpolateVars(s, vars) : undefined;
 
   const method = (params.method ?? "GET").trim().toUpperCase();
+  checkBrief(params, !!params.savePath || !!(runDir && params.label));
+  if (params.brief && (params.where?.length || params.filterText || params.filterRunId)) {
+    throw new CliError("Use --brief with projections, without evidence filters.", 2);
+  }
   const where = params.where ?? [];
   if (where.length && (params.pick?.length !== 1 || params.capture?.length || params.filterRunId || params.filterText ||
       where.some(expr => !/^[\w.-]+(?:!=|=|~).+$/.test(expr)) || (params.maxItems ?? 20) < 1)) {
@@ -501,7 +508,8 @@ export async function apiRequestCommand(
   let evidenceBody: unknown;
   if (isJson) {
     const redacted = redactSensitiveData(rawJsonBody);
-    if (!isFailureResponse && where.length) {
+    if (params.brief) evidenceBody = redacted;
+    else if (!isFailureResponse && where.length) {
       const path = params.pick![0]!;
       const rawList = getJsonPath(rawJsonBody, path);
       const matched = Array.isArray(rawList) ? rawList.filter(jsonBody =>
@@ -649,7 +657,8 @@ export async function apiRequestCommand(
     assertions,
     ...(ledger ? { ledger } : {}),
     capturedKeys,
-    responseBody: evidenceBody,
+    ...(params.brief ? { brief: true } : {}),
+    responseBody: params.brief ? briefBody(evidenceBody, params) : evidenceBody,
     ...(warnings.length > 0 ? { warnings } : {}),
     ...(pace ? { pace } : {}),
   };

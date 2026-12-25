@@ -1,3 +1,5 @@
+import { networkReceipt, type BriefOptions } from "./receipt.js";
+import { atomicWriteFile } from "../utils/fs.js";
 import { runForwarded } from "../utils/child.js";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -410,7 +412,7 @@ function sleepSyncMs(ms: number): void {
 }
 
 export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string, round: string, role: string, args: string[],
-  beforeWrite?: () => void) {
+  beforeWrite?: () => void, brief?: BriefOptions & { file: string }) {
   const cfg = loaded.config.browser.roles[role];
   if (!/^[\p{L}\p{N}_-]+$/u.test(role) || !cfg?.state_file) throw new CliError("Expected a configured role with state_file", 2);
   const state = resolvePathFromRepo(loaded.repoRoot, cfg.state_file);
@@ -428,6 +430,20 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
     if (child.status !== 0) throw new Error("agent-browser " + command[0] + " failed or timed out");
     return child.stdout.trim();
   };
+  if (brief) {
+    const command = args.filter(s => s !== "--json");
+    if (command[0] !== "network" || !(
+        (command[1] === "request" && command.length === 3 && /^[\w.:]+[\w.:-]*$/.test(command[2]!)) ||
+        (command[1] === "requests" && command.slice(2).length % 2 === 0 &&
+          command.slice(2).every((v, i) => i % 2 ? !v.startsWith("--") : ["--filter","--method","--status","--type"].includes(v))))) {
+      throw new CliError("--brief supports only network request <id> or network requests with read filters.", 2);
+    }
+    const result = JSON.parse(capture("--json", ...command));
+    if (!result.success) throw new CliError("Network capture failed.", 1);
+    const { evidence, summary } = networkReceipt(result.data, brief);
+    atomicWriteFile(brief.file, JSON.stringify(evidence, null, 2) + "\n", 0o600);
+    return { exitCode: 0, output: JSON.stringify({ ...summary, evidencePath: brief.file }) };
+  }
   if (args[0] === "verify") {
     const base = loaded.config.env.frontend_base_url;
     const ready = args[1]?.trim();

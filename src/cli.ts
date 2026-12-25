@@ -52,6 +52,11 @@ import {
 import { runUiCommand } from "./commands/ui.js";
 import { CliError, emitError, emitResult } from "./utils/output.js";
 
+function briefOptions(opts: { brief?: boolean; rows?: string; fields?: string; pick?: string }) {
+  const csv = (v?: string) => v?.split(",").map(x => x.trim()).filter(Boolean);
+  return { brief: opts.brief, rows: opts.rows, fields: csv(opts.fields), pick: csv(opts.pick) };
+}
+
 function stepOptions(opts: { worker?: string; group?: string; case?: string; category?: string }) {
   return { worker: opts.worker, group: opts.group, testCase: opts.case, category: opts.category };
 }
@@ -810,6 +815,12 @@ export function buildProgram(): Command {
   // --- exec ---
   program
     .command("exec")
+    .option("--brief", "Save redacted network evidence and return a summary")
+    .option("--label <label>", "Network evidence name")
+    .option("--rows <path>", "Network response array")
+    .option("--fields <keys>", "Row fields, comma separated")
+    .option("--pick <keys>", "Network response properties")
+    .option("--max-items <n>", "Rows or requests to return")
     .option("--write-table <table>", "Track a role act write before dispatch; requires --case and --wait-api")
     .option("--case <id>", "Timing case ID")
     .option("--worker <id>", "Timing attribution only")
@@ -837,6 +848,8 @@ export function buildProgram(): Command {
         driver: opts.driver,
         retry: Boolean(opts.retry),
         note: opts.note,
+        ...briefOptions(opts), label: opts.label,
+        maxItems: opts.maxItems === undefined ? undefined : parseIntOpt(opts.maxItems, "--max-items"),
         commandArgs: cmdArgs,
         writeTable: opts.writeTable,
         role: opts.role,
@@ -1342,6 +1355,9 @@ export function buildProgram(): Command {
     .option("--record-parent <table:id>", "Parent record pointer (supports {{var:name}})")
     .option("--record-marker <text>", "Marker note for registered record")
     .option("--capture <var=jsonPath>", "Capture JSON path into private round variable store (repeatable)", collectOption, [])
+    .option("--brief", "Save complete redacted JSON and return a projection")
+    .option("--rows <path>", "Response array to project")
+    .option("--fields <keys>", "Row fields, comma separated")
     .option("--pick <paths>", "Comma-separated JSON paths to keep in lean evidence on success")
     .option("--filter-run-id", "Filter object arrays in evidence body to entries matching runId")
     .option("--filter-text <text>", "Filter object arrays in evidence body to entries matching text")
@@ -1349,12 +1365,6 @@ export function buildProgram(): Command {
     .option("--max-items <n>", "Max array items kept in lean evidence body on success", "20")
     .action(async (opts, cmd) => {
       const g = getGlobalOpts(cmd);
-      const pick = opts.pick
-        ? String(opts.pick)
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : undefined;
 
       const res = await apiRequestCommand({
         cwd: g.cwd,
@@ -1387,7 +1397,7 @@ export function buildProgram(): Command {
         recordParent: opts.recordParent,
         recordMarker: opts.recordMarker,
         capture: opts.capture,
-        pick,
+        ...briefOptions(opts),
         filterRunId: Boolean(opts.filterRunId),
         filterText: opts.filterText,
         where: opts.where,

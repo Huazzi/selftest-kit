@@ -1,3 +1,5 @@
+import { checkBrief, type BriefOptions } from "../core/receipt.js";
+import { existsSync } from "node:fs";
 import { runForwarded } from "../utils/child.js";
 import { categoryOf, stepContext, type StepContext } from "../core/timing.js";
 import { join } from "node:path";
@@ -68,7 +70,8 @@ export function execReceipt(res: ExecCommandResult, json: boolean, role?: string
   return { stdout, stderr };
 }
 
-export async function runExecCommand(params: StepContext & {
+export async function runExecCommand(params: StepContext & BriefOptions & {
+  label?: string;
   json?: boolean;
   cwd: string;
   configPath?: string;
@@ -141,13 +144,16 @@ export async function runExecCommand(params: StepContext & {
   if (params.writeTable !== undefined && (!params.writeTable || !params.role || !params.testCase || args[0] !== "act")) {
     throw new CliError("--write-table requires --role, --case and agent-browser act.", 2);
   }
+  checkBrief(params, !!params.role && !!params.label && /^[\w-][\w.-]*$/.test(params.label));
+  const brief = params.brief ? { ...params, file: join(runDir, "evidence", params.round, params.label + ".json") } : undefined;
+  if (brief && existsSync(brief.file)) throw new CliError("Duplicate network evidence label.", 2);
   let writeEntry: number | undefined;
   const beforeWrite = params.writeTable ? () => {
     writeEntry = beginWrite(runDir, params.round, params.writeTable!, params.testCase!, "act:" + params.role);
   } : undefined;
   const startedMs = Date.now();
   const outcome = params.role !== undefined
-    ? await runRoleBrowser(loaded, params.cwd, runFile.runId, params.round, params.role, args, beforeWrite)
+    ? await runRoleBrowser(loaded, params.cwd, runFile.runId, params.round, params.role, args, beforeWrite, brief)
     : await (async () => {
         const child = await runForwarded(cmd!, args, params.cwd, detailed);
         return { bytes: child.bytes, exitCode: child.status ?? 1, note: child.error && "spawn error: " + child.error.message };
