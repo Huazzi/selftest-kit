@@ -291,6 +291,26 @@ it("preflights three roles, preserves typed references, resumes only reconciled 
   expect(loadRunFile(runDir).records).toHaveLength(2);
 });
 
+it("resumes the gap after ledger registration even if the private journal lacks its final event", async () => {
+  const cwd = setupTempProject();
+  const { runId, runDir } = runStartCommand({ cwd, slug: "interrupted" });
+  const file = join(cwd, "batch.json");
+  writeFileSync(file, JSON.stringify([{ label: "one", path: "/create", expectHttp: 200,
+    expectJson: ["code=200"], body: {}, recordTable: "tasks", recordIdPath: "id" }]));
+  let calls = 0;
+  const p = { cwd, runId, round: "R1", role: "teacher_a", file,
+    fetchImpl: async () => Response.json({ code: 200, id: ++calls }) };
+  await apiBatchCommand(p);
+  const path = join(cwd, "selftest", ".vars", runId + "-R1-batch", "one.json");
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  saved.states.pop();
+  delete saved.done;
+  writeFileSync(path, JSON.stringify(saved));
+  expect((await apiBatchCommand({ ...p, resume: true })).results[0]?.status).toBe("SKIPPED");
+  expect(loadRunFile(runDir).records).toHaveLength(1);
+  expect(calls).toBe(1);
+});
+
 it("counts one batch receipt without changing evidence purpose or request counts", async () => {
   const cwd = setupTempProject();
   const config = join(cwd, "selftest", "config.yaml");

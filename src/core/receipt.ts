@@ -6,13 +6,15 @@ export interface BriefOptions {
   rows?: string;
   fields?: string[];
   pick?: string[];
+  requestPick?: string[];
   maxItems?: number;
 }
 
 export function checkBrief(opts: BriefOptions, hasEvidence: boolean) {
-  if (!opts.brief && !opts.rows && !opts.fields) return;
+  if (!opts.brief && opts.rows === undefined && opts.fields === undefined && !opts.requestPick) return;
   if (!opts.brief || !hasEvidence) throw new CliError("--brief requires an evidence destination (--run, --round, --label or --save).", 2);
-  if (!!opts.rows !== !!opts.fields?.length || (opts.maxItems ?? 20) < 1) {
+  const projectRows = opts.rows !== undefined || opts.fields !== undefined;
+  if ((projectRows && (!opts.rows?.trim() || !opts.fields?.length)) || (opts.maxItems ?? 20) < 1) {
     throw new CliError("Use --rows <array.path> with --fields <a,b> and positive --max-items.", 2);
   }
 }
@@ -58,5 +60,6 @@ export function networkReceipt(raw: unknown, opts: BriefOptions) {
   }
   const evidence = networkEvidence(data);
   const { id, method, path, status, response } = evidence;
-  return { evidence, summary: { id, method, path, status, body: briefBody(response, opts) } };
+  const request = opts.requestPick?.length ? pickJsonFields(evidence.request, opts.requestPick) : undefined;
+  return { evidence, summary: { id, method, path, status, request, body: briefBody(response, opts) } };
 }

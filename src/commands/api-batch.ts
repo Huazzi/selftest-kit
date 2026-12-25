@@ -89,8 +89,9 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
     const role = item.role ?? params.role;
     if (!role || !Object.hasOwn(loaded.config.browser.roles, role)) throw new CliError("Invalid role: " + item.label, 2);
     resolveRoleAuth({ loaded, role, targetUrl: new URL(loaded.config.env.api_base_url) });
-    if (item.method === "GET" ? item.body || item.recordTable || item.recordIdPath || item.recordParent || item.recordMarker
-      : !item.body || !item.recordTable || !item.recordIdPath) {
+    const readOnly = item.method === "GET";
+    const writeFields = [item.body, item.recordTable, item.recordIdPath, item.recordParent, item.recordMarker];
+    if (readOnly ? writeFields.some(v => v !== undefined) : !item.body || !item.recordTable || !item.recordIdPath) {
       throw new CliError("GET is read-only; writes require body, recordTable and recordIdPath: " + item.label, 2);
     }
     const path = journalPath(item.label);
@@ -121,16 +122,19 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
       const entry = run.unregistered.filter(u => u.round === params.round)[(saved.entry ?? 0) - 1];
       const id = entry?.write?.registeredId;
       if (writing && (!id || !entry?.resolution || entry.table !== item.recordTable ||
+          entry.case !== (item.testCase || batchCase || label) ||
           !run.records.some(r => r.round === params.round && r.table === item.recordTable && r.id === id))) {
         results.push({ label, ok: false, status: "RECONCILE_REQUIRED", entry: saved.entry });
         stoppedAt = label;
         break;
       }
-      const data = { ...saved.outputs };
+      // Manual reconciliation confirms only the registered primary key. Never
+      // pass fields from a rejected response to a later write.
+      const data = saved.done || saved.states.includes("registered") ? { ...saved.outputs } : {};
       if (id && item.recordIdPath && String(data[item.recordIdPath]) !== id) {
         data[item.recordIdPath] = id;
       }
-      const vars: Record<string,string> = {};
+      const vars: Record<string, string> = {};
       for (const {name, path} of parseCaptureSpecs(item.capture)) {
         const val = data[path];
         if (val == null) throw new CliError("Missing capture; reconcile " + label + " before resuming.", 2);

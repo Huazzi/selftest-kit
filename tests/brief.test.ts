@@ -29,9 +29,9 @@ it("removes network headers and queries and keeps precise IDs and row order", ()
   const item = { url: "https://demo.test/tasks?token=secret", headers: { Cookie: "secret" },
     postData: '{"password":"secret","start":2}', responseBody: '{"list":[{"id":999999999999999999},{"id":3}]}',
     requestId: "1.2", status: 200 };
-  const result = networkReceipt(item, { rows: "list", fields: ["id"] });
+  const result = networkReceipt(item, { rows: "list", fields: ["id"], requestPick: ["start"] });
   expect(JSON.stringify(result)).not.toContain("secret");
-  expect(result.summary).toMatchObject({ body: { items: [["999999999999999999"],[3]] } });
+  expect(result.summary).toMatchObject({ request: { start: 2 }, body: { items: [["999999999999999999"],[3]] } });
   expect(result.evidence).toMatchObject({ request: { start: 2 } });
   expect(networkReceipt({ requests: [item] }, {}).summary).toMatchObject({ count: 1, latest: [{id: "1.2"}] });
 });

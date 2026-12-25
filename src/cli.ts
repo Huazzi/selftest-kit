@@ -53,9 +53,9 @@ import {
 import { runUiCommand } from "./commands/ui.js";
 import { CliError, emitError, emitResult } from "./utils/output.js";
 
-function briefOptions(opts: { brief?: boolean; rows?: string; fields?: string; pick?: string }) {
+function briefOptions(opts: { brief?: boolean; rows?: string; fields?: string; pick?: string; requestPick?: string }) {
   const csv = (v?: string) => v?.split(",").map(x => x.trim()).filter(Boolean);
-  return { brief: opts.brief, rows: opts.rows, fields: csv(opts.fields), pick: csv(opts.pick) };
+  return { brief: opts.brief, rows: opts.rows, fields: csv(opts.fields), pick: csv(opts.pick), requestPick: csv(opts.requestPick) };
 }
 
 function stepOptions(opts: { worker?: string; group?: string; case?: string; category?: string }) {
@@ -819,6 +819,7 @@ export function buildProgram(): Command {
     .option("--file <file>", "act-seq JSON array")
     .option("--params <name=value>", "act-seq parameter (repeatable)", collectOption, [])
     .option("--screenshot-dir <name>", "New act-seq evidence folder name")
+    .option("--request-pick <keys>", "JSON request body fields to show with --brief")
     .option("--brief", "Save redacted network evidence and return a summary")
     .option("--label <label>", "Network evidence name")
     .option("--rows <path>", "Network response array")
@@ -1371,6 +1372,7 @@ export function buildProgram(): Command {
     .option("--record-parent <table:id>", "Parent record pointer (supports {{var:name}})")
     .option("--record-marker <text>", "Marker note for registered record")
     .option("--capture <var=jsonPath>", "Capture JSON path into private round variable store (repeatable)", collectOption, [])
+    .option("--request-pick <keys>", "JSON request body fields to show with --brief")
     .option("--brief", "Save complete redacted JSON and return a projection")
     .option("--rows <path>", "Response array to project")
     .option("--fields <keys>", "Row fields, comma separated")

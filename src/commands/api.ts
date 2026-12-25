@@ -128,6 +128,7 @@ export interface ApiRequestCommandResult {
   };
   capturedKeys: string[];
   brief?: boolean;
+  requestSummary?: Record<string, unknown>;
   responseBody: unknown;
   warnings?: string[];
   pace?: PaceHint;
@@ -151,6 +152,7 @@ export function formatApiResult(r: ApiRequestCommandResult) {
             : `  [WARN] Ledger: ${r.ledger.warning}`,
         ]
       : []),
+    ...(r.requestSummary ? [JSON.stringify(r.requestSummary)] : []),
     ...(r.brief ? [JSON.stringify(r.responseBody)] : []),
     ...(r.capturedKeys.length > 0
       ? [`  [VARS] Captured: ${r.capturedKeys.join(", ")}`]
@@ -240,6 +242,10 @@ export async function apiRequestCommand(
   checkBrief(params, !!params.savePath || !!(runDir && params.label));
   if (params.brief && (params.where?.length || params.filterText || params.filterRunId)) {
     throw new CliError("Use --brief with projections, without evidence filters.", 2);
+  }
+  if (params.brief && !params.savePath && runDir && params.round && params.label &&
+      existsSync(join(runDir, "evidence", params.round, params.label.replace(/[^A-Za-z0-9_.-]+/g, "_") + ".json"))) {
+    throw new CliError("Duplicate API evidence label. Use a new label for each request.", 2);
   }
   const where = params.where ?? [];
   if (where.length && (params.pick?.length !== 1 || params.capture?.length || params.filterRunId || params.filterText ||
@@ -582,7 +588,7 @@ export async function apiRequestCommand(
     },
     request: {
       method,
-      url: targetUrl.toString(),
+      url: params.brief ? targetUrl.origin + targetUrl.pathname : targetUrl.toString(),
       ...(evidenceReqHeaders ? { headers: evidenceReqHeaders } : {}),
       ...(redactedReqBody !== undefined ? { body: redactedReqBody } : {}),
     },
@@ -664,6 +670,7 @@ export async function apiRequestCommand(
     ...(ledger ? { ledger } : {}),
     capturedKeys,
     ...(params.brief ? { brief: true } : {}),
+    ...(params.requestPick?.length ? { requestSummary: pickJsonFields(redactedReqBody, params.requestPick) } : {}),
     responseBody: params.brief ? briefBody(evidenceBody, params) : evidenceBody,
     ...(warnings.length > 0 ? { warnings } : {}),
     ...(pace ? { pace } : {}),
