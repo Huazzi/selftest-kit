@@ -66,6 +66,10 @@ const SECRET_RULES: SecretRule[] = [
   },
 ];
 
+export function containsSecret(text: string) {
+  return SECRET_RULES.some(rule => rule.regex.test(text));
+}
+
 function redactSnippet(lineText: string): string {
   const trimmed = lineText.trim();
   if (trimmed.length <= 12) return "***REDACTED***";

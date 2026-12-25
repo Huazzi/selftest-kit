@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readAssets } from "../core/assets.js";
 import { inspectBackendBuildEnv } from "../core/build-env.js";
 import {
   loadConfig,
@@ -21,6 +22,7 @@ export interface PreflightCheckItem {
 }
 
 export interface PreflightResult {
+  assets?: { total: number; verified: number; stale: number };
   ok: boolean;
   capabilities: string[];
   driver?: BrowserDriver;
@@ -733,9 +735,17 @@ export async function runPreflight(params: {
     }
   }
 
+  let assets;
+  if (loaded.config.execution?.assets?.enabled) {
+    const items = readAssets(loaded.workspaceRoot);
+    assets = { total: items.length, verified: items.filter(a=>a.meta.status==="verified").length,
+      stale: items.filter(a=>a.meta.status==="stale").length };
+    checks.push({name:"assets", ok:true, detail: assets.total+" total, "+assets.verified+" verified, "+assets.stale+" stale"});
+  }
   const ok = checks.every((c) => c.ok);
   return {
     ok,
+    ...(assets ? {assets} : {}),
     capabilities: params.capabilities,
     ...(driver ? { driver } : {}),
     checks,

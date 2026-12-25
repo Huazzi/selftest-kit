@@ -49,6 +49,7 @@ export type PrdFingerprint = z.infer<typeof PrdFingerprintSchema>;
 
 export const ConfigSchema = z.object({
   execution: z.object({
+    assets: z.object({ enabled: z.boolean().default(false), capture: z.boolean().default(false) }).optional(),
     metrics: z.object({ detailed_timing: z.boolean().optional() }).optional(),
   }).optional(),
   project: z.object({

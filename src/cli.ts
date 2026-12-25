@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Command } from "commander";
+import { bootstrap } from "./commands/assets-bootstrap.js";
+import { catalog, findAssets } from "./core/assets.js";
+import { loadConfig } from "./core/config.js";
 import { actSequence } from "./commands/act-seq.js";
 import { apiRequestCommand, formatApiResult } from "./commands/api.js";
 import { apiBatchCommand, formatBatchResult } from "./commands/api-batch.js";
@@ -109,6 +112,23 @@ export function buildProgram(): Command {
     .option("--cwd <dir>", "Working directory of the target repository")
     .option("--config <path>", "Explicit path to selftest config.yaml")
     .option("--workspace <path>", "Explicit path to selftest workspace root");
+
+  const assets = program.command("assets").description("Local project assets. Navigation only, never product expectations.");
+  assets.command("bootstrap").option("--repo-scan").option("--from-runs").option("--dry-run")
+    .action((opts,cmd)=>{
+      const g=getGlobalOpts(cmd);
+      emitResult(bootstrap(loadConfig(g.cwd,g),opts), r=>JSON.stringify(r,null,2),g.json);
+    });
+  assets.command("find").option("--api <path>").option("--route <path>").option("--role <role>").option("--text <keyword>")
+    .action((opts,cmd)=>{
+      const g=getGlobalOpts(cmd);
+      emitResult(findAssets(loadConfig(g.cwd,g).workspaceRoot,opts), rows=>rows.map(a=>[a.id,a.kind,a.status,a.note,a.lastVerified].join(" ")).join("\n"),g.json);
+    });
+  assets.command("index").action((_opts,cmd)=>{
+    const g=getGlobalOpts(cmd);
+    catalog(loadConfig(g.cwd,g).workspaceRoot);
+    emitResult({ok:true},()=>"Updated assets/catalog.md",g.json);
+  });
 
   // --- init ---
   program

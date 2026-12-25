@@ -13,6 +13,7 @@ import {
 } from "../core/case-store.js";
 import { lintCharterMarkdown } from "../core/charter-linter.js";
 import { loadConfig, resolveEffectiveRepoMode } from "../core/config.js";
+import { reportAssets } from "../core/assets.js";
 import { coverageText, reviewCore } from "../core/core-coverage.js";
 import { findRunDir, loadRunFile } from "../core/run-store.js";
 import {
@@ -741,6 +742,7 @@ export function reportRenderCommand(params: {
     `- **附件索引**：[执行明细](details-${params.round}.md) · [自测清单](charter.md) · [结构化结果](case-results-${params.round}.json) · [清理SQL](${cleanupFile}) · [DB账本](run.json)`,
     "",
     ...(timing ? [timing] : []),
+    ...reportAssets(runDir, params.round),
     "> 范围说明：本报告数据摘要段由 `selftest report render` 确定性生成；阶段 0–4 未修改业务源码与已有单测；未执行数据库清理。",
     "",
   ].join("\n");
