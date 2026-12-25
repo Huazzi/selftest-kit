@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { planCleanup } from "../core/cleanup-planner.js";
 import { loadConfig } from "../core/config.js";
@@ -37,7 +38,7 @@ export function cleanupGenCommand(params: {
   const sqlFilePath = join(runDir, sqlFileName);
   atomicWriteFile(sqlFilePath, plan.sql);
 
-  roundObj.cleanup.sqlFile = sqlFileName;
+  roundObj.cleanup.sqlFile = plan.blocked ? null : sqlFileName;
   if (roundObj.status === "open") {
     roundObj.status = "closed";
   }
@@ -74,6 +75,11 @@ export function cleanupMarkCleanedCommand(params: {
     );
   }
 
+  const expected = `cleanup-${params.round}.sql`;
+  if (runFile.unregistered.some(u => u.round === params.round && !u.resolution) ||
+      roundObj.cleanup.sqlFile !== expected || !existsSync(join(runDir, expected))) {
+    throw new CliError("Cleanup blocked. Resolve exceptions and regenerate cleanup SQL first.", 2);
+  }
   const executedAt = (params.now ?? new Date()).toISOString();
   roundObj.status = "cleaned";
   roundObj.cleanup.executedAt = executedAt;

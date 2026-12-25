@@ -134,13 +134,16 @@
       <div class="section-head">
         <div>
           <h2>安全清理 SQL（{{ detail.cleanupFileName }}）</h2>
-          <div class="field-hint">
+          <div v-if="detail.roundUnregistered.length || detail.cleanupSql?.startsWith('-- BLOCKED')" class="field-hint">
+            禁止执行旧脚本。请核对账本例外后重新生成 SQL。
+          </div>
+          <div v-else class="field-hint">
             严格按子表优先与 WHERE id IN (...) 生成，仅生成不自动执行；请在测试库核对行数手工执行后点击标记已清理。
           </div>
         </div>
         <div class="head-actions">
           <button
-            v-if="detail.cleanupSql"
+            v-if="detail.cleanupSql && !detail.cleanupSql.startsWith('-- BLOCKED')"
             type="button"
             class="btn btn-sm"
             @click="emit('copy-sql')"
@@ -151,7 +154,7 @@
             v-if="detail.activeRound.status !== 'cleaned'"
             type="button"
             class="btn btn-sm btn-primary"
-            :disabled="markingCleaned"
+            :disabled="markingCleaned || !detail.cleanupSql || detail.cleanupSql.startsWith('-- BLOCKED')"
             @click="emit('mark-cleaned')"
           >
             {{ markingCleaned ? "更新中..." : "标记本轮已清理" }}

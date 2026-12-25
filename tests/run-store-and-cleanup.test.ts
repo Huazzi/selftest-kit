@@ -133,6 +133,12 @@ describe("run-store and cleanup-planner", () => {
     expect(loaded.rounds[1]?.status).toBe("open");
 
     // Verify cleanup SQL for R1: child-first topological order + strict WHERE id IN + no LIKE + R2 excluded
+    const blocked = planCleanup(loaded, "R1");
+    expect(blocked.blocked).toBe(true);
+    expect(blocked.sql).toContain("[UNREGISTERED] table=audit_logs");
+    expect(blocked.sql).not.toContain("DELETE FROM");
+    expect(planCleanup(loaded, "R2").blocked).toBe(false);
+    loaded.unregistered[0]!.resolution = { at: fixedNow.toISOString(), reason: "verified" };
     const planR1 = planCleanup(loaded, "R1");
     expect(planR1.groups.map((g) => g.table)).toEqual([
       "order_item_tags",
@@ -149,7 +155,7 @@ describe("run-store and cleanup-planner", () => {
     expect(planR1.sql).toContain("DELETE FROM orders WHERE id IN (10086);");
     expect(planR1.sql).not.toContain("10099");
     expect(planR1.sql).not.toMatch(/DELETE\s+FROM[\s\S]*\bLIKE\b/i);
-    expect(planR1.sql).toContain("[UNREGISTERED] table=audit_logs");
+    expect(planR1.blocked).toBe(false);
 
     // Verify R1 vs R2 comparison table
     const cmp = compareRounds(loaded, ["R1", "R2"]);

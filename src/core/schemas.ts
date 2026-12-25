@@ -324,6 +324,7 @@ export const UnregisteredRecordSchema = z.object({
   createdBy: z.string().min(1),
   reason: z.string().min(1),
   hint: z.string().optional(),
+  resolution: z.object({ at: z.string(), reason: z.string().trim().min(1) }).optional(),
 });
 export type UnregisteredRecord = z.infer<typeof UnregisteredRecordSchema>;
 
@@ -334,6 +335,10 @@ export const RunFileSchema = z.object({
   repos: z.array(RepoSnapshotSchema).optional(),
   env: z.string().min(1),
   rounds: z.array(RunRoundSchema).min(1),
+  ledgerChanges: z.array(z.object({
+    at: z.string(), reason: z.string().trim().min(1),
+    before: RunRecordSchema, after: RunRecordSchema.nullable(),
+  })).optional(),
   records: z.array(RunRecordSchema).default([]),
   unregistered: z.array(UnregisteredRecordSchema).default([]),
 });

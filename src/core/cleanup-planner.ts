@@ -7,6 +7,7 @@ export interface TableCleanupGroup {
 }
 
 export interface CleanupPlan {
+  blocked: boolean;
   runId: string;
   round: string;
   groups: TableCleanupGroup[];
@@ -131,8 +132,19 @@ export function planCleanup(
 ): CleanupPlan {
   const roundRecords = runFile.records.filter((r) => r.round === roundName);
   const roundUnregistered = runFile.unregistered.filter(
-    (u) => u.round === roundName,
+    (u) => u.round === roundName && !u.resolution,
   );
+  if (roundUnregistered.length) {
+    const message = "BLOCKED: unresolved ledger exceptions. Review with record list and record correct.";
+    const lines = roundUnregistered.map(u =>
+      "-- [UNREGISTERED] table=" + u.table + " case=" + u.case + " reason=" + u.reason,
+    );
+    return {
+      blocked: true, runId: runFile.runId, round: roundName, groups: [], totalRows: 0,
+      unregistered: roundUnregistered, warnings: [message],
+      sql: ["-- " + message, ...lines.map(line => line.replace(/[\r\n\u2028\u2029]/g, " "))].join("\n") + "\n",
+    };
+  }
 
   const idsByTable = new Map<string, string[]>();
   for (const rec of roundRecords) {
@@ -179,17 +191,6 @@ export function planCleanup(
     headerLines.push("-- No registered write records for this round.");
   }
 
-  if (roundUnregistered.length > 0) {
-    headerLines.push(
-      `-- WARNING: ${roundUnregistered.length} unregistered write record(s) exist for ${roundName}:`,
-    );
-    for (const u of roundUnregistered) {
-      headerLines.push(
-        `--   [UNREGISTERED] table=${u.table} case=${u.case} createdBy=${u.createdBy} reason=${u.reason}`,
-      );
-    }
-  }
-
   for (const w of warnings) {
     headerLines.push(`-- WARNING: ${w}`);
   }
@@ -206,6 +207,7 @@ export function planCleanup(
   }
 
   return {
+    blocked: false,
     runId: runFile.runId,
     round: roundName,
     groups,

@@ -945,7 +945,8 @@ export function createUiServer(options: UiServerOptions): {
         const cleanupFileName =
           roundObj.cleanup.sqlFile ?? `cleanup-${roundName}.sql`;
         const cleanupPath = join(runDir, cleanupFileName);
-        const cleanupSql = existsSync(cleanupPath)
+        const blocked = runFile.unregistered.some(u => u.round === roundName && !u.resolution);
+        const cleanupSql = !blocked && existsSync(cleanupPath)
           ? readFileSync(cleanupPath, "utf8")
           : null;
 
@@ -1006,7 +1007,7 @@ export function createUiServer(options: UiServerOptions): {
           (r) => r.round === roundName,
         );
         const roundUnregistered = runFile.unregistered.filter(
-          (u) => u.round === roundName,
+          (u) => u.round === roundName && !u.resolution,
         );
 
         const conclusion = resolveRoundConclusion({

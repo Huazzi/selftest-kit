@@ -8,6 +8,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanupGenCommand } from "../src/commands/cleanup.js";
 import { runInit } from "../src/commands/init.js";
 import { addRecord, loadRunFile, nextRound, startRun } from "../src/core/run-store.js";
 import { createUiServer } from "../src/ui-server/server.js";
@@ -93,11 +94,7 @@ args = ["-y", "@bytebase/dbhub", "--transport", "stdio", "--config", "${dbhubTom
       JSON.stringify({ code: 200, ok: true }),
       "utf8",
     );
-    writeFileSync(
-      join(started.runDir, "cleanup-R1.sql"),
-      "DELETE FROM orders WHERE id IN (101);\n",
-      "utf8",
-    );
+    cleanupGenCommand({ cwd: repo, runId: started.runId, round: "R1" });
     writeFileSync(
       join(started.runDir, "report-R1.md"),
       `# 示例功能：R1 自测报告

@@ -434,7 +434,7 @@ export function reportRenderCommand(params: {
   // DB records for this round
   const roundRecords = runFile.records.filter((r) => r.round === params.round);
   const roundUnregistered = runFile.unregistered.filter(
-    (u) => u.round === params.round,
+    (u) => u.round === params.round && !u.resolution,
   );
   const recordsByTable = new Map<string, string[]>();
   for (const rec of roundRecords) {
@@ -699,7 +699,9 @@ export function reportRenderCommand(params: {
     "",
     "## 5. 数据清理与附件索引",
     "",
-    `- **数据库登记**：共 ${recordsByTable.size} 张表 ${roundRecords.length} 行，未登记/共享副作用 ${roundUnregistered.length} 条；清理脚本 [${cleanupFile}](${cleanupFile})（精确 \`WHERE id IN\`，**仅生成、未执行**；人工核对行数执行后运行 \`selftest cleanup mark-cleaned --run ${runFile.runId} --round ${params.round}\`）`,
+    roundUnregistered.length || (!roundObj.cleanup.sqlFile && roundObj.status !== "cleaned")
+      ? `- **数据库登记**：共 ${recordsByTable.size} 张表 ${roundRecords.length} 行，未核对例外 ${roundUnregistered.length} 条。**禁止执行清理**，逐项核对后重新生成清理脚本。`
+      : `- **数据库登记**：共 ${recordsByTable.size} 张表 ${roundRecords.length} 行，未登记/共享副作用 ${roundUnregistered.length} 条；清理脚本 [${cleanupFile}](${cleanupFile})（精确 \`WHERE id IN\`，**仅生成、未执行**；人工核对行数执行后运行 \`selftest cleanup mark-cleaned --run ${runFile.runId} --round ${params.round}\`）`,
     ...(roundUnregistered.length > 0
       ? roundUnregistered.map(
           (u) => `  - 共享/未登记：\`${u.table}\`（${u.case}）— ${u.reason}`,

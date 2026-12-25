@@ -31,6 +31,7 @@ import {
   recordAddBatchCommand,
   recordAddCommand,
   recordListCommand,
+  recordCorrectCommand,
   recordUnregisteredCommand,
 } from "./commands/record.js";
 import {
@@ -954,6 +955,24 @@ export function buildProgram(): Command {
     });
 
   recordCmd
+    .command("correct")
+    .description("Audit a ledger correction or resolve one manually reviewed exception")
+    .requiredOption("--run <runId>")
+    .requiredOption("--round <round>")
+    .requiredOption("--table <table>")
+    .requiredOption("--reason <reason>", "Review outcome and supporting evidence")
+    .option("--record-id <id>", "Current registered primary key")
+    .option("--exclude", "Remove wrong or consumed row from cleanup scope")
+    .option("--new-id <id>", "Correct primary key")
+    .option("--new-case <case>", "Correct case attribution")
+    .option("--resolve-entry <number>", "Reviewed exception number in record list --round (1-based)")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const result = recordCorrectCommand({ ...g, ...opts, runId: opts.run });
+      emitResult(result, () => "Ledger updated. Regenerate cleanup SQL before manual review.", g.json);
+    });
+
+  recordCmd
     .command("unregistered")
     .description("Record a write operation whose ID could not be retrieved")
     .requiredOption("--run <runId>", "Target runId")
@@ -1232,7 +1251,7 @@ export function buildProgram(): Command {
                   `WARNING: ${r.plan.unregistered.length} unregistered write(s) need manual verification!`,
                 ]
               : []),
-            `Review row counts carefully before executing manually against the test DB.`,
+            r.plan.blocked ? r.plan.warnings[0] : "Review row counts carefully before executing manually against the test DB.",
           ].join("\n"),
         g.json,
       );

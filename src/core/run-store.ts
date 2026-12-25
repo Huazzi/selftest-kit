@@ -285,6 +285,27 @@ export function nextRound(params: {
   return { runDir, round: newRoundName, runFile };
 }
 
+// Invalidate the previous script before persisting a changed ledger. Failure
+// between the two writes must leave a harmless file, never stale DELETEs.
+export function saveLedger(runDir: string, file: RunFile, round: string) {
+  const target = file.rounds.find(r => r.round === round);
+  if (!target || target.status === "cleaned") {
+    throw new CliError("Cannot change a missing or cleaned round.", 2);
+  }
+  const excluded = new Set(file.ledgerChanges
+    ?.filter(c => c.before.round === round && c.before.id !== c.after?.id)
+    .map(c => c.before.table + "\0" + c.before.id));
+  if (file.records.some(r => r.round === round && excluded.has(r.table + "\0" + r.id))) {
+    throw new CliError("Cannot re-register an excluded primary key in this round.", 2);
+  }
+  const path = join(runDir, `cleanup-${round}.sql`);
+  if (existsSync(path)) {
+    atomicWriteFile(path, "-- BLOCKED: ledger changed. Regenerate with selftest cleanup gen.\n");
+  }
+  target.cleanup.sqlFile = null;
+  saveRunFile(runDir, file);
+}
+
 export function addRecord(
   runsDir: string,
   runId: string,
@@ -313,7 +334,7 @@ export function addRecord(
   );
   if (!duplicate) {
     runFile.records.push(record);
-    saveRunFile(runDir, runFile);
+    saveLedger(runDir, runFile, record.round);
   }
 
   const totalRoundRecords = runFile.records.filter(
@@ -382,7 +403,7 @@ export function addRecordsBatch(
   }
 
   if (added > 0) {
-    saveRunFile(runDir, runFile);
+    saveLedger(runDir, runFile, round);
   }
 
   const totalRoundRecords = runFile.records.filter(
@@ -412,7 +433,7 @@ export function addUnregistered(
   }
 
   runFile.unregistered.push(entry);
-  saveRunFile(runDir, runFile);
+  saveLedger(runDir, runFile, entry.round);
 
   return {
     runDir,

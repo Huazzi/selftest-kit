@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { apiRequestCommand } from "../src/commands/api.js";
 import { evidenceVerifyCommand } from "../src/commands/evidence.js";
 import { runInit } from "../src/commands/init.js";
-import { recordAddCommand, recordUnregisteredCommand } from "../src/commands/record.js";
+import { cleanupGenCommand, cleanupMarkCleanedCommand } from "../src/commands/cleanup.js";
+import { recordCorrectCommand, recordAddCommand, recordUnregisteredCommand } from "../src/commands/record.js";
 import { reportRenderCommand, runRecordCaseCommand } from "../src/commands/report.js";
 import { runStartCommand, runLogStepCommand, runMetricsCommand } from "../src/commands/run.js";
 import { detectBizFailureSignal, parseJsonLosslessBigInt } from "../src/core/api-client.js";
@@ -25,6 +26,33 @@ afterEach(() => {
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
+});
+
+it("invalidates stale SQL and audits exclusions, corrections and manual review", () => {
+  const cwd = makeTempDir();
+  runInit({ cwd, projectName: "ledger", blackbox: true });
+  const { runId, runDir } = runStartCommand({ cwd, slug: "ledger" });
+  const p = { cwd, runId, round: "R1", table: "progress", testCase: "SC-01", createdBy: "test" };
+  for (const recordId of ["18", "19"]) recordAddCommand({ ...p, recordId });
+  const path = cleanupGenCommand(p).sqlFilePath;
+  expect(readFileSync(path, "utf8")).toContain("(18, 19)");
+  recordUnregisteredCommand({ ...p, reason: "wrong row\nDELETE FROM unsafe" });
+  expect(readFileSync(path, "utf8")).toContain("BLOCKED");
+  expect(cleanupGenCommand(p).plan.sql.trim().split("\n").every(l => l.startsWith("--"))).toBe(true);
+  expect(() => cleanupMarkCleanedCommand(p)).toThrow(/blocked/);
+  const correction = { ...p, recordId: "18", reason: "snapshot" };
+  expect(() => recordCorrectCommand({ ...correction, newId: "19" })).toThrow(/already/);
+  recordCorrectCommand({ ...correction, exclude: true });
+  expect(() => recordAddCommand({ ...p, recordId: "18" })).toThrow(/excluded/);
+  recordCorrectCommand({ ...correction, recordId: "19", newCase: "SC-02" });
+  recordCorrectCommand({ ...p, resolveEntry: "1", reason: "reviewed snapshot" });
+  expect(() => cleanupMarkCleanedCommand(p)).toThrow(/blocked/);
+  expect(cleanupGenCommand(p).plan.sql).toContain("IN (19)");
+  const file = loadRunFile(runDir);
+  expect(file.ledgerChanges?.[0]?.before.id).toBe("18");
+  expect(file.records[0]?.case).toBe("SC-02");
+  cleanupMarkCleanedCommand(p);
+  expect(() => recordCorrectCommand({ ...correction, recordId: "19", exclude: true })).toThrow(/cleaned/);
 });
 
 describe("High-leverage efficiency & deterministic reporting upgrades", () => {

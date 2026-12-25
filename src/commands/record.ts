@@ -7,6 +7,7 @@ import {
   addUnregistered,
   findRunDir,
   loadRunFile,
+  saveLedger,
 } from "../core/run-store.js";
 import { CliError } from "../utils/output.js";
 
@@ -216,6 +217,67 @@ export function recordListCommand(params: {
     runId: runFile.runId,
     round: params.round ?? "all",
     records,
+    ledgerChanges: (runFile.ledgerChanges ?? []).filter(c => !params.round || c.before.round === params.round),
     unregistered,
   };
+}
+
+export function recordCorrectCommand(params: {
+  cwd: string;
+  configPath?: string;
+  workspaceRoot?: string;
+  runId: string;
+  round: string;
+  table: string;
+  reason: string;
+  recordId?: string;
+  exclude?: boolean;
+  newId?: string;
+  newCase?: string;
+  resolveEntry?: string;
+}) {
+  const loaded = loadConfig(params.cwd, params);
+  const runDir = findRunDir(join(loaded.workspaceRoot, "runs"), params.runId);
+  const file = loadRunFile(runDir);
+  const { round, table } = params;
+  const reason = params.reason.trim();
+  const at = new Date().toISOString();
+  if (!reason) throw new CliError("Correction requires --reason.", 2);
+
+  if (params.resolveEntry !== undefined) {
+    const entry = file.unregistered.filter(u => u.round === round)[Number(params.resolveEntry) - 1];
+    if (!entry || entry.table !== table || entry.resolution || params.recordId !== undefined ||
+        params.newId !== undefined || params.newCase !== undefined || params.exclude) {
+      throw new CliError("Select one unresolved entry by round-local number (1-based) and table.", 2);
+    }
+    entry.resolution = { at, reason };
+    saveLedger(runDir, file, round);
+    return { entry };
+  }
+
+  const before = file.records.find(r => r.round === round && r.table === table && r.id === params.recordId);
+  if (!before) throw new CliError("Registered row not found.", 2);
+  const id = params.newId?.trim() ?? before.id;
+  const testCase = params.newCase?.trim() ?? before.case;
+  if (!id || !testCase || (params.exclude
+      ? params.newId !== undefined || params.newCase !== undefined
+      : id === before.id && testCase === before.case)) {
+    throw new CliError("Specify --exclude or a changed --new-id / --new-case.", 2);
+  }
+  if (id !== before.id && file.records.some(r => r.round === round && r.table === table && r.id === id)) {
+    throw new CliError("Replacement already registered. Verify it and use --exclude on the wrong row.", 2);
+  }
+  const after = params.exclude ? null : { ...before, id, case: testCase };
+  const change = { at, reason, before, after };
+  (file.ledgerChanges ??= []).push(change);
+  file.records.splice(file.records.indexOf(before), 1, ...(after ? [after] : []));
+  if (after && id !== before.id) {
+    for (const child of file.records) {
+      if (child.round === round && child.parent === table + ":" + before.id) {
+        child.parent = table + ":" + id;
+      }
+    }
+  }
+  saveLedger(runDir, file, round);
+  return { change };
 }

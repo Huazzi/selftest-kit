@@ -18,10 +18,12 @@
    ```
    若本轮未产生步骤日志，显式传入实测值，不编造未采集的总步数。**单一数据源原则**：指标只写进 `run.json`，严禁另写 `metrics-R<n>.json` 等易过期的中间副本。交付时分别列出目标、确认后墙钟时间、外部等待、有效执行时间和建轮总历时。`timeline` 的 `recordedSec` 与 `unaccountedSec` 反映日志实际覆盖与未归因间隔。
 2. **汇总账本数据**：运行 `selftest record list --run <runId> --round <R1> --json`，确保报告与明细中的数据登记条数与 `run.json` 完全一致。
+   对照只读快照，误登记或已消耗的记录用 `selftest record correct --run <runId> --round R1 --table <表> --record-id <ID> --exclude --reason "<依据与证据路径>"` 排除。更正主键或场景时把 `--exclude` 换成 `--new-id <正确ID>` 或 `--new-case <SC>`。正确 ID 已登记时只排除错误项。禁止靠备注、手改账本或 SQL 排除。
 3. **预生成本轮清理 SQL**（只生成，不执行）：
    ```bash
    selftest cleanup gen --run <runId> --round <R1> --json
    ```
+   若 `plan.blocked=true`，整轮仅生成注释，报告明确禁止执行并列出未核对例外。不得为了生成 SQL 自行确认共享行已处理。
 4. **（可选）为已确认的黑盒缺陷补充源码排查线索**：
    - 仅针对**已从黑盒实测证实违反 PRD 或已确认预期的产品缺陷**，且仅当 `project.repo_mode !== "none"`（配置了本地代码仓库）时，允许只读查阅相关业务源码，在缺陷短卡片的「排查线索（给研发）」栏补充简短的源码入口与根因假设（显式区分已核实事实与推断）。
    - 若为纯黑盒模式（`repo_mode: none`），该栏写「纯黑盒模式，未接入本地源码」，绝不臆测代码。

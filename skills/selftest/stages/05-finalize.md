@@ -4,6 +4,7 @@
 
 ## 1. 安全清理测试数据（优先处理，绝不自动删库）
 - 确认阶段 4 已生成 `<runDir>/cleanup-R<n>.sql`（如未生成，执行 `selftest cleanup gen --run <runId> --round <R1>`）。
+- 若清理被阻断，先由用户逐项确认处置结果。按 `record list --run <runId> --round R1 --json` 中 unregistered 原顺序（含已处理项，从 1 开始），用 `selftest record correct --run <runId> --round R1 --table <表> --resolve-entry <序号> --reason "<处置结果与依据>"` 记录，错误 ID 必须先单独纠正。账本变动后旧 SQL 作废，重新生成并确认 `plan.blocked=false` 才可继续。
 - 提醒用户核对 SQL 头部注释中的**每张表删除条数**与**子表先删顺序**，并在测试库中**手工执行**（严禁改用 `LIKE` 前缀清理）；若有共享行例外（`unregistered`）或外部非 DB 资源（ES/云盘/OSS），一并提醒按清单人工清理。
 - 用户确认执行完毕后，回写登记状态：
   ```bash
