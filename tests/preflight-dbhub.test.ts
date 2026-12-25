@@ -72,6 +72,7 @@ source = "order_test_ro"
     });
 
     expect(res.ok).toBe(false);
+    expect(res.checks.find(c=>c.name==="db.readiness")?.detail).toContain("db.codex_mcp_configured");
     const dbCheck = res.checks.find((c) => c.name === "db.codex_mcp_configured");
     expect(dbCheck?.ok).toBe(false);
     expect(dbCheck?.detail).toContain("selftest mcp render --db");

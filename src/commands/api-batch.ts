@@ -45,6 +45,7 @@ const planSchema = z.array(z.object({
 export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParams, "json" | "cwd" | "configPath" | "workspaceRoot" | "fetchImpl"> & {
   runId: string; round: string; role?: string; file?: string; asset?: string; label?: string; resume?: boolean; params?: string[];
 }) {
+  const batchStart = Date.now();
   const loaded = loadConfig(params.cwd, params);
   const runDir = findRunDir(join(loaded.workspaceRoot, "runs"), params.runId);
   const run = loadRunFile(runDir);
@@ -223,7 +224,7 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
   if (loaded.config.execution?.metrics?.detailed_timing) {
     appendStepLog(runDir, {
       ...stepContext(params, "data"), round: params.round, ts: new Date().toISOString(),
-      kind: "cmd", phase: "prep", action: "api-batch", durationMs: 0, ok: result.ok, retry: false,
+      kind: "cmd", phase: "prep", action: "api-batch", durationMs: Math.max(0,Date.now()-batchStart), ok: result.ok, retry: false,
       outputBytes: Buffer.byteLength(formatResult(result, formatBatchResult, !!params.json)),
     });
   }

@@ -28,6 +28,7 @@ export async function actSequence(params: StepContext & {
   cwd: string; workspaceRoot?: string; configPath?: string; runId: string; round: string;
   saveNetwork?: boolean; file?: string; asset?: string; role: string; params?: string[]; screenshotDir?: string; json?: boolean;
 }) {
+  const batchStart = Date.now();
   const loaded = loadConfig(params.cwd, params);
   const runDir = findRunDir(join(loaded.workspaceRoot, "runs"), params.runId);
   const run = loadRunFile(runDir);
@@ -126,7 +127,7 @@ export async function actSequence(params: StepContext & {
   }
   if (loaded.config.execution?.metrics?.detailed_timing) {
     appendStepLog(runDir, { ...stepContext(params, "ui"), ts: new Date().toISOString(), round: params.round,
-      kind: "cmd", phase: "exec", action: "act-seq", ok: result.ok, retry: false, durationMs: 0,
+      kind: "cmd", phase: "exec", action: "act-seq", ok: result.ok, retry: false, durationMs: Math.max(0,Date.now()-batchStart),
       outputBytes: Buffer.byteLength(formatResult(result, v => JSON.stringify(v), !!params.json)) });
   }
   return result;

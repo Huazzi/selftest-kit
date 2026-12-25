@@ -1,11 +1,11 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { runLogStepCommand, runMetricsCommand, runStartCommand } from "../src/commands/run.js";
 import { runExecCommand } from "../src/commands/exec.js";
 import { apiRequestCommand } from "../src/commands/api.js";
-import { readStepLog, summarizeStepLog } from "../src/core/step-log.js";
+import { activityOverlap, readStepLog, summarizeStepLog } from "../src/core/step-log.js";
 import { timingBlock } from "../src/core/timing-report.js";
 import { detailedTiming } from "../src/core/timing.js";
 import type { StepLogEntry } from "../src/core/schemas.js";
@@ -144,4 +144,25 @@ it("keeps legacy config, steps and metrics free of opt-in data", async () => {
   expect(entry).not.toHaveProperty("outputBytes");
   expect(entry).not.toHaveProperty("case");
   expect(runMetricsCommand({ ...p, fromLog: true }).metrics).not.toHaveProperty("timing");
+});
+
+it("unions auto activity within the same worker without counting batch summaries",()=>{
+  const e:StepLogEntry={round:"R1",ts:new Date(1000).toISOString(),phase:"exec",ok:true,action:"act",durationMs:700,retry:false};
+  expect(activityOverlap([e,{...e,kind:"api"},{...e,worker:"other",durationMs:900},
+    {...e,kind:"cmd",action:"act-seq",durationMs:900}],100,1200)).toEqual({commands:2,wallMs:1100,overlapMs:900,exclusiveMs:200});
+});
+
+it("warns and preserves the initial build when the next process detects drift",()=>{
+  const p=project();
+  const file=join(p.runDir,"tool-fingerprint-R1.json");
+  const history=JSON.parse(readFileSync(file,"utf8"));
+  expect(history[0].skillSha256).toHaveLength(64);
+  history[0].cliSha256="old";
+  writeFileSync(file,JSON.stringify(history));
+  const log=vi.spyOn(process.stderr,"write").mockImplementation(()=>true);
+  try {
+    runLogStepCommand({...p,phase:"exec",action:"start",ok:true,durationMs:0,activity:true,targetMin:20});
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("changed during"));
+    expect(JSON.parse(readFileSync(file,"utf8"))).toHaveLength(2);
+  } finally { log.mockRestore(); }
 });

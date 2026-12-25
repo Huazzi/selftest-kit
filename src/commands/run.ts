@@ -1,3 +1,4 @@
+import { observeTool } from "../core/tool-fingerprint.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadCaseResultsFile } from "../core/case-store.js";
@@ -28,7 +29,7 @@ import {
 } from "../core/schemas.js";
 import { categoryOf, detailedTiming, stepContext, type StepContext } from "../core/timing.js";
 import {
-  activityNames,
+  activityOverlap, activityNames,
   appendStepLog,
   computeRoundPace,
   dbRecovery,
@@ -132,7 +133,7 @@ export function runStartCommand(params: {
       ? computePrdFingerprints(params.prdPaths, params.cwd)
       : undefined;
 
-  return startRun({
+  const started = startRun({
     runsDir,
     slug: params.slug,
     title: params.title,
@@ -146,6 +147,8 @@ export function runStartCommand(params: {
     browserDriver,
     prdFingerprints,
   });
+  observeTool(started.runDir,"R1",browserDriver,true);
+  return started;
 }
 
 export function runNextRoundCommand(params: {
@@ -170,7 +173,7 @@ export function runNextRoundCommand(params: {
       ? computePrdFingerprints(params.prdPaths, params.cwd)
       : undefined;
 
-  return nextRound({
+  const opened = nextRound({
     runsDir,
     runId: params.runId,
     commit: gitMeta.commit,
@@ -180,6 +183,8 @@ export function runNextRoundCommand(params: {
     browserDriver,
     prdFingerprints,
   });
+  observeTool(opened.runDir,opened.round,browserDriver??loaded.config.browser.driver,true);
+  return opened;
 }
 
 export function runStatusCommand(params: {
@@ -568,6 +573,8 @@ export function runLogStepCommand(params: StepContext & {
   if (params.note) {
     noteParts.push(params.note);
   }
+  const overlap = event==="end" ? activityOverlap(readStepLog(runDir,params.round),now-durationMs,now,context?.worker) : undefined;
+  if (overlap?.commands) noteParts.push("Automatic steps overlap: "+overlap.overlapMs+"ms; exclusive "+overlap.exclusiveMs+"ms");
   const mergedNote = noteParts.length > 0 ? noteParts.join("; ") : undefined;
 
   const logged = appendStepLog(runDir, {
@@ -584,7 +591,7 @@ export function runLogStepCommand(params: StepContext & {
     retry: Boolean(params.retry),
     ...(mergedNote ? { note: mergedNote } : {}),
   });
-  return { ...logged, dbRecovery: dbEvent ? dbRecovery(readStepLog(runDir, params.round)) : undefined };
+  return { ...logged, overlap, dbRecovery: dbEvent ? dbRecovery(readStepLog(runDir, params.round)) : undefined };
 }
 
 export function runAmendCommand(params: {

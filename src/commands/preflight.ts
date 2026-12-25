@@ -735,6 +735,15 @@ export async function runPreflight(params: {
     }
   }
 
+  for (const capability of params.capabilities) {
+    if (capability!=="db" && capability!=="ui") continue;
+    const db = capability==="db";
+    const failed = checks.filter(c=>c.name.startsWith(capability+".") && !c.ok);
+    checks.push({name:capability+".readiness",ok:!failed.length,warning:!failed.length,
+      detail:failed.length ? "Static checks failed: "+failed.map(c=>c.name).join(", ") :
+        db ? "Configuration only. Session MCP availability, SELECT 1 and source identity still unverified."
+           : "Configuration only. Route, page readiness, live identity and organization still unverified."});
+  }
   let assets;
   if (loaded.config.execution?.assets?.enabled) {
     const items = readAssets(loaded.workspaceRoot);

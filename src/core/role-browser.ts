@@ -447,15 +447,26 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
   function archiveMatches(result: WaitApiEvaluation) {
     if (!archive) return;
     for (const {id,url} of [...result.matched,...result.httpErrors]) {
-      if (!id || !/^[\w.:-]{1,128}$/.test(id) || archive.proofs.some(p=>p.id===id)) continue;
+      if (!id || !/^[\w.:-]{1,128}$/.test(id)) {
+        archive.proofs.push({id:"",bodyStatus:"capture-failed"});
+        continue;
+      }
+      if (archive.proofs.some(p=>p.id===id)) continue;
       const proof: NetworkProof = {id,bodyStatus:"capture-failed"};
       archive.proofs.push(proof);
       try {
         const origin = new URL(url).origin;
         if (![loaded.config.env.api_base_url,loaded.config.env.frontend_base_url].some(base=>base && new URL(base).origin===origin)) continue;
-        const raw = JSON.parse(capture("--json","network","request",id));
-        if (!raw.success || raw.data?.url!==url || extractRequestId(raw.data)!==id) continue;
-        const evidence = networkEvidence(raw.data);
+        // Browser status can precede loadingFinished. Poll only this request's metadata.
+        let evidence: ReturnType<typeof networkEvidence> | undefined;
+        for (let attempt=0; attempt<5; attempt++) {
+          if (attempt) sleepSyncMs(150);
+          const raw = JSON.parse(capture("--json","network","request",id));
+          if (!raw.success || raw.data?.url!==url || extractRequestId(raw.data)!==id) break;
+          evidence = networkEvidence(raw.data);
+          if (evidence.bodyStatus!=="unavailable" || raw.data.status===204) break;
+        }
+        if (!evidence) continue;
         const file = "network/"+randomUUID()+".json";
         atomicWriteFile(join(archive.dir,file),JSON.stringify(evidence,null,2)+"\n",0o600);
         proof.file=file;
@@ -527,17 +538,21 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
       const check = isMatchingVerifyRoute(currentHref, target.href, cfg.expired_indicator);
       if (!check.ok) throw new Error(check.reason ?? "Unexpected route or expired login");
     };
+    let stage="navigation";
     try {
       capture("open", target.href);
+      stage="route";
       checkRoute();
+      stage="visible marker";
       capture("wait", "--text", ready);
+      stage="final route";
       checkRoute();
       return { exitCode: 0, note: "Verified route and visible page marker. Confirm account and organization." };
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       return {
         exitCode: 1,
-        note: `Role page check failed (${detail}). Check login, route and visible page marker before continuing.`,
+        note: `Role page check failed at ${stage} (${detail}). Check the current route and loading state before retrying. Login expiry is not inferred from a timeout.`,
       };
     }
   }

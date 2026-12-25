@@ -135,14 +135,16 @@ it("captures the exact successful input and runs it in a fresh round context",as
 
 it("archives the exact completed request before navigation, without query or headers",async()=>{
   const {runId,runDir,configPath}=setup([]);
+  let reads=0;
   const match={id:"1.2",url:"https://demo.test/tasks?secret=foo",status:200,resourceType:"xhr"};
   browser.mockImplementation((cmd,op,verb)=>{
     if(cmd==="get")return "https://demo.test/";
     if(cmd==="--json")return JSON.stringify({success:true,data:verb==="requests"?{requests:[match]}:
-      {...match,headers:{cookie:"secret"},responseBody:'{"list":[],"token":"secret"}'}});
+      ++reads===1?match:{...match,headers:{cookie:"secret"},responseBody:'{"list":[],"token":"secret"}'}});
   });
   const res=await runExecCommand({cwd,configPath,runId,round:"R1",role:"student",saveNetwork:true,
     commandArgs:["agent-browser","wait-ready","--wait-api","/tasks","--request-id","1.2"]});
+  expect(reads).toBe(2);
   expect(res.network?.[0]?.bodyStatus).toBe("available");
   const raw=readFileSync(join(runDir,"evidence/R1",res.network![0]!.file!),"utf8");
   expect(raw).not.toContain("secret");

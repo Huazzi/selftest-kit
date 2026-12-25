@@ -679,6 +679,7 @@ export function buildProgram(): Command {
         res,
         (r) =>
           `Logged [${r.entry.phase}] ${r.entry.ok ? "OK" : "FAIL"} (${r.entry.durationMs}ms) -> ${r.filePath}` +
+          (r.overlap?.commands ? `\n  [WARN] Automatic steps overlap ${r.overlap.overlapMs}ms, exclusive activity ${r.overlap.exclusiveMs}ms` : "") +
           (r.dbRecovery ? `\n  [DB] ${r.dbRecovery.message}` : ""),
         g.json,
       );

@@ -1,3 +1,4 @@
+import { observeTool } from "./tool-fingerprint.js";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ensureDir } from "../utils/fs.js";
@@ -23,6 +24,7 @@ export function appendStepLog(
   const entry = StepLogEntrySchema.parse(entryInput);
   ensureDir(runDir);
   const filePath = stepLogPath(runDir, entry.round);
+  observeTool(runDir,entry.round,entry.driver);
   appendFileSync(filePath, `${JSON.stringify(entry)}\n`, "utf8");
   return { filePath, entry };
 }
@@ -83,6 +85,19 @@ export function stepInterval({ ts, durationMs, kind }: StepLogEntry): Interval {
   return { start, end: start + durationMs };
 }
 
+// Intersect with the manual window and union nested browser/API spans.
+export function activityOverlap(entries: StepLogEntry[], start: number, end: number, worker?: string) {
+  const spans = entries.filter(e => e.worker === worker && e.kind !== "cmd")
+    .map(stepInterval).filter(s => s.end > start && s.start < end && s.end > s.start)
+    .sort((a,b)=>a.start-b.start);
+  let cursor=start, overlapMs=0;
+  for (const span of spans) {
+    overlapMs += Math.max(0,Math.min(end,span.end)-Math.max(cursor,span.start));
+    cursor=Math.max(cursor,span.end);
+  }
+  return { commands: spans.length, wallMs:end-start, overlapMs, exclusiveMs:end-start-overlapMs };
+}
+
 // Merge intervals: concurrent role sessions must not inflate wall-clock coverage.
 export function stepTimeline(entries: StepLogEntry[]): RoundMetrics["timeline"] {
   const intervals = entries.map(stepInterval).sort((a, b) => a.start - b.start);
@@ -101,7 +116,7 @@ export function stepTimeline(entries: StepLogEntry[]): RoundMetrics["timeline"] 
   }
   const activitySec: Record<string, number> = {};
   for (const e of entries) {
-    if (e.kind !== "cmd") continue;
+    if (e.kind !== "cmd" || e.action==="api-batch" || e.action==="act-seq") continue;
     const label = activityNames.find(name => name === e.action) ?? "other";
     activitySec[label] = (activitySec[label] ?? 0) + e.durationMs / 1000;
   }
