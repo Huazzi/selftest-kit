@@ -695,6 +695,8 @@ export function buildProgram(): Command {
     .option("--source <source>", "Independent expectation source (e.g. PRD §2.1 | EXP-xxx | 待确认)")
     .option("--plan <assertions>", "Semicolon-separated assertion checklist to initialize/append as pending (e.g. '来源范围;去重;再次发布')")
     .option("--check <expr>", "Update/add an assertion result ('断言=pass|fail|pending|blocked' or 'pass:断言'; repeatable)", collectOption, [])
+    .option("--rebind <text>", "Replace one existing assertion’s REQs using --req (use - to clear)")
+    .option("--binding-reason <reason>", "Required audit reason for --rebind")
     .option("--req <list>", "REQ ID(s) bound to the assertions declared/updated by --plan or --check (e.g. REQ-28,REQ-29)")
     .option("--verified-reqs <list>", "Comma/ideographic-comma separated fully evidenced passed REQ IDs")
     .option("--passed-reqs <list>", "Alias of --verified-reqs (fully evidenced passed REQ IDs)")
@@ -723,6 +725,8 @@ export function buildProgram(): Command {
         plan: opts.plan,
         checks: opts.check,
         reqs: opts.req,
+        rebind: opts.rebind,
+        bindingReason: opts.bindingReason,
         verifiedReqs: opts.verifiedReqs,
         passedReqs: opts.passedReqs,
         failedReqs: opts.failedReqs,
@@ -739,6 +743,7 @@ export function buildProgram(): Command {
         (r) =>
           [
             `${r.replaced ? "Updated" : "Recorded"} ${r.item.id} (${r.item.status}) -> ${r.filePath} (${r.totalRecordedCases} case(s) total)`,
+            ...(r.rederivedReqs.length ? ["  Recalculated: " + r.rederivedReqs.join(", ")] : []),
             ...(r.assertionCoverage
               ? [
                   `  Assertions: ${r.assertionCoverage.completed}/${r.assertionCoverage.total} (${r.assertionCoverage.percent}%) — pass ${r.assertionCoverage.passed} / fail ${r.assertionCoverage.failed} / blocked ${r.assertionCoverage.blocked} / pending ${r.assertionCoverage.pending}`,

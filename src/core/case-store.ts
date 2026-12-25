@@ -69,6 +69,9 @@ export const CaseAssertionSchema = z.object({
   text: z.string().min(1),
   status: z.enum(CASE_ASSERTION_STATUSES).default("pending"),
   reqs: z.array(z.string()).optional(),
+  bindingHistory: z.array(z.object({
+    at: z.string(), reason: z.string().min(1), before: z.array(z.string()), after: z.array(z.string()),
+  })).optional(),
   evidence: z.array(CaseEvidenceSchema).optional(),
   note: z.string().optional(),
 });
@@ -337,6 +340,7 @@ export function loadCaseResultsFile(
                   text: String(c.text).trim(),
                   status: normalizeAssertionStatus(String(c.status ?? "pending")),
                   ...(Array.isArray(c.reqs) ? { reqs: c.reqs.map(String) } : {}),
+                  ...(Array.isArray(c.bindingHistory) ? { bindingHistory: c.bindingHistory } : {}),
                   ...(Array.isArray(c.evidence) ? { evidence: c.evidence } : {}),
                   ...(typeof c.note === "string" && c.note.trim() ? { note: c.note.trim() } : {}),
                 })),

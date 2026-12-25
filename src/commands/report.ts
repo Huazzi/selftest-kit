@@ -54,6 +54,8 @@ export function runRecordCaseCommand(params: {
   plan?: string;
   checks?: string[];
   reqs?: string;
+  rebind?: string;
+  bindingReason?: string;
   verifiedReqs?: string;
   passedReqs?: string;
   failedReqs?: string;
@@ -114,6 +116,21 @@ export function runRecordCaseCommand(params: {
     ? existing.checks.map((c) => ({ ...c }))
     : undefined;
 
+  if (params.rebind !== undefined || params.bindingReason !== undefined) {
+    const check = mergedChecks?.find(c => c.text === params.rebind?.trim());
+    const reason = params.bindingReason?.trim();
+    if (hasPlanOrChecks || !check || !reason || !params.reqs?.trim() ||
+        (!boundReqs?.length && params.reqs.trim() !== "-")) {
+      throw new CliError("Use --rebind <existing assertion> --req <IDs or -> --binding-reason <reason> separately from --plan/--check.", 2);
+    }
+    const before = check.reqs ?? [];
+    const after = [...new Set(boundReqs)];
+    check.bindingHistory = [...(check.bindingHistory ?? []), {
+      at: new Date().toISOString(), reason, before, after,
+    }];
+    check.reqs = after;
+  }
+
   if (params.plan?.trim()) {
     mergedChecks = mergedChecks ?? [];
     const plannedTexts = params.plan
@@ -173,15 +190,31 @@ export function runRecordCaseCommand(params: {
   // Auto-derive status from assertions when --plan/--check is active and --status not explicitly forced
   const status = params.status
     ? normalizeCanonicalCaseStatus(params.status)
-    : mergedChecks && mergedChecks.length > 0
+    : hasPlanOrChecks && mergedChecks && mergedChecks.length > 0
       ? deriveCaseStatusFromChecks(mergedChecks)
       : existing!.status;
 
-  // Auto-derive REQ coverage from assertions unless explicitly overridden
-  const derivedReqs =
-    mergedChecks && mergedChecks.length > 0
-      ? deriveCaseReqsFromChecks(mergedChecks)
-      : null;
+  // Re-evaluate only the bindings touched by a status or membership change.
+  // Evidence, notes and repeated identical checks preserve adjudicated results.
+  const affected = new Set<string>();
+  for (const check of mergedChecks ?? []) {
+    const previous = existing?.checks?.find(c => c.text === check.text);
+    const before = previous?.reqs ?? [];
+    const after = check.reqs ?? [];
+    for (const id of [...before, ...after]) {
+      if (previous?.status !== check.status || before.includes(id) !== after.includes(id)) {
+        affected.add(id.trim().toUpperCase());
+      }
+    }
+  }
+  const derived = affected.size ? deriveCaseReqsFromChecks(mergedChecks ?? []) : null;
+  function mergeReqs(key: "verifiedReqs" | "failedReqs" | "partialReqs") {
+    if (!derived) return existing?.[key];
+    return [
+      ...(existing?.[key] ?? []).filter(id => !affected.has(id.trim().toUpperCase())),
+      ...derived[key].filter(id => affected.has(id)),
+    ];
+  }
 
   const hasExplicitReqFlags =
     params.verifiedReqs !== undefined ||
@@ -198,25 +231,19 @@ export function runRecordCaseCommand(params: {
           ]),
         ]
       : undefined
-    : derivedReqs?.hasReqBindings
-      ? derivedReqs.verifiedReqs
-      : existing?.verifiedReqs;
+    : mergeReqs("verifiedReqs");
 
   const mergedFailed = hasExplicitReqFlags
     ? params.failedReqs !== undefined
       ? splitCsvIds(params.failedReqs) ?? []
       : undefined
-    : derivedReqs?.hasReqBindings
-      ? derivedReqs.failedReqs
-      : existing?.failedReqs;
+    : mergeReqs("failedReqs");
 
   const mergedPartial = hasExplicitReqFlags
     ? params.partialReqs !== undefined
       ? splitCsvIds(params.partialReqs) ?? []
       : undefined
-    : derivedReqs?.hasReqBindings
-      ? derivedReqs.partialReqs
-      : existing?.partialReqs;
+    : mergeReqs("partialReqs");
 
   const dims = params.dimensions !== undefined
     ? splitCsvIds(params.dimensions)
@@ -224,6 +251,7 @@ export function runRecordCaseCommand(params: {
 
   const item: StoredCaseResult = {
     id: caseId,
+    ...(existing?.mappedReqs ? { mappedReqs: existing.mappedReqs } : {}),
     ...(params.title?.trim()
       ? { title: params.title.trim() }
       : existing?.title
@@ -272,6 +300,7 @@ export function runRecordCaseCommand(params: {
     round: params.round,
     filePath: saved.filePath,
     replaced: saved.replaced,
+    rederivedReqs: hasExplicitReqFlags ? [] : [...affected],
     totalRecordedCases: saved.file.cases.length,
     item,
     coreCoverage: review.coreCoverage,

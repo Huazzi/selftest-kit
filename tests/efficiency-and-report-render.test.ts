@@ -28,6 +28,31 @@ afterEach(() => {
   }
 });
 
+it("preserves confirmed REQs across metadata edits and audits exact rebinding", () => {
+  const cwd = makeTempDir();
+  runInit({ cwd, projectName: "coverage", blackbox: true });
+  const { runId } = runStartCommand({ cwd, slug: "coverage" });
+  const p = { cwd, runId, round: "R1", id: "SC-06" };
+  runRecordCaseCommand({ ...p, checks: ["scope=fail"], reqs: "REQ-07,REQ-41",
+    status: "partial", failedReqs: "REQ-07", partialReqs: "REQ-41" });
+  const updated = runRecordCaseCommand({ ...p, summary: "new" });
+  expect(updated.item).toMatchObject({ status: "部分覆盖", failedReqs: ["REQ-07"], partialReqs: ["REQ-41"] });
+  expect(updated.rederivedReqs).toEqual([]);
+  const added = runRecordCaseCommand({ ...p, checks: ["other=pass"], reqs: "REQ-99" });
+  expect(added.item.partialReqs).toEqual(["REQ-41"]);
+  const fix = { ...p, rebind: "scope", reqs: "REQ-07" };
+  expect(() => runRecordCaseCommand(fix)).toThrow(/binding-reason/);
+  const fixed = runRecordCaseCommand({ ...fix, bindingReason: "PRD" });
+  expect(fixed.rederivedReqs).toEqual(["REQ-41"]);
+  expect(fixed.item.partialReqs).toEqual([]);
+  const reread = runRecordCaseCommand({ ...p, title: "updated" }).item;
+  expect(reread.checks?.[0]?.bindingHistory?.[0]).toMatchObject({
+    before: ["REQ-07", "REQ-41"], after: ["REQ-07"], reason: "PRD",
+  });
+  expect(reread.verifiedReqs).toEqual(["REQ-99"]);
+  expect(reread.failedReqs).toEqual(["REQ-07"]);
+});
+
 it("invalidates stale SQL and audits exclusions, corrections and manual review", () => {
   const cwd = makeTempDir();
   runInit({ cwd, projectName: "ledger", blackbox: true });
