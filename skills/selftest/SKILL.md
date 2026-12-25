@@ -42,6 +42,8 @@ description: Use when a developer asks to run pre-QA local self-testing on a req
 - **执行完毕，汇总报告**：读 [stages/04-report.md](stages/04-report.md)。
 - **收尾（预期确认指引、清理 SQL、可选脚本沉淀）**：读 [stages/05-finalize.md](stages/05-finalize.md)。
 
+项目首次装配、配方复用和资产复核见 [阶段 0b](stages/00b-bootstrap.md)。默认关闭，不得以资产代替产品预期和本轮验收证据。
+
 ## 轮次判定速查
 
 - **新需求 / 已有旧功能首次自测**：运行 `selftest run start --slug <英文简称> --title "<需求名>" [--prd <prd路径>...] --json`，生成唯一 `runId` 与目录，开始 `R1`。

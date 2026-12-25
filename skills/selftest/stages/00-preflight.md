@@ -5,6 +5,7 @@
 ## 操作步骤
 
 1. 确认工作区配置存在（默认 `selftest/config.yaml`）。若不存在，提示用户先运行 `selftest init`（如无本地代码仓库测试既有旧功能，可运行 `selftest init --blackbox`）并填写 `env.frontend_base_url` / `env.api_base_url`。
+   - 项目已启用 `execution.assets.enabled` 或用户要求冷启动时，按 [阶段 0b](00b-bootstrap.md) 处理。阶段 0b 的装配只读本地输入，正式预检仍按以下步骤执行。
 2. **飞书 PRD 链接前置核验（Fail-Closed）**：
    - 若用户提供了飞书/Lark 文档链接，先将其传给预检：
      ```bash

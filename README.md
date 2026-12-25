@@ -7,6 +7,8 @@
 - **可选源码排查线索**：发现黑盒缺陷后，若配置了本地仓库，允许 Agent 附带源码排查线索加速研发定位；零仓库模式仅需 PRD + 测试服地址即可开测（非常适合回归已有/旧功能）。
 - **已有单测默认不进入主流程**（`backend.run_unit_tests: false`），保留只读数据库对账、写操作账本与 `cleanup-R<n>.sql` 自动生成。
 
+[P1b 本机项目资产](dev-plan/p1b-pilot.md) 支持离线装配、按需检索和跨轮复用。默认关闭，既有项目无需迁移。
+
 核心组成：
 - **Codex Skill（`skills/selftest/`）**：固化阶段 0–5 标准工作流、人工双闸门与安全红线。
 - **确定性 TypeScript CLI（`selftest`）**：把 `runId` 防碰撞、PRD 指纹追踪、清单黑盒门禁（`charter lint`）、单/双/零仓库分析、预期失效匹配（`invalidate_on.prd_sources` / `paths`）、`run.json` 原子登记、子表优先的 `WHERE id IN (...)` 清理 SQL 生成、脱敏扫描和多驱动横向对比固化为确定性脚本。
