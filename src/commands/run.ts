@@ -27,7 +27,7 @@ import {
   type RoundMetrics,
   StepPhaseSchema,
 } from "../core/schemas.js";
-import { categoryOf, detailedTiming, stepContext, type StepContext } from "../core/timing.js";
+import { categoryOf, detailedTiming, executionDiagnostics, shortActivity, stepContext, type StepContext } from "../core/timing.js";
 import {
   activityOverlap, activityNames,
   appendStepLog,
@@ -223,7 +223,17 @@ export function runPaceCommand(params: Parameters<typeof runStatusCommand>[0] & 
   });
   if (!pace) throw new CliError("Need a step log with valid timestamps", 1);
   const { coreCoverage, reqCoverage } = reviewCore(runDir, params.round);
-  return { ...pace, coreCoverage, reqCoverage };
+  const sealPath = join(runDir, "baseline-seal-" + round.round + ".json");
+  let sealedAt: string | undefined;
+  if (existsSync(sealPath)) {
+    try {
+      const seal = JSON.parse(readFileSync(sealPath, "utf8"));
+      if (seal.runId === runFile.runId && seal.round === round.round && typeof seal.sealedAt === "string") {
+        sealedAt = seal.sealedAt;
+      }
+    } catch { /* An incomplete manifest has no usable boundary. */ }
+  }
+  return { ...pace, coreCoverage, reqCoverage, diagnostics: executionDiagnostics(steps, sealedAt) };
 }
 
 export interface ResumeWorkItem {
@@ -591,7 +601,10 @@ export function runLogStepCommand(params: StepContext & {
     retry: Boolean(params.retry),
     ...(mergedNote ? { note: mergedNote } : {}),
   });
-  return { ...logged, overlap, dbRecovery: dbEvent ? dbRecovery(readStepLog(runDir, params.round)) : undefined };
+  const warning = shortActivity(logged.entry)
+    ? "Activity under 1s. Check begin/end bracket the actual work, including MCP calls. Never backfill estimates."
+    : undefined;
+  return { ...logged, warning, overlap, dbRecovery: dbEvent ? dbRecovery(readStepLog(runDir, params.round)) : undefined };
 }
 
 export function runAmendCommand(params: {

@@ -7,7 +7,7 @@ import { runExecCommand } from "../src/commands/exec.js";
 import { apiRequestCommand } from "../src/commands/api.js";
 import { activityOverlap, readStepLog, summarizeStepLog } from "../src/core/step-log.js";
 import { timingBlock } from "../src/core/timing-report.js";
-import { detailedTiming } from "../src/core/timing.js";
+import { detailedTiming, executionDiagnostics } from "../src/core/timing.js";
 import type { StepLogEntry } from "../src/core/schemas.js";
 
 const dirs: string[] = [];
@@ -165,4 +165,17 @@ it("warns and preserves the initial build when the next process detects drift",(
     expect(log).toHaveBeenCalledWith(expect.stringContaining("changed during"));
     expect(JSON.parse(readFileSync(file,"utf8"))).toHaveLength(2);
   } finally { log.mockRestore(); }
+});
+
+it("separates seal wall time from strict verification and unions only paired waits", () => {
+  const entries = [step(1,0,"start"),{...step(2,0.3,"data"),category:"data" as const,event:"end" as const},
+    step(4,1,"verify"), ...["a","b"].flatMap((operationId,i)=>[
+      {...step(5+i,0,"external"),operationId,event:"begin" as const},
+      {...step(8+i,3,"external"),operationId,event:"end" as const},
+    ]),step(11,1,"external")];
+  expect(executionDiagnostics(entries,ts(18))).toMatchObject({
+    firstVerifiedAt:ts(4),postVerifyWallSec:14,pairedExternalSec:4,shortActivities:{db:0,data:1},
+  });
+  expect(executionDiagnostics(entries,ts(6)).sealedAt).toBeUndefined();
+  expect(executionDiagnostics([...entries,step(19,0,"resume")],ts(18)).firstVerifiedAt).toBeUndefined();
 });

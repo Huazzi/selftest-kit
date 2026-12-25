@@ -79,6 +79,10 @@ function overlapMs(intervals: Interval[], start: number, end: number): number {
     sum + Math.max(0, Math.min(end, i.end) - Math.max(start, i.start)), 0);
 }
 
+export function windowOverlapMs(entries: StepLogEntry[], start: number, end: number) {
+  return overlapMs(mergeIntervals(entries.map(stepInterval)), start, end);
+}
+
 // The API logger timestamps requests at start, exec and log-step at completion.
 export function stepInterval({ ts, durationMs, kind }: StepLogEntry): Interval {
   const start = Date.parse(ts) - (kind === "api" ? 0 : durationMs);

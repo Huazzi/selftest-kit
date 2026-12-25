@@ -521,6 +521,7 @@ export function buildProgram(): Command {
             r.segments.length > 1 ? ` · total active: ${r.totalActiveSec.toFixed(1)}s (inter-segment wait: ${r.interSegmentWaitSec.toFixed(1)}s)` : ""
           } · unaccounted in log: ${r.timeline.unaccountedSec.toFixed(1)}s` +
           (r.dbRecovery ? `\n  [DB] ${r.dbRecovery.message}` : "") +
+          (r.diagnostics.postVerifyWallSec !== undefined ? "\n  Verify to seal (wall only): " + r.diagnostics.postVerifyWallSec + "s" : "") +
           (r.reqCoverage ? `\n  ${coverageText(r.reqCoverage)}` : "") +
           (r.coreCoverage?.warning ? `\n  [WARN] ${r.coreCoverage.warning}` : ""),
         g.json,
@@ -679,6 +680,7 @@ export function buildProgram(): Command {
         res,
         (r) =>
           `Logged [${r.entry.phase}] ${r.entry.ok ? "OK" : "FAIL"} (${r.entry.durationMs}ms) -> ${r.filePath}` +
+          (r.warning ? "\n  [WARN] " + r.warning : "") +
           (r.overlap?.commands ? `\n  [WARN] Automatic steps overlap ${r.overlap.overlapMs}ms, exclusive activity ${r.overlap.exclusiveMs}ms` : "") +
           (r.dbRecovery ? `\n  [DB] ${r.dbRecovery.message}` : ""),
         g.json,

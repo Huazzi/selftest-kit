@@ -1,5 +1,5 @@
 import { ActivityCategorySchema, type RoundMetrics, type StepCategory, type StepLogEntry } from "./schemas.js";
-import { computeRoundPace, stepInterval } from "./step-log.js";
+import { computeRoundPace, stepInterval, windowOverlapMs } from "./step-log.js";
 import { CliError } from "../utils/output.js";
 
 export interface StepContext {
@@ -169,4 +169,39 @@ export function detailedTiming(entries: StepLogEntry[], startedAt: string): Timi
     result.reportStageSec = summarizeWindows(reporting.filter(s => s.end > s.start), activities).netSec;
   }
   return result;
+}
+
+// These are diagnostics, never corrections to the recorded time.
+export function shortActivity(e: Pick<StepLogEntry, "event" | "category" | "durationMs">) {
+  return e.event === "end" && (e.category === "db" || e.category === "data") && e.durationMs < 1000;
+}
+
+export function executionDiagnostics(entries: StepLogEntry[], sealedAt?: string) {
+  const marker = entries.reduce((last,e,i) => e.kind === "cmd" && ["start", "resume"].includes(e.action) ? i : last, -1);
+  const segment = marker < 0 ? [] : entries.slice(marker);
+  const verified = segment.find(e => e.kind === "cmd" && e.action === "verify" && e.ok);
+  const firstVerifiedAt = verified?.ts;
+  const start = Date.parse(firstVerifiedAt ?? "");
+  const end = Date.parse(sealedAt ?? "");
+  const validSeal = Number.isFinite(end) && end >= start && segment.every(e => stepInterval(e).end <= end);
+  const archives = entries.flatMap(e => e.archive ? [e.archive] : []);
+  const proofs = archives.flatMap(a => a.proofs);
+  const waits = segment.filter(e => e.kind === "cmd" && e.action === "external" && e.event === "end" &&
+    segment.some(b => b.event === "begin" && b.action === "external" && b.operationId === e.operationId &&
+      Date.parse(b.ts) === stepInterval(e).start));
+  const short = segment.filter(shortActivity);
+  return {
+    firstVerifiedAt,
+    ...(validSeal && {
+      sealedAt, postVerifyWallSec: (end - start) / 1000,
+      pairedExternalSec: windowOverlapMs(waits, start, end) / 1000,
+    }),
+    shortActivities: { db: short.filter(e => e.category === "db").length, data: short.filter(e => e.category === "data").length },
+    ...(archives.length && {network: {
+      attempts: archives.length, noMatch: archives.filter(a => !a.proofs.length).length,
+      missing: archives.reduce((n,a) => n + a.missing, 0),
+      matched: proofs.length, saved: proofs.filter(p => p.file).length,
+      available: proofs.filter(p => p.bodyStatus === "available").length,
+    }}),
+  };
 }
