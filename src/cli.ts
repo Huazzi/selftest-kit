@@ -448,7 +448,7 @@ export function buildProgram(): Command {
             `Rounds: ${r.runFile.rounds
               .map((rd) => `${rd.round}(${rd.status}${rd.browserDriver ? `, ${rd.browserDriver}` : ""})`)
               .join(", ")}`,
-            `Registered records: ${r.runFile.records.length} | Unregistered: ${r.runFile.unregistered.length}`,
+            `Registered records: ${r.runFile.records.length} | Unregistered: ${r.runFile.unregistered.filter(u => !u.resolution).length}`,
           ].join("\n"),
         g.json,
       );
@@ -810,6 +810,7 @@ export function buildProgram(): Command {
   // --- exec ---
   program
     .command("exec")
+    .option("--write-table <table>", "Track a role act write before dispatch; requires --case and --wait-api")
     .option("--case <id>", "Timing case ID")
     .option("--worker <id>", "Timing attribution only")
     .option("--group <id>", "Timing group")
@@ -837,6 +838,7 @@ export function buildProgram(): Command {
         retry: Boolean(opts.retry),
         note: opts.note,
         commandArgs: cmdArgs,
+        writeTable: opts.writeTable,
         role: opts.role,
       });
       const receipt = execReceipt(res, g.json, opts.role);
@@ -881,6 +883,7 @@ export function buildProgram(): Command {
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .requiredOption("--table <table>", "Database table name")
+    .option("--resolve-entry <number>", "Reconcile a tracked write when registering its confirmed ID")
     .requiredOption("--record-id <id>", "Actual primary key value")
     .requiredOption("--case <caseId>", "Test case ID (e.g. TC-01)")
     .requiredOption("--created-by <source>", "Origin (e.g. api:POST /orders or cascade)")
@@ -896,6 +899,7 @@ export function buildProgram(): Command {
         round: opts.round,
         table: opts.table,
         recordId: opts.recordId,
+        resolveEntry: opts.resolveEntry === undefined ? undefined : Number(opts.resolveEntry),
         testCase: opts.case,
         createdBy: opts.createdBy,
         parent: opts.parent,
@@ -1027,7 +1031,7 @@ export function buildProgram(): Command {
         res,
         (r) =>
           [
-            `runId=${r.runId} round=${r.round}: ${r.records.length} registered, ${r.unregistered.length} unregistered`,
+            `runId=${r.runId} round=${r.round}: ${r.records.length} registered, ${r.unregistered.filter(u => !u.resolution).length} unresolved`,
             ...r.records.map(
               (rec) =>
                 `  [${rec.round}] ${rec.table}:${rec.id} (${rec.case}, ${rec.createdBy}${

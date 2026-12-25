@@ -93,6 +93,6 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
 
 export function formatBatchResult(r: Awaited<ReturnType<typeof apiBatchCommand>>): string {
   return r.results.map(step =>
-    [step.label, step.ok ? "OK" : "STOP · reconcile before resuming", step.httpStatus, step.ledger?.id, step.evidencePath].join(" ")
+    [step.label, step.ok ? "OK" : "STOP · reconcile before resuming", step.httpStatus, step.ledger?.id ?? step.ledger?.warning, step.evidencePath].join(" ")
   ).join("\n");
 }

@@ -306,10 +306,35 @@ export function saveLedger(runDir: string, file: RunFile, round: string) {
   saveRunFile(runDir, file);
 }
 
+// Persist intent before dispatch. A crash, timeout or lost response must
+// leave cleanup blocked, including when no network identifier was captured.
+export function beginWrite(runDir: string, round: string, table: string, testCase: string, createdBy: string) {
+  const file = loadRunFile(runDir);
+  if (!/^[a-zA-Z_][a-zA-Z0-9_$.]*$/.test(table) || !testCase.trim()) {
+    throw new CliError("Expected a table identifier and case for a tracked write.", 2);
+  }
+  const entries = file.unregistered.filter(u => u.round === round);
+  const pending = entries.findIndex(u => u.write && !u.resolution && u.table === table && u.case === testCase);
+  if (pending >= 0) throw new CliError(reconcileMessage(pending + 1), 2);
+  file.unregistered.push({
+    round, table, case: testCase, createdBy,
+    reason: "RECONCILE_REQUIRED: verify creation and register the actual ID. Do not replay.",
+    write: { startedAt: new Date().toISOString() },
+  });
+  saveLedger(runDir, file, round);
+  return entries.length + 1;
+}
+
+export function reconcileMessage(entry: number) {
+  return "RECONCILE_REQUIRED entry=" + entry +
+    ". Do not replay. Verify read-only, then record add --resolve-entry " + entry + " with the confirmed ID.";
+}
+
 export function addRecord(
   runsDir: string,
   runId: string,
   recordInput: RunRecord,
+  resolveEntry?: number,
 ): { runDir: string; record: RunRecord; totalRoundRecords: number } {
   const record = RunRecordSchema.parse(recordInput);
   const runDir = findRunDir(runsDir, runId);
@@ -332,10 +357,16 @@ export function addRecord(
       r.table === record.table &&
       r.id === record.id,
   );
-  if (!duplicate) {
-    runFile.records.push(record);
-    saveLedger(runDir, runFile, record.round);
+  if (resolveEntry !== undefined) {
+    const entry = runFile.unregistered.filter(u => u.round === record.round)[resolveEntry - 1];
+    if (!entry?.write || entry.resolution || entry.table !== record.table || entry.case !== record.case ||
+        (duplicate && duplicate.case !== record.case)) {
+      throw new CliError("Expected an unresolved tracked write for the same round, table and case.", 2);
+    }
+    entry.resolution = { at: new Date().toISOString(), reason: "Registered ID " + record.id };
   }
+  if (!duplicate) runFile.records.push(record);
+  if (!duplicate || resolveEntry !== undefined) saveLedger(runDir, runFile, record.round);
 
   const totalRoundRecords = runFile.records.filter(
     (r) => r.round === record.round,
@@ -566,7 +597,7 @@ export function compareRounds(
       stepSuccessRate: rate,
       authFailures: r.metrics?.authFailures ?? null,
       recordsCount: runFile.records.filter((rec) => rec.round === r.round).length,
-      unregisteredCount: runFile.unregistered.filter((u) => u.round === r.round)
+      unregisteredCount: runFile.unregistered.filter((u) => u.round === r.round && !u.resolution)
         .length,
       notes: r.metrics?.notes ?? "",
     };

@@ -5,6 +5,8 @@ import {
   type ServerResponse,
 } from "node:http";
 import { isMatchingVerifyRoute, observedRoutes } from "../src/core/role-browser.js";
+import { recordAddCommand } from "../src/commands/record.js";
+import { planCleanup } from "../src/core/cleanup-planner.js";
 import { runExecCommand } from "../src/commands/exec.js";
 import {
   existsSync,
@@ -15,7 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { apiRequestCommand } from "../src/commands/api.js";
 import { apiBatchCommand } from "../src/commands/api-batch.js";
@@ -278,6 +280,67 @@ it("stops on expired state, a business failure or a missing capture", async () =
     expect(result.results).toHaveLength(1);
     expect(result.ok).toBe(false);
     expect(loadRunFile(runDir).records).toHaveLength(failure === "capture" ? 1 : 0);
+  }
+});
+
+it("blocks replay and cleanup after a lost API body until the actual ID is registered", async () => {
+  const cwd = setupTempProject();
+  const { runId, runDir } = runStartCommand({ cwd, slug: "lost" });
+  const p = { cwd, runId, round: "R1", testCase: "SC-02" };
+  let sent = 0;
+  const send = () => apiRequestCommand({ ...p, pathOrUrl: "/create", method: "POST",
+    recordTable: "tasks", recordIdPath: "data.id", timeoutMs: 50,
+    fetchImpl: async (_, init) => {
+      sent++;
+      expect(loadRunFile(runDir).unregistered[0]?.write).toBeDefined();
+      return new Response(new ReadableStream({
+        start(controller) {
+          init!.signal!.addEventListener("abort", () => controller.error(new Error("timeout")));
+        },
+      }));
+    } });
+  await expect(send()).rejects.toThrow(/RECONCILE_REQUIRED entry=1/);
+  await expect(send()).rejects.toThrow(/Do not replay/);
+  expect(sent).toBe(1);
+  expect(planCleanup(loadRunFile(runDir), p.round).blocked).toBe(true);
+  const add = { ...p, table: "tasks", recordId: "8477", createdBy: "DB read", resolveEntry: 1 };
+  expect(() => recordAddCommand({ ...add, testCase: "SC-03" })).toThrow(/same round/);
+  recordAddCommand(add);
+  expect(planCleanup(loadRunFile(runDir), p.round)).toMatchObject({ blocked: false, totalRows: 1 });
+});
+
+it.skipIf(process.platform === "win32")("tracks a delayed browser write by exact ID, without another click", async () => {
+  const cwd = setupTempProject();
+  const { runId, runDir } = runStartCommand({ cwd, slug: "delayed" });
+  const p = { cwd, runId, round: "R1", role: "teacher_a", testCase: "SC-04" };
+  const original = process.env.PATH;
+  writeFileSync(join(cwd, "agent-browser"), `#!/usr/bin/env node
+const fs = require("fs");
+if (process.argv.includes("click")) fs.appendFileSync("clicks", "1");
+if (process.argv.includes("requests")) {
+  const requests = [{id:"old",url:"/publish",status:200}];
+  if (fs.existsSync("clicks")) requests.push({id:"42.1",url:"/publish",status:fs.existsSync("done")?201:0});
+  console.log(JSON.stringify({success:true,data:{requests}}));
+}`, { mode: 0o755 });
+  process.env.PATH = cwd + delimiter + original;
+  try {
+    const act = () => runExecCommand({ ...p, writeTable: "tasks",
+      commandArgs: ["agent-browser", "act", "click", "@e1", "--wait-api", "/publish", "--timeout-ms", "500"] });
+    expect(await act()).toMatchObject({ exitCode: 1,
+      write: { status: "RECONCILE_REQUIRED", entry: 1, requestIds: ["42.1"] } });
+    expect((await act()).entry.note).toContain("Do not replay");
+    const wait = () => runExecCommand({ ...p, commandArgs: ["agent-browser", "wait-ready",
+      "--wait-api", "/publish", "--request-id", "42.1", "--timeout-ms", "500"] });
+    expect((await wait()).exitCode).toBe(1);
+    writeFileSync(join(cwd, "done"), "1");
+    expect((await wait()).exitCode).toBe(0);
+    expect(readFileSync(join(cwd, "clicks"), "utf8")).toBe("1");
+    expect(loadRunFile(runDir).unregistered[0]?.write?.requestIds).toEqual(["42.1"]);
+    expect(planCleanup(loadRunFile(runDir), p.round).blocked).toBe(true);
+    recordAddCommand({ ...p, table: "tasks", recordId: "8477", createdBy: "UI", resolveEntry: 1 });
+    expect(loadRunFile(runDir).records).toHaveLength(1);
+  } finally {
+    process.env.PATH = original;
   }
 });
 

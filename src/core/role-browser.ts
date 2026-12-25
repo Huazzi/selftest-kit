@@ -129,6 +129,7 @@ export interface WaitReadyOptions {
   timeoutMs: number;
   sinceCount?: number;
   afterId?: string;
+  requestId?: string;
   allowHttpError?: boolean;
 }
 
@@ -138,6 +139,7 @@ export function parseWaitReadyArgs(args: string[]): WaitReadyOptions {
   let timeoutMs = 12000;
   let sinceCount: number | undefined;
   let afterId: string | undefined;
+  let requestId: string | undefined;
   let allowHttpError = false;
 
   for (let i = 1; i < args.length; i += 1) {
@@ -166,6 +168,8 @@ export function parseWaitReadyArgs(args: string[]): WaitReadyOptions {
       }
       sinceCount = parsed;
       i += 1;
+    } else if (token === "--request-id" && args[i + 1]) {
+      requestId = args[++i]!.trim();
     } else if (token === "--after-id" && args[i + 1]) {
       afterId = args[i + 1]!.trim();
       i += 1;
@@ -173,17 +177,21 @@ export function parseWaitReadyArgs(args: string[]): WaitReadyOptions {
       allowHttpError = true;
     } else {
       throw new CliError(
-        "Usage: agent-browser wait-ready [--text <visible text>] [--wait-api <pathSubstring>] [--since-count <n> | --after-id <reqId>] [--allow-http-error] [--timeout-ms <500..30000>]",
+        "Usage: agent-browser wait-ready [--text <visible text>] [--wait-api <pathSubstring>] [--since-count <n> | --after-id <reqId> | --request-id <reqId>] [--allow-http-error] [--timeout-ms <500..30000>]",
         2,
       );
     }
   }
-  return { textMarker, waitApis, timeoutMs, sinceCount, afterId, allowHttpError };
+  if (requestId !== undefined && (!requestId || waitApis.length !== 1 || sinceCount !== undefined || afterId !== undefined)) {
+    throw new CliError("--request-id requires exactly one --wait-api and no other baseline.", 2);
+  }
+  return { textMarker, waitApis, timeoutMs, sinceCount, afterId, allowHttpError, requestId };
 }
 
 export interface WaitApiEvaluation {
   missing: string[];
-  httpErrors: Array<{ pattern: string; status: number; url: string }>;
+  pending?: Array<{ pattern: string; id?: string }>;
+  httpErrors: Array<{ pattern: string; status: number; url: string; id?: string }>;
   matched: Array<{ pattern: string; status: number; url: string; id?: string }>;
 }
 
@@ -229,13 +237,16 @@ export function evaluateWaitApiRequests(
   options?: {
     sinceCount?: number;
     afterId?: string;
+    requestId?: string;
     seenIds?: Set<string>;
     allowHttpError?: boolean;
     expectHttp?: number;
   },
 ): WaitApiEvaluation {
   if (patterns.length === 0) return { missing: [], httpErrors: [], matched: [] };
-  const scoped = sliceRequestsSince(requests, options);
+  const scoped = options?.requestId
+    ? requests.filter(req => extractRequestId(req) === options.requestId)
+    : sliceRequestsSince(requests, options);
 
   const candidates: Array<{ url: string; lowerUrl: string; status: number; id?: string }> = [];
   for (const req of scoped) {
@@ -243,10 +254,8 @@ export function evaluateWaitApiRequests(
     const { url, resourceType, status } = req as Record<string, unknown>;
     if (typeof url !== "string" || !url) continue;
     if (resourceType && !/^(fetch|xhr)$/i.test(String(resourceType))) continue;
-    // Strict completion check: missing/null/<=0 status means still in-flight or unknown
-    if (status === undefined || status === null || status === "") continue;
+    // A later in-flight request must not be masked by an earlier completed one.
     const numStatus = Number(status);
-    if (!Number.isFinite(numStatus) || numStatus <= 0) continue;
     candidates.push({
       url,
       lowerUrl: url.toLowerCase(),
@@ -256,12 +265,13 @@ export function evaluateWaitApiRequests(
   }
 
   const missing: string[] = [];
-  const httpErrors: Array<{ pattern: string; status: number; url: string }> = [];
+  const pending: NonNullable<WaitApiEvaluation["pending"]> = [];
+  const httpErrors: WaitApiEvaluation["httpErrors"] = [];
   const matched: Array<{ pattern: string; status: number; url: string; id?: string }> = [];
 
   for (const pat of patterns) {
     const lowerPat = pat.toLowerCase();
-    // Pick the latest matching completed request in scope
+    // Pick the latest matching request in scope
     let latest: (typeof candidates)[number] | undefined;
     for (let i = candidates.length - 1; i >= 0; i -= 1) {
       if (candidates[i]!.lowerUrl.includes(lowerPat)) {
@@ -269,7 +279,8 @@ export function evaluateWaitApiRequests(
         break;
       }
     }
-    if (!latest) {
+    if (!latest || !Number.isFinite(latest.status) || latest.status <= 0) {
+      if (latest) pending.push({ pattern: pat, id: latest.id });
       missing.push(pat);
       continue;
     }
@@ -278,13 +289,13 @@ export function evaluateWaitApiRequests(
         ? latest.status !== options.expectHttp
         : !options?.allowHttpError && latest.status >= 400;
     if (statusFail) {
-      httpErrors.push({ pattern: pat, status: latest.status, url: latest.url });
+      httpErrors.push({ pattern: pat, status: latest.status, url: latest.url, id: latest.id });
     } else {
       matched.push({ pattern: pat, status: latest.status, url: latest.url, id: latest.id });
     }
   }
 
-  return { missing, httpErrors, matched };
+  return { missing, httpErrors, matched, ...(pending.length ? { pending } : {}) };
 }
 
 export function findMissingApiPatterns(
@@ -398,7 +409,8 @@ function sleepSyncMs(ms: number): void {
   Atomics.wait(arr, 0, 0, ms);
 }
 
-export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string, round: string, role: string, args: string[]) {
+export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string, round: string, role: string, args: string[],
+  beforeWrite?: () => void) {
   const cfg = loaded.config.browser.roles[role];
   if (!/^[\p{L}\p{N}_-]+$/u.test(role) || !cfg?.state_file) throw new CliError("Expected a configured role with state_file", 2);
   const state = resolvePathFromRepo(loaded.repoRoot, cfg.state_file);
@@ -457,7 +469,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
     }
   }
   if (args[0] === "wait-ready") {
-    const { textMarker, waitApis, timeoutMs, sinceCount, afterId, allowHttpError } =
+    const { textMarker, waitApis, timeoutMs, sinceCount, afterId, allowHttpError, requestId } =
       parseWaitReadyArgs(args);
     try {
       // Best-effort networkidle (pages with SSE/polling may time out; do not hard-fail)
@@ -476,6 +488,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
               evalRes = evaluateWaitApiRequests(data.data.requests, waitApis, {
                 sinceCount,
                 afterId,
+                requestId,
                 allowHttpError,
               });
               if (evalRes.missing.length === 0) break;
@@ -531,10 +544,15 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
   }
   if (args[0] === "act") {
     const opts = parseActArgs(args);
+    if (beforeWrite && opts.waitApis.length !== 1) {
+      throw new CliError("Tracked act requires exactly one --wait-api for the write endpoint.", 2);
+    }
+    const requestIds = new Set<string>();
     try {
       // 1. Capture network baseline before action (never clears history so `discover` stays intact)
       const beforeIds = new Set<string>();
       let beforeCount = 0;
+      let baselineReady = false;
       if (opts.waitApis.length > 0) {
         try {
           const preRaw = capture("--json", "network", "requests");
@@ -543,6 +561,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
             data?: { requests?: unknown[] };
           };
           if (preData.success && Array.isArray(preData.data?.requests)) {
+            baselineReady = true;
             beforeCount = preData.data.requests.length;
             for (const req of preData.data.requests) {
               const id = extractRequestId(req);
@@ -554,6 +573,8 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
         }
       }
 
+      if (beforeWrite && !baselineReady) throw new Error("No network baseline; write not dispatched");
+      beforeWrite?.();
       // 2. Execute the user action
       if (opts.verb === "fill") {
         capture("fill", opts.target, opts.value!);
@@ -584,6 +605,9 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
                 expectHttp: opts.expectHttp,
                 allowHttpError: opts.allowHttpError,
               });
+              for (const req of [...evalRes.matched, ...evalRes.httpErrors, ...(evalRes.pending ?? [])]) {
+                if (req.id && /^[\w.:-]{1,128}$/.test(req.id)) requestIds.add(req.id);
+              }
               if (evalRes.missing.length === 0) break;
             }
           } catch {
@@ -643,6 +667,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
       ].filter(Boolean);
       return {
         exitCode: 0,
+        requestIds: [...requestIds],
         note: `Act ready (${details.join("; ")})`,
         ...(snapshot !== undefined ? { output: snapshot } : {}),
       };
@@ -650,7 +675,8 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
       const detail = err instanceof Error ? err.message : String(err);
       return {
         exitCode: 1,
-        note: `act ${opts.verb} failed (${detail}). Re-snapshot before interacting.`,
+        requestIds: [...requestIds],
+        note: `act ${opts.verb} failed (${detail}).` + (beforeWrite ? "" : " Re-snapshot before interacting."),
       };
     }
   }

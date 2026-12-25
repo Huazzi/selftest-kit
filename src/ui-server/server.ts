@@ -833,7 +833,7 @@ export function createUiServer(options: UiServerOptions): {
             latestConclusionDetail: conclusion.detail,
             roundsCount: rf.rounds.length,
             recordsCount: rf.records.length,
-            unregisteredCount: rf.unregistered.length,
+            unregisteredCount: rf.unregistered.filter(u => !u.resolution).length,
             drivers: rf.rounds
               .map((r) => r.metrics?.browserDriver ?? r.browserDriver)
               .filter((d): d is NonNullable<typeof d> => Boolean(d)),

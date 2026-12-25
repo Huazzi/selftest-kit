@@ -325,6 +325,10 @@ export const UnregisteredRecordSchema = z.object({
   createdBy: z.string().min(1),
   reason: z.string().min(1),
   hint: z.string().optional(),
+  write: z.object({
+    startedAt: z.string(),
+    requestIds: z.array(z.string()).optional(),
+  }).optional(),
   resolution: z.object({ at: z.string(), reason: z.string().trim().min(1) }).optional(),
 });
 export type UnregisteredRecord = z.infer<typeof UnregisteredRecordSchema>;

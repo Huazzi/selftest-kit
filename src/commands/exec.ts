@@ -3,7 +3,7 @@ import { categoryOf, stepContext, type StepContext } from "../core/timing.js";
 import { join } from "node:path";
 import { loadConfig } from "../core/config.js";
 import { runRoleBrowser } from "../core/role-browser.js";
-import { findRunDir, loadRunFile } from "../core/run-store.js";
+import { beginWrite, findRunDir, loadRunFile, reconcileMessage, saveRunFile } from "../core/run-store.js";
 import {
   type BrowserDriver,
   BrowserDriverSchema,
@@ -41,6 +41,7 @@ export interface ExecCommandResult {
   logFile: string;
   entry: StepLogEntry;
   pace?: PaceHint;
+  write?: { entry: number; requestIds: string[]; status: "RECONCILE_REQUIRED" };
   routes?: string[];
   output?: string;
 }
@@ -79,6 +80,7 @@ export async function runExecCommand(params: StepContext & {
   role?: string;
   retry?: boolean;
   note?: string;
+  writeTable?: string;
   commandArgs: string[];
 }): Promise<ExecCommandResult> {
   if (params.commandArgs.length === 0) {
@@ -136,9 +138,16 @@ export async function runExecCommand(params: StepContext & {
   }
   const detailed = !!loaded.config.execution?.metrics?.detailed_timing;
   const context = detailed ? stepContext(params, categoryOf({ phase, action: cmd! })) : undefined;
+  if (params.writeTable !== undefined && (!params.writeTable || !params.role || !params.testCase || args[0] !== "act")) {
+    throw new CliError("--write-table requires --role, --case and agent-browser act.", 2);
+  }
+  let writeEntry: number | undefined;
+  const beforeWrite = params.writeTable ? () => {
+    writeEntry = beginWrite(runDir, params.round, params.writeTable!, params.testCase!, "act:" + params.role);
+  } : undefined;
   const startedMs = Date.now();
   const outcome = params.role !== undefined
-    ? await runRoleBrowser(loaded, params.cwd, runFile.runId, params.round, params.role, args)
+    ? await runRoleBrowser(loaded, params.cwd, runFile.runId, params.round, params.role, args, beforeWrite)
     : await (async () => {
         const child = await runForwarded(cmd!, args, params.cwd, detailed);
         return { bytes: child.bytes, exitCode: child.status ?? 1, note: child.error && "spawn error: " + child.error.message };
@@ -146,7 +155,17 @@ export async function runExecCommand(params: StepContext & {
   const durationMs = Math.max(0, Date.now() - startedMs);
   const { exitCode } = outcome;
   const ok = exitCode === 0;
-  const note = [params.note, outcome.note].filter(Boolean).join(" · ");
+  let write: ExecCommandResult["write"];
+  if (writeEntry !== undefined) {
+    const requestIds = "requestIds" in outcome && Array.isArray(outcome.requestIds) ? outcome.requestIds : [];
+    write = { entry: writeEntry, requestIds, status: "RECONCILE_REQUIRED" };
+    const updated = loadRunFile(runDir);
+    const pending = updated.unregistered.filter(u => u.round === params.round)[writeEntry - 1]!;
+    pending.write!.requestIds = requestIds;
+    saveRunFile(runDir, updated);
+  }
+  const note = [params.note, outcome.note, write && reconcileMessage(write.entry),
+    write?.requestIds.length && "requestIds=" + write.requestIds.join(",")].filter(Boolean).join(" · ");
 
   const actionText = params.role
     ? sanitizeActionText(["agent-browser", "[" + params.role + "]", ...args])
@@ -189,6 +208,7 @@ export async function runExecCommand(params: StepContext & {
 
   const result: ExecCommandResult = {
     exitCode,
+    ...(write ? { write } : {}),
     logFile: stepLogPath(runDir, params.round),
     entry,
     ...("routes" in outcome && Array.isArray(outcome.routes) ? { routes: outcome.routes } : {}),

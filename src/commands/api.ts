@@ -18,7 +18,7 @@ import {
   saveRoundVars,
 } from "../core/api-client.js";
 import { loadConfig } from "../core/config.js";
-import { addRecord, findRunDir, loadRunFile } from "../core/run-store.js";
+import { addRecord, beginWrite, reconcileMessage, findRunDir, loadRunFile } from "../core/run-store.js";
 import { stepContext, categoryOf, type StepContext } from "../core/timing.js";
 import { type StepLogEntry, StepPhaseSchema } from "../core/schemas.js";
 import {
@@ -309,6 +309,16 @@ export async function apiRequestCommand(
     { ...params, testCase: params.testCase ?? params.batchCase },
     params.fixtureBody ? "data" : categoryOf({ kind: "api", phase: StepPhaseSchema.parse(params.phase ?? "exec"), action: method }),
   ) : undefined;
+  if (params.recordTable !== undefined || params.recordIdPath !== undefined) {
+    if (!runDir || !params.recordTable || !params.recordIdPath?.trim()) {
+      throw new CliError("Tracking requires --run, --round, --record-table and --record-id-path.", 2);
+    }
+  }
+  const captureSpecs = parseCaptureSpecs(params.capture);
+  const writeCase = params.testCase || params.batchCase || params.label || "API";
+  const writeEntry = params.recordTable
+    ? beginWrite(runDir!, params.round!, params.recordTable, writeCase, `api:${method} ${targetUrl.pathname}`)
+    : undefined;
   const timeoutMs = params.timeoutMs ?? 15000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -317,6 +327,7 @@ export async function apiRequestCommand(
   const startedAt = new Date().toISOString();
   const startMs = Date.now();
   let res: Response;
+  let rawResponseText: string;
   try {
     res = await fetchFn(targetUrl.toString(), {
       method,
@@ -327,10 +338,11 @@ export async function apiRequestCommand(
       redirect: "manual",
       signal: controller.signal,
     });
+    rawResponseText = await res.text();
   } catch (err) {
     const durationMs = Math.max(0, Date.now() - startMs);
     const failure = new CliError(
-      `API request failed (${method} ${targetUrl.toString()}): ${
+      writeEntry ? reconcileMessage(writeEntry) : `API request failed (${method} ${targetUrl.toString()}): ${
         err instanceof Error ? err.message : String(err)
       }`,
       1,
@@ -347,7 +359,7 @@ export async function apiRequestCommand(
         ok: false,
         durationMs,
         retry: false,
-        note: `network error: ${err instanceof Error ? err.message : String(err)}`,
+        note: writeEntry ? reconcileMessage(writeEntry) : `network error: ${err instanceof Error ? err.message : String(err)}`,
       });
     }
     throw failure;
@@ -356,7 +368,6 @@ export async function apiRequestCommand(
   }
 
   const durationMs = Math.max(0, Date.now() - startMs);
-  const rawResponseText = await res.text();
   let rawJsonBody: unknown = undefined;
   let isJson = false;
   if (rawResponseText.trim().length > 0) {
@@ -418,11 +429,51 @@ export async function apiRequestCommand(
   }
   const assertionsPassed = assertions.every((a) => a.passed);
 
+  // Optional automatic write-operation ledger registration
+  let ledger: ApiRequestCommandResult["ledger"];
+  if (params.recordTable && params.recordIdPath) {
+    if (!params.runId || !params.round) {
+      throw new CliError(
+        "--record-table requires --run <runId> and --round <round>.",
+        2,
+      );
+    }
+    const extractedId = isJson
+      ? getJsonPath(rawJsonBody, params.recordIdPath)
+      : undefined;
+    if (
+      !sessionExpired && res.status >= 200 && res.status < 300 && assertionsPassed && !detectBizFailureSignal(rawJsonBody) &&
+      (typeof extractedId === "string" || typeof extractedId === "number") &&
+      String(extractedId).trim() !== ""
+    ) {
+      const recordId = String(extractedId);
+      addRecord(runsDir, params.runId, {
+        round: params.round,
+        table: params.recordTable,
+        id: recordId,
+        case: writeCase,
+        createdBy: `api:${method} ${targetUrl.pathname}`,
+        parent: interp(params.recordParent) ?? null,
+        marker: interp(params.recordMarker) ?? null,
+      }, writeEntry);
+      ledger = {
+        registered: true,
+        table: params.recordTable,
+        id: recordId,
+      };
+    } else {
+      ledger = {
+        registered: false,
+        table: params.recordTable,
+        warning: reconcileMessage(writeEntry!),
+      };
+    }
+  }
+
   // Variable capture (against raw JSON BEFORE redaction/compaction; stored in private <workspaceRoot>/.vars/)
-  const captureSpecs = parseCaptureSpecs(params.capture);
   const capturedUpdates: Record<string, string> = {};
   const capturedKeys: string[] = [];
-  if (captureSpecs.length > 0 && isJson && !sessionExpired && assertionsPassed) {
+  if (captureSpecs.length > 0 && isJson && !sessionExpired && assertionsPassed && ledger?.registered !== false) {
     for (const spec of captureSpecs) {
       const val = getJsonPath(rawJsonBody, spec.path);
       if (val !== undefined && val !== null) {
@@ -438,47 +489,6 @@ export async function apiRequestCommand(
         params.round,
         capturedUpdates,
       );
-    }
-  }
-
-  // Optional automatic write-operation ledger registration
-  let ledger: ApiRequestCommandResult["ledger"];
-  if (params.recordTable && params.recordIdPath) {
-    if (!params.runId || !params.round) {
-      throw new CliError(
-        "--record-table requires --run <runId> and --round <round>.",
-        2,
-      );
-    }
-    const extractedId = isJson
-      ? getJsonPath(rawJsonBody, params.recordIdPath)
-      : undefined;
-    if (
-      !sessionExpired && res.status >= 200 && res.status < 300 && (!params.fixtureBody || assertionsPassed) &&
-      (typeof extractedId === "string" || typeof extractedId === "number") &&
-      String(extractedId).trim() !== ""
-    ) {
-      const recordId = String(extractedId);
-      addRecord(runsDir, params.runId, {
-        round: params.round,
-        table: params.recordTable,
-        id: recordId,
-        case: params.testCase || params.label || "API",
-        createdBy: `api:${method} ${targetUrl.pathname}`,
-        parent: interp(params.recordParent) ?? null,
-        marker: interp(params.recordMarker) ?? null,
-      });
-      ledger = {
-        registered: true,
-        table: params.recordTable,
-        id: recordId,
-      };
-    } else if (res.status >= 200 && res.status < 300) {
-      ledger = {
-        registered: false,
-        table: params.recordTable,
-        warning: `Creation or ID at "${params.recordIdPath}" not confirmed. Verify via DBHub or log with "selftest record unregistered".`,
-      };
     }
   }
 
@@ -586,7 +596,7 @@ export async function apiRequestCommand(
     atomicWriteFile(evidencePath, `${JSON.stringify(evidenceObj, null, 2)}\n`);
   }
 
-  const ok = !sessionExpired && assertionsPassed &&
+  const ok = !sessionExpired && assertionsPassed && ledger?.registered !== false &&
     (!params.fixtureBody || (ledger?.registered === true && capturedKeys.length === captureSpecs.length));
 
   // Record in step-log with kind="api" (does not pollute UI step counts!)

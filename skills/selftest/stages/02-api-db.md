@@ -79,6 +79,8 @@
 - 若返回 `sessionExpired: true`，暂停对应会话，按阶段 0 已授权范围恢复并重验，失败再请用户刷新对应角色登录态。
 
 ### 3. 写操作实时登记与后台 DB 只读对账（严禁攒到最后）
+写入前核对共享对象及统计前态。声明 `--record-table` 和 `--record-id-path` 的新建请求会预登记意图，成功取得主键后自动核销。超时、缺少主键或结果不确定时保留 RECONCILE_REQUIRED，立即停止后续依赖写入，禁止重发。用本次业务标记只读核查，确认本次新增后以同一轮、表、场景执行 `record add` 并追加 `--resolve-entry <序号>`。序号来自回执或 `record list --round R1 --run <id> --json` 的 unregistered 原顺序（从 1 开始）。不得跳过待核对记录或删除旧行。
+
 1. 主记录推荐通过 `selftest api request` 的 `--record-table` + `--record-id-path` 在写入成功当场自动登记；未自动登记的，拿到主记录 ID 后立刻调用：
    ```bash
    selftest record add \

@@ -19,6 +19,7 @@ export function recordAddCommand(params: {
   round: string;
   table: string;
   recordId: string;
+  resolveEntry?: number;
   testCase: string;
   createdBy: string;
   parent?: string;
@@ -38,7 +39,7 @@ export function recordAddCommand(params: {
     createdBy: params.createdBy,
     parent: params.parent ?? null,
     marker: params.marker ?? null,
-  });
+  }, params.resolveEntry);
 }
 
 export interface BatchRecordInputItem {
