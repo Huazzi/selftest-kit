@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { apiRequestCommand } from "../src/commands/api.js";
 import { runInit } from "../src/commands/init.js";
-import { networkReceipt } from "../src/core/receipt.js";
+import { briefBody, networkReceipt } from "../src/core/receipt.js";
 
 it("keeps full redacted evidence independent of the projected API receipt and assertions", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "brief-"));
@@ -34,4 +34,13 @@ it("removes network headers and queries and keeps precise IDs and row order", ()
   expect(result.summary).toMatchObject({ request: { start: 2 }, body: { items: [["999999999999999999"],[3]] } });
   expect(result.evidence).toMatchObject({ request: { start: 2 } });
   expect(networkReceipt({ requests: [item] }, {}).summary).toMatchObject({ count: 1, latest: [{id: "1.2"}] });
+});
+
+it("distinguishes absent projected fields from null only in shown rows", () => {
+  const opts = { rows: "list", fields: ["v", "obj.t"], maxItems: 3 };
+  const result = briefBody({ list: [{ v: null }, { obj: { t: false } }, { v: 0 }, {}] }, opts);
+  expect(result).toMatchObject({ count: 4, shown: 3, items: [[null,null],[null,false],[0,null]],
+    missingFields: { v: [1], "obj.t": [0,2] } });
+  expect(briefBody({ list: [{ v: null, obj: { t: null } }] }, opts)).not.toHaveProperty("missingFields");
+  expect(briefBody({}, opts)).toMatchObject({ missingArray: "list" });
 });

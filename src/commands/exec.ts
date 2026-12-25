@@ -147,7 +147,7 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
   }
   checkBrief(params, !!params.role && !!params.label && /^[\w-][\w.-]*$/.test(params.label));
   const brief = params.brief ? { ...params, file: join(runDir, "evidence", params.round, params.label + ".json") } : undefined;
-  if (brief && existsSync(brief.file)) throw new CliError("Duplicate network evidence label.", 2);
+  if (brief && existsSync(brief.file)) throw new CliError("Duplicate browser evidence label.", 2);
   let writeEntry: number | undefined;
   const beforeWrite = params.writeTable ? () => {
     writeEntry = beginWrite(runDir, params.round, params.writeTable!, params.testCase!, "act:" + params.role);

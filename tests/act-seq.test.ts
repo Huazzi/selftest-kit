@@ -2,6 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { runExecCommand } from "../src/commands/exec.js";
 import { actSequence } from "../src/commands/act-seq.js";
 import { runStartCommand } from "../src/commands/run.js";
 import { readStepLog } from "../src/core/step-log.js";
@@ -40,7 +41,7 @@ function setup(steps: unknown[], page = "ok") {
     if (cmd === "get" && op === "count") return page === "ambiguous" ? "2" : "1";
     if (cmd === "snapshot") return '- button "secret" [ref=e1]';
   });
-  return { runDir, execute: () => actSequence({ cwd, configPath, runId, round: "R1", role: "student",
+  return { runId, runDir, configPath, execute: () => actSequence({ cwd, configPath, runId, round: "R1", role: "student",
     params: ["name=demo"], testCase: "SC-01", file, json: true }) };
 }
 
@@ -77,4 +78,24 @@ it("uses one bounded receipt, with individual timings and no input values", asyn
   const bytes = Buffer.byteLength(JSON.stringify(result, null, 2)) + 1;
   expect(bytes).toBeLessThan(2048);
   expect(log.filter(e => e.outputBytes).map(e => e.outputBytes)).toEqual([bytes]);
+});
+
+it("records structured browser counts only on confirmed success", async () => {
+  const { runId, runDir, configPath } = setup([]);
+  const query = (cmd: string) => runExecCommand({ cwd, configPath, runId, round: "R1",
+    role: "student", brief: true, label: cmd, commandArgs: ["agent-browser", cmd] });
+  const proof = (cmd: string) => readFileSync(join(runDir, "evidence", "R1", cmd + ".json"), "utf8");
+  for (const raw of ["", '{"success":false,"data":{"errors":[]}}', '{"success":true,"data":{}}']) {
+    browser.mockReturnValueOnce(raw);
+    await expect(query("errors")).rejects.toThrow();
+    expect(() => proof("errors")).toThrow();
+  }
+  browser.mockReturnValueOnce('{"success":true,"data":{"errors":[]}}');
+  await query("errors");
+  expect(JSON.parse(proof("errors"))).toMatchObject({ command: "agent-browser errors", exitCode: 0, count: 0 });
+  await expect(query("errors")).rejects.toThrow(/Duplicate/);
+  browser.mockReturnValueOnce('{"success":true,"data":{"messages":["secret"]}}');
+  await query("console");
+  expect(JSON.parse(proof("console")).count).toBe(1);
+  expect(proof("console")).not.toContain("secret");
 });

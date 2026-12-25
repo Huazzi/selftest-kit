@@ -462,11 +462,25 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
   }
   if (brief) {
     const command = args.filter(s => s !== "--json");
+    if (command.length === 1 && (command[0] === "errors" || command[0] === "console")) {
+      if (brief.rows || brief.pick?.length || brief.requestPick?.length || brief.maxItems !== undefined) {
+        throw new CliError("Browser health counts do not support projections.", 2);
+      }
+      const raw = capture("--json", command[0]);
+      const result = JSON.parse(raw);
+      const rows = result?.data?.[command[0] === "errors" ? "errors" : "messages"];
+      if (result?.success !== true || !Array.isArray(rows)) throw new CliError("Browser health query failed.", 1);
+      // Free-form console text can contain credentials. Only attest the count.
+      const evidence = { command: "agent-browser " + command[0], role, timestamp: new Date().toISOString(),
+        exitCode: 0, jsonBytes: Buffer.byteLength(raw), count: rows.length };
+      atomicWriteFile(brief.file, JSON.stringify(evidence, null, 2) + "\n", 0o600);
+      return { exitCode: 0, output: JSON.stringify({ ...evidence, evidencePath: brief.file }) };
+    }
     if (command[0] !== "network" || !(
         (command[1] === "request" && command.length === 3 && /^[\w.:]+[\w.:-]*$/.test(command[2]!)) ||
         (command[1] === "requests" && command.slice(2).length % 2 === 0 &&
           command.slice(2).every((v, i) => i % 2 ? !v.startsWith("--") : ["--filter","--method","--status","--type"].includes(v))))) {
-      throw new CliError("--brief supports only network request <id> or network requests with read filters.", 2);
+      throw new CliError("--brief supports errors, console, network request <id> or network requests with read filters.", 2);
     }
     const result = JSON.parse(capture("--json", ...command));
     if (!result.success) throw new CliError("Network capture failed.", 1);

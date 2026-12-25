@@ -25,9 +25,18 @@ export function briefBody(body: unknown, opts: BriefOptions) {
   if (opts.rows && opts.fields) {
     const rows = getJsonPath(body, opts.rows);
     if (!Array.isArray(rows)) return { data, missingArray: opts.rows };
-    const items = rows.slice(0, opts.maxItems ?? 20).map(row =>
-      opts.fields!.map(key => getJsonPath(row, key) ?? null));
-    return { data, path: opts.rows, count: rows.length, shown: items.length, fields: opts.fields, items };
+    const missing = new Map<string, number[]>();
+    const items = rows.slice(0, opts.maxItems ?? 20).map((row, index) =>
+      opts.fields!.map(key => {
+        const value = getJsonPath(row, key);
+        if (value === undefined) {
+          if (!missing.has(key)) missing.set(key, []);
+          missing.get(key)!.push(index);
+        }
+        return value ?? null;
+      }));
+    return { data, path: opts.rows, count: rows.length, shown: items.length, fields: opts.fields, items,
+      ...(missing.size ? { missingFields: Object.fromEntries(missing) } : {}) };
   }
   if (opts.pick?.length) return data;
   return Array.isArray(body) ? { count: body.length } :
