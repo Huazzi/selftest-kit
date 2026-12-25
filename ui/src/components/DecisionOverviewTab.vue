@@ -1,188 +1,193 @@
 <template>
-  <div class="stack-gap">
-    <!-- Top View Mode Bar -->
-    <div class="overview-bar">
-      <div class="overview-bar-left">
-        <span class="badge accent mono">{{ detail.reportFileName }}</span>
-        <span v-if="detail.detailsFileName" class="badge">双文件结构（简短主报告 + 执行明细）</span>
-        <span v-else class="badge">单文件报告</span>
-      </div>
-      <div class="overview-bar-right">
+  <div class="overview-stack">
+    <!-- Compact Mode Switcher -->
+    <div class="overview-top">
+      <div class="overview-meta mono">
+        <span>{{ detail.reportFileName }}</span>
+        <span v-if="detail.detailsFileName" class="sep">·</span>
         <button
           v-if="detail.detailsFileName"
           type="button"
-          class="btn btn-sm"
+          class="inline-link"
           @click="emit('go-details')"
         >
-          查看完整执行明细 →
+          查看执行明细
         </button>
-        <div v-if="sr.hasStructuredFormat" class="view-toggle">
-          <button
-            type="button"
-            class="vt-btn"
-            :class="{ active: viewMode === 'structured' }"
-            @click="viewMode = 'structured'"
-          >
-            决策视图
-          </button>
-          <button
-            type="button"
-            class="vt-btn"
-            :class="{ active: viewMode === 'markdown' }"
-            @click="viewMode = 'markdown'"
-          >
-            Markdown 原文
-          </button>
-        </div>
+      </div>
+
+      <div
+        v-if="sr.hasStructuredFormat"
+        class="segmented"
+        role="group"
+        aria-label="阅读模式"
+      >
+        <button
+          type="button"
+          class="segmented-item"
+          :aria-pressed="viewMode === 'structured'"
+          @click="viewMode = 'structured'"
+        >
+          决策视图
+        </button>
+        <button
+          type="button"
+          class="segmented-item"
+          :aria-pressed="viewMode === 'markdown'"
+          @click="viewMode = 'markdown'"
+        >
+          Markdown 原文
+        </button>
       </div>
     </div>
 
-    <!-- Structured Decision Overview (Default when modern 5-block report is detected) -->
+    <!-- Structured Decision View -->
     <template v-if="sr.hasStructuredFormat && viewMode === 'structured'">
-      <!-- 1. Conclusion Summary + Cross-Round Changes -->
-      <section class="panel section-card">
-        <div class="section-head">
-          <h2>1. 结论摘要</h2>
-          <div class="head-actions">
+      <!-- Cross-round table (R2+) -->
+      <section v-if="sr.crossRoundTable" class="ov-sec">
+        <h2 class="sec-h2">跨轮次变化</h2>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th v-for="(h, i) in sr.crossRoundTable.headers" :key="i">{{ h }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(row, rIdx) in sr.crossRoundTable.rows" :key="rIdx">
+                <td v-for="(cell, cIdx) in row" :key="cIdx">
+                  <span v-html="renderInlineMd(cell)" @click="onMarkdownClick"></span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Defects -->
+      <section class="ov-sec">
+        <div class="sec-head">
+          <h2 class="sec-h2">发现的问题</h2>
+          <div
+            v-if="defects.length > 1"
+            class="segmented"
+            role="group"
+            aria-label="按严重度筛选"
+          >
             <button
-              v-if="detail.coverageRows.length > 0"
               type="button"
-              class="btn btn-sm btn-ghost"
-              @click="emit('go-details')"
+              class="segmented-item"
+              :aria-pressed="sevFilter === 'all'"
+              @click="sevFilter = 'all'"
             >
-              进入完整覆盖矩阵 ({{ detail.coverageCounts.total }}) →
+              全部 {{ defects.length }}
+            </button>
+            <button
+              v-if="p1Count > 0"
+              type="button"
+              class="segmented-item"
+              :aria-pressed="sevFilter === 'P1'"
+              @click="sevFilter = 'P1'"
+            >
+              P1 · {{ p1Count }}
+            </button>
+            <button
+              v-if="p2Count > 0"
+              type="button"
+              class="segmented-item"
+              :aria-pressed="sevFilter === 'P2'"
+              @click="sevFilter = 'P2'"
+            >
+              P2 · {{ p2Count }}
+            </button>
+            <button
+              v-if="p3Count > 0"
+              type="button"
+              class="segmented-item"
+              :aria-pressed="sevFilter === 'P3'"
+              @click="sevFilter = 'P3'"
+            >
+              P3 · {{ p3Count }}
             </button>
           </div>
         </div>
 
-        <div
-          v-if="sr.summaryProseMarkdown"
-          class="md-body"
-          v-html="renderMd(sr.summaryProseMarkdown)"
-          @click="onMarkdownClick"
-        ></div>
-
-        <!-- Cross-round change table (R2+) -->
-        <div v-if="sr.crossRoundTable" class="subsection">
-          <h3 class="sub-heading">跨轮次变化</h3>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th v-for="(h, i) in sr.crossRoundTable.headers" :key="i">{{ h }}</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(row, rIdx) in sr.crossRoundTable.rows" :key="rIdx">
-                  <td v-for="(cell, cIdx) in row" :key="cIdx">
-                    <span
-                      class="md-inline"
-                      v-html="renderInlineMd(cell)"
-                      @click="onMarkdownClick"
-                    ></span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <!-- 2. Actionable Defects & Environment Issues -->
-      <section
-        v-if="sr.defects.length > 0 || sr.envIssuesMarkdown"
-        class="panel section-card"
-      >
-        <div class="section-head">
-          <div class="head-title-group">
-            <h2>2. 待处理问题</h2>
-            <span
-              class="badge"
-              :class="sr.defects.length > 0 ? 'fail' : 'pass'"
-            >
-              产品缺陷 {{ sr.defects.length }} 个
-            </span>
-          </div>
-          <span class="field-hint">
-            产品缺陷与测试环境问题已隔离；点击「复制给 Agent」可直接用于定位与修复
-          </span>
+        <div v-if="defects.length === 0" class="zero-defects">
+          本轮未确认违反 PRD 或已确认预期的独立产品缺陷。
         </div>
 
-        <div v-if="sr.defects.length === 0" class="empty-inline">
-          本轮未确认独立产品缺陷。
-        </div>
-
-        <!-- Product Defect Cards -->
         <div v-else class="defect-list">
           <article
-            v-for="defect in sr.defects"
-            :key="defect.id + defect.title"
-            class="defect-card"
+            v-for="d in filteredDefects"
+            :key="d.id + d.title"
+            class="defect-entry"
+            :data-sev="d.severity === 'P0' ? 'P1' : d.severity"
           >
-            <header class="defect-card-head">
-              <div class="defect-head-left">
-                <span class="badge fail mono">{{ defect.id }}</span>
-                <span
-                  v-if="defect.severity"
-                  class="badge"
-                  :class="severityTone(defect.severity)"
-                >
-                  {{ defect.severity }}
-                </span>
-                <h3 class="defect-title">{{ defect.title }}</h3>
+            <div class="defect-row-top">
+              <div class="defect-title-wrap">
+                <span :class="sevTextClass(d.severity)">{{ sevLabel(d.severity) }}</span>
+                <span class="defect-code mono">{{ d.id }}</span>
+                <h3 class="defect-h3">{{ d.title }}</h3>
               </div>
               <button
                 type="button"
-                class="btn btn-sm"
-                @click="copyDefectForAgent(defect)"
+                class="btn-accent-text"
+                @click="copyLocalPrompt(d)"
               >
-                复制给 Agent 修 Bug
+                复制本机修复 Prompt
               </button>
-            </header>
+            </div>
 
-            <dl v-if="defect.fields.length > 0" class="defect-dl">
-              <template v-for="(f, idx) in defect.fields" :key="idx">
-                <div v-if="!/^核心证据$/.test(f.label)" class="defect-row">
-                  <dt>{{ f.label }}</dt>
-                  <dd
-                    class="md-body defect-dd"
-                    v-html="renderMd(f.valueMarkdown)"
-                    @click="onMarkdownClick"
-                  ></dd>
-                </div>
-              </template>
-            </dl>
-            <div
-              v-else
-              class="md-body"
-              v-html="renderMd(defect.rawMarkdown)"
-              @click="onMarkdownClick"
-            ></div>
+            <p v-if="defectMetaText(d)" class="defect-sub">
+              {{ defectMetaText(d) }}
+            </p>
 
-            <footer v-if="defect.evidenceLinks.length > 0" class="defect-ev-bar">
-              <span class="defect-ev-label">核心证据：</span>
-              <div class="ev-link-list">
-                <button
-                  v-for="(link, lIdx) in defect.evidenceLinks"
-                  :key="lIdx"
-                  type="button"
-                  class="ev-link-btn mono"
-                  :title="link.target"
-                  @click="emit('open-file', link.target)"
-                >
-                  {{ link.label }}
-                </button>
+            <div v-if="d.expected || d.actual" class="compare-box">
+              <div>
+                <div class="compare-lbl">PRD 预期</div>
+                <p>{{ d.expected || "见预期依据" }}</p>
               </div>
-            </footer>
+              <div>
+                <div class="compare-lbl actual">实际表现</div>
+                <p>{{ d.actual || "详见证据" }}</p>
+              </div>
+            </div>
+
+            <p v-if="d.acceptance.length > 0" class="defect-acc">
+              <strong>修复验收：</strong>{{ d.acceptance.join("；") }}
+            </p>
+
+            <div v-if="d.evidence.length > 0" class="evidence-inline">
+              <span class="ev-prefix">核心证据：</span>
+              <button
+                v-for="(ev, idx) in d.evidence"
+                :key="idx"
+                type="button"
+                class="ev-link"
+                :title="ev.path"
+                @click="emit('open-file', ev.path)"
+              >
+                {{ ev.label }}
+              </button>
+            </div>
+
+            <details
+              v-if="d.codeHints.inspected && (d.codeHints.summary || d.codeHints.files.length > 0)"
+              class="hint-disclosure"
+            >
+              <summary>查看源码排查线索（仅供参考）</summary>
+              <div class="hint-body">
+                {{ d.codeHints.summary }}
+                <template v-if="d.codeHints.files.length > 0">
+                  参考文件：
+                  <code v-for="(f, i) in d.codeHints.files" :key="i" class="mono">{{ f }} </code>
+                </template>
+              </div>
+            </details>
           </article>
         </div>
 
-        <!-- Environment / Credibility Issues (Clearly Separated) -->
-        <div v-if="sr.envIssuesMarkdown" class="env-issue-box">
-          <div class="env-issue-head">
-            <span class="badge warn">环境 / 执行可信度问题</span>
-            <span class="field-hint">非产品代码缺陷，但影响测试结论可信度</span>
-          </div>
+        <div v-if="sr.envIssuesMarkdown" class="env-box">
+          <div class="env-head">环境 / 执行可信度说明（非产品缺陷）</div>
           <div
             class="md-body"
             v-html="renderMd(sr.envIssuesMarkdown)"
@@ -191,93 +196,91 @@
         </div>
       </section>
 
-      <!-- 3. Pending Verification Gaps -->
-      <section
-        v-if="sr.pendingTable || sr.pendingProseMarkdown"
-        class="panel section-card"
+      <!-- Default-Collapsed Pending Verification Disclosure -->
+      <details
+        v-if="pendingCount > 0 || sr.pendingTable || sr.pendingProseMarkdown"
+        class="folded-block"
       >
-        <div class="section-head">
-          <h2>3. 待补验证</h2>
-          <span v-if="sr.pendingTable" class="badge warn">
-            {{ sr.pendingTable.rows.length }} 组补测建议
+        <summary>
+          <div class="folded-summary-main">
+            <span class="folded-title">另有 {{ pendingCount }} 项待补验证与未覆盖</span>
+            <span v-if="pendingBreakdown" class="folded-sub">{{ pendingBreakdown }}</span>
+          </div>
+          <span class="folded-cue">
+            <span class="cue-closed">点击展开</span>
+            <span class="cue-open">收起</span>
           </span>
+        </summary>
+        <div class="folded-body">
+          <div v-if="sr.pendingTable" class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th v-for="(h, i) in sr.pendingTable.headers" :key="i">{{ h }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(row, rIdx) in sr.pendingTable.rows" :key="rIdx">
+                  <td
+                    v-for="(cell, cIdx) in row"
+                    :key="cIdx"
+                    :class="{ mono: cIdx === 0 }"
+                  >
+                    <span v-html="renderInlineMd(cell)" @click="onMarkdownClick"></span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div
+            v-if="sr.pendingProseMarkdown"
+            class="md-body"
+            style="margin-top: 12px"
+            v-html="renderMd(sr.pendingProseMarkdown)"
+            @click="onMarkdownClick"
+          ></div>
         </div>
+      </details>
 
-        <div v-if="sr.pendingTable" class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th v-for="(h, i) in sr.pendingTable.headers" :key="i">{{ h }}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="(row, rIdx) in sr.pendingTable.rows" :key="rIdx">
-                <td v-for="(cell, cIdx) in row" :key="cIdx">
-                  <span
-                    class="md-inline"
-                    v-html="renderInlineMd(cell)"
-                    @click="onMarkdownClick"
-                  ></span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div
-          v-if="sr.pendingProseMarkdown"
-          class="md-body"
-          style="margin-top: 10px"
-          v-html="renderMd(sr.pendingProseMarkdown)"
-          @click="onMarkdownClick"
-        ></div>
-      </section>
-
-      <!-- 4. Layered Validation Summary -->
+      <!-- Validation Summary (Compact) -->
       <section
         v-if="sr.validationRows.length > 0 || sr.expectationStatusMarkdown"
-        class="panel section-card"
+        class="ov-sec"
       >
-        <div class="section-head">
-          <h2>4. 验证摘要</h2>
-          <div class="head-actions">
-            <button
-              v-if="detail.visualComparisons.length > 0"
-              type="button"
-              class="btn btn-sm"
-              @click="emit('go-visual')"
-            >
-              双视口视觉对比 ({{ detail.visualComparisons.length }}) →
-            </button>
-          </div>
+        <div class="sec-head">
+          <h2 class="sec-h2">分层验证摘要</h2>
+          <button
+            v-if="detail.visualComparisons.length > 0"
+            type="button"
+            class="btn-accent-text"
+            @click="emit('go-visual')"
+          >
+            查看双视口视觉对比 ({{ detail.visualComparisons.length }})
+          </button>
         </div>
 
         <div v-if="sr.validationRows.length > 0" class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th style="width: 130px">验证层级</th>
-                <th>结果摘要</th>
-                <th style="width: 110px">下钻</th>
+                <th style="width: 150px">验证渠道</th>
+                <th>摘要</th>
+                <th style="width: 110px">详情</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(row, idx) in sr.validationRows" :key="idx">
-                <td><strong>{{ row.layer }}</strong></td>
+              <tr v-for="(vr, idx) in sr.validationRows" :key="idx">
+                <td><strong>{{ vr.layer }}</strong></td>
                 <td>
-                  <span
-                    class="md-inline"
-                    v-html="renderInlineMd(row.summaryMarkdown)"
-                    @click="onMarkdownClick"
-                  ></span>
+                  <span v-html="renderInlineMd(vr.summaryMarkdown)" @click="onMarkdownClick"></span>
                 </td>
                 <td>
                   <button
                     type="button"
-                    class="btn btn-sm btn-ghost"
-                    @click="jumpFromValidationLayer(row.layer)"
+                    class="inline-link"
+                    @click="jumpFromValidationLayer(vr.layer)"
                   >
-                    {{ /视觉/.test(row.layer) && detail.visualComparisons.length > 0 ? "看对比 →" : "看明细 →" }}
+                    查看明细
                   </button>
                 </td>
               </tr>
@@ -285,104 +288,55 @@
           </table>
         </div>
 
-        <div v-if="sr.expectationStatusMarkdown" class="expect-strip">
-          <strong>预期库状态：</strong>
-          <span
-            class="md-inline"
-            v-html="renderInlineMd(sr.expectationStatusMarkdown)"
-            @click="onMarkdownClick"
-          ></span>
-        </div>
-      </section>
-
-      <!-- 5. Cleanup Summary Shortcut -->
-      <section v-if="sr.cleanupProseMarkdown" class="panel section-card">
-        <div class="section-head">
-          <h2>5. 数据清理与附件概览</h2>
-          <button
-            type="button"
-            class="btn btn-sm"
-            @click="emit('go-cleanup')"
-          >
-            前往数据清理与 SQL →
-          </button>
-        </div>
         <div
+          v-if="sr.expectationStatusMarkdown"
           class="md-body"
-          v-html="renderMd(sr.cleanupProseMarkdown)"
+          style="margin-top: 12px"
+          v-html="renderMd(sr.expectationStatusMarkdown)"
           @click="onMarkdownClick"
         ></div>
       </section>
-
-      <section v-if="sr.timingMarkdown" class="panel section-card">
-        <div class="md-body" v-html="renderMd(sr.timingMarkdown)" @click="onMarkdownClick"></div>
-      </section>
-
-      <!-- Scope Note Footer -->
-      <div v-if="sr.scopeNoteMarkdown" class="scope-note">
-        {{ sr.scopeNoteMarkdown }}
-      </div>
     </template>
 
-    <!-- Fallback / Raw Markdown View (for legacy reports or when user toggles Markdown 原文) -->
+    <!-- Full Markdown Raw View -->
     <template v-else>
-      <div
-        v-if="!sr.hasStructuredFormat && detail.coverageRows.length > 0"
-        class="legacy-hint panel"
-      >
-        <span>
-          当前为早期单文件报告格式，已自动提取
-          <strong>{{ detail.coverageCounts.total }}</strong>
-          条用例矩阵至「执行明细」页签以便筛选与查看。
-        </span>
-        <button
-          type="button"
-          class="btn btn-sm"
-          @click="emit('go-details')"
-        >
-          查看覆盖矩阵 →
-        </button>
-      </div>
-
-      <div class="panel section-card">
-        <div class="section-head">
-          <h2>完整自测报告（{{ detail.reportFileName }}）</h2>
-          <span class="field-hint">点击正文中的本地证据链接可直接侧栏预览</span>
-        </div>
+      <section class="ov-sec">
         <div
           v-if="detail.reportMarkdown"
           class="md-body"
           v-html="renderMd(detail.reportMarkdown)"
           @click="onMarkdownClick"
         ></div>
-        <div v-else class="field-hint">该轮尚未生成报告文件。</div>
-      </div>
+        <p v-else class="field-hint">该轮尚未生成报告文件。</p>
+      </section>
     </template>
 
     <!-- Same-round Addendums -->
-    <div v-if="detail.addendums.length > 0" class="panel section-card">
-      <div class="section-head">
-        <h2>同轮补充核验文档</h2>
-      </div>
-      <div class="addendum-links">
+    <section v-if="detail.addendums.length > 0" class="ov-sec">
+      <h2 class="sec-h2">同轮补充核验文档</h2>
+      <div class="evidence-inline">
         <button
           v-for="add in detail.addendums"
           :key="add.fileName"
           type="button"
-          class="btn btn-sm mono"
+          class="ev-link mono"
           @click="emit('open-file', add.fileName)"
         >
           {{ add.fileName }}
         </button>
       </div>
-    </div>
+    </section>
   </div>
 </template>
 
 <script setup lang="ts">
 import { marked } from "marked";
 import { computed, ref, watch } from "vue";
-import type { ParsedDefectCard, RunDetailResponse } from "../api";
+import {
+  api,
+  type RunDetailResponse,
+  type StructuredDefectItem,
+} from "../api";
 
 const props = defineProps<{
   detail: RunDetailResponse;
@@ -397,12 +351,80 @@ const emit = defineEmits<{
 }>();
 
 const viewMode = ref<"structured" | "markdown">("structured");
+const sevFilter = ref<"all" | "P1" | "P2" | "P3">("all");
 
 const sr = computed(() => props.detail.structuredReport);
+
+const defects = computed<StructuredDefectItem[]>(() => {
+  if (props.detail.structuredDefects && props.detail.structuredDefects.length > 0) {
+    return props.detail.structuredDefects;
+  }
+  // Fallback if backend returned only legacy parsed defects
+  return props.detail.structuredReport.defects.map((d) => ({
+    id: d.id,
+    title: d.title,
+    severity: /P0|阻断/i.test(d.severity ?? "")
+      ? "P0"
+      : /P1|高|严重/i.test(d.severity ?? "")
+        ? "P1"
+        : /P3|低/i.test(d.severity ?? "")
+          ? "P3"
+          : "P2",
+    status: "open",
+    side: "unknown",
+    cases: [],
+    reqs: [],
+    dimensions: [],
+    impact: "",
+    prdBasis: { ref: "", excerpt: "" },
+    repro: { preconditions: "", roles: [], routes: [], apis: [], steps: [], dataNote: "" },
+    expected: "",
+    actual: d.rawMarkdown,
+    acceptance: [],
+    evidence: d.evidenceLinks.map((e) => ({ label: e.label, path: e.target, kind: "other" })),
+    codeHints: { inspected: false, summary: null, files: [] },
+  }));
+});
+
+const p1Count = computed(
+  () => defects.value.filter((d) => d.severity === "P0" || d.severity === "P1").length,
+);
+const p2Count = computed(
+  () => defects.value.filter((d) => d.severity === "P2").length,
+);
+const p3Count = computed(
+  () => defects.value.filter((d) => d.severity === "P3").length,
+);
+
+const filteredDefects = computed(() => {
+  if (sevFilter.value === "all") return defects.value;
+  if (sevFilter.value === "P1") {
+    return defects.value.filter((d) => d.severity === "P0" || d.severity === "P1");
+  }
+  return defects.value.filter((d) => d.severity === sevFilter.value);
+});
+
+const pendingCount = computed(() => {
+  const c = props.detail.coverageCounts;
+  return c.partial + c.blocked + c.untested + c.pending + c.mixed;
+});
+
+const pendingBreakdown = computed(() => {
+  const c = props.detail.coverageCounts;
+  return [
+    c.partial > 0 ? `部分覆盖 ${c.partial}` : "",
+    c.blocked > 0 ? `阻塞 ${c.blocked}` : "",
+    c.untested > 0 ? `未执行 ${c.untested}` : "",
+    c.pending > 0 ? `待确认 ${c.pending}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+});
 
 watch(
   () => [props.detail.runFile.runId, props.detail.activeRound.round],
   () => {
+    sevFilter.value = "all";
     viewMode.value = props.detail.structuredReport.hasStructuredFormat
       ? "structured"
       : "markdown";
@@ -417,10 +439,34 @@ function renderInlineMd(md: string): string {
   return marked.parseInline(md, { async: false }) as string;
 }
 
-function severityTone(sev: string): string {
-  if (/阻断|严重|高|P0|P1/i.test(sev)) return "fail";
-  if (/中|P2/i.test(sev)) return "warn";
+function sevTextClass(sev: string): string {
+  if (sev === "P0" || sev === "P1") return "st-fail";
+  if (sev === "P2") return "st-warn";
+  return "st-info";
+}
+
+function sevLabel(sev: string): string {
+  if (sev === "P0") return "P0 阻断";
+  if (sev === "P1") return "P1 高";
+  if (sev === "P2") return "P2 中";
+  return "P3 低";
+}
+
+function sideZh(side: string): string {
+  if (side === "frontend") return "前端";
+  if (side === "backend") return "后端";
+  if (side === "fullstack") return "前后端";
   return "";
+}
+
+function defectMetaText(d: StructuredDefectItem): string {
+  return [
+    d.reqs.length > 0 ? `需求：${d.reqs.join("、")}` : "",
+    sideZh(d.side) ? `归属：${sideZh(d.side)}` : "",
+    d.prdBasis.ref ? `预期依据：${d.prdBasis.ref}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function jumpFromValidationLayer(layer: string) {
@@ -453,300 +499,311 @@ function onMarkdownClick(e: MouseEvent) {
   emit("open-file", clean);
 }
 
-async function copyDefectForAgent(defect: ParsedDefectCard) {
-  const header = `请基于以下 selftest 自测缺陷卡片定位并修复问题（runId=${props.detail.runFile.runId}, round=${props.detail.activeRound.round}, branch=${props.detail.runFile.branch}）：\n\n`;
-  const text = `${header}${defect.rawMarkdown}`;
-  await navigator.clipboard.writeText(text);
-  emit("notify", `已复制缺陷卡片 ${defect.id}，可直接粘贴给研发 Agent 修复`);
+async function copyLocalPrompt(d: StructuredDefectItem) {
+  try {
+    const res = await api.getLocalFixPrompt(
+      props.detail.runFile.runId,
+      props.detail.activeRound.round,
+      d.id,
+    );
+    await navigator.clipboard.writeText(res.prompt);
+    emit("notify", `已复制 ${d.id} 本机修复 Prompt（直接指向本机报告与证据，未创建额外目录）`);
+  } catch {
+    const fallback = `请直接阅读本机报告 ${props.detail.runDir}/${props.detail.reportFileName} 中的 ${d.id}（${d.title}）及对应 evidence/ 证据，独立核实根因后实施修复并按验收标准自验。`;
+    await navigator.clipboard.writeText(fallback);
+    emit("notify", `已复制 ${d.id} 本机修复 Prompt`);
+  }
 }
 </script>
 
 <style scoped>
-.stack-gap {
+.overview-stack {
   display: flex;
   flex-direction: column;
-  gap: 16px;
 }
 
-.overview-bar {
+.overview-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
+  padding-bottom: 18px;
 }
 
-.overview-bar-left,
-.overview-bar-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.view-toggle {
+.overview-meta {
   display: inline-flex;
-  padding: 2px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  color: var(--ink-3);
 }
 
-.vt-btn {
-  padding: 4px 10px;
+.sep {
+  color: var(--line-strong);
+}
+
+.inline-link {
   border: none;
-  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--ink-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
+  padding: 0;
+  color: var(--accent);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
-.vt-btn.active {
-  background: var(--bg-surface);
-  color: var(--ink-primary);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+.inline-link:hover {
+  color: var(--accent-hover);
 }
 
-.section-card {
-  padding: 16px 18px;
+.ov-sec {
+  padding: 20px 0;
+  border-top: 1px solid var(--line);
 }
 
-.section-head {
+.ov-sec:first-of-type {
+  padding-top: 4px;
+  border-top: none;
+}
+
+.sec-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
+  margin-bottom: 16px;
 }
 
-.section-head h2 {
+.sec-h2 {
   margin: 0;
-  font-size: 14.5px;
+  font-size: var(--text-h);
   font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--ink);
 }
 
-.head-title-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.subsection {
-  margin-top: 14px;
-}
-
-.sub-heading {
-  margin: 0 0 8px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-secondary);
-}
-
-.empty-inline {
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
+.zero-defects {
+  padding: 16px 18px;
   background: var(--pass-bg);
-  border: 1px solid var(--pass-border);
+  border-left: 3px solid var(--pass);
   color: var(--pass);
-  font-size: 13px;
+  font-weight: 600;
 }
 
 .defect-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
 }
 
-.defect-card {
-  border: 1px solid var(--fail-border);
-  border-left: 4px solid var(--fail);
-  border-radius: var(--radius-md);
-  background: var(--bg-surface);
-  overflow: hidden;
+.defect-entry {
+  padding: 20px 0 20px 18px;
+  border-top: 1px solid var(--line);
+  border-left: 3px solid var(--info);
 }
 
-.defect-card-head {
+.defect-entry:first-child {
+  padding-top: 4px;
+  border-top: none;
+}
+
+.defect-entry[data-sev="P1"] { border-left-color: var(--fail); }
+.defect-entry[data-sev="P2"] { border-left-color: var(--warn); }
+.defect-entry[data-sev="P3"] { border-left-color: var(--info); }
+
+.defect-row-top {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
   flex-wrap: wrap;
-  padding: 10px 14px;
-  background: var(--fail-bg);
-  border-bottom: 1px solid var(--fail-border);
-}
-
-.defect-head-left {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  min-width: 0;
-}
-
-.defect-title {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.defect-dl {
-  margin: 0;
-  padding: 10px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.defect-row {
-  display: grid;
-  grid-template-columns: 108px minmax(0, 1fr);
-  gap: 10px;
   align-items: baseline;
-  font-size: 13px;
-}
-
-.defect-row dt {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-secondary);
-}
-
-.defect-dd {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.55;
-}
-
-.defect-dd :deep(p:first-child) {
-  margin-top: 0;
-}
-
-.defect-dd :deep(p:last-child) {
-  margin-bottom: 0;
-}
-
-.defect-ev-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 9px 14px;
-  background: var(--bg-canvas);
-  border-top: 1px solid var(--border);
-}
-
-.defect-ev-label {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--ink-secondary);
-}
-
-.env-issue-box {
-  margin-top: 14px;
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  background: var(--warn-bg);
-  border: 1px solid var(--warn-border);
-}
-
-.env-issue-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 8px 16px;
   margin-bottom: 6px;
 }
 
-.expect-strip {
-  margin-top: 12px;
-  padding: 9px 12px;
-  border-radius: var(--radius-md);
-  background: var(--bg-canvas);
-  border: 1px solid var(--border);
-  font-size: 12.5px;
-  color: var(--ink-secondary);
-}
-
-.scope-note {
-  padding: 10px 14px;
-  border-radius: var(--radius-md);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  color: var(--ink-secondary);
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.legacy-hint {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  background: var(--accent-soft);
-  border-color: #bfdbfe;
-  font-size: 13px;
-}
-
-.ev-link-list {
+.defect-title-wrap {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: baseline;
+  gap: 8px 10px;
 }
 
-.ev-link-btn {
-  display: inline-block;
-  max-width: 240px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 2px 8px;
-  font-size: 11.5px;
-  border-radius: var(--radius-sm);
-  border: 1px solid #bfdbfe;
-  background: var(--accent-soft);
+.defect-code {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.defect-h3 {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.defect-sub {
+  margin: 0 0 12px;
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}
+
+.compare-box {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  background: var(--bg);
+  border-radius: var(--radius-md);
+}
+
+.compare-lbl {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-2);
+  margin-bottom: 4px;
+}
+
+.compare-lbl.actual {
+  color: var(--fail);
+}
+
+.compare-box p {
+  margin: 0;
+  font-size: var(--text-body);
+  max-width: 60ch;
+}
+
+.defect-acc {
+  margin: 0 0 8px;
+  font-size: var(--text-body);
+  color: var(--ink-2);
+  max-width: 65ch;
+}
+
+.defect-acc strong {
+  color: var(--ink);
+}
+
+.evidence-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin-top: 6px;
+  font-size: var(--text-sm);
+}
+
+.ev-prefix {
+  color: var(--ink-3);
+}
+
+.ev-link {
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  color: var(--accent);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.ev-link:hover {
+  color: var(--accent-hover);
+}
+
+.hint-disclosure {
+  margin-top: 10px;
+}
+
+.hint-disclosure summary {
+  font-size: var(--text-sm);
+  font-weight: 600;
   color: var(--accent);
   cursor: pointer;
 }
 
-.ev-link-btn:hover {
-  background: #dbeafe;
+.hint-body {
+  margin-top: 8px;
+  padding: 10px 14px;
+  background: var(--bg);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  color: var(--ink-2);
 }
 
-.addendum-links {
+.env-box {
+  margin-top: 20px;
+  padding: 14px 16px;
+  background: var(--warn-bg);
+  border-left: 3px solid var(--warn);
+}
+
+.env-head {
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--warn);
+  margin-bottom: 6px;
+}
+
+/* Default-Collapsed Pending Disclosure */
+.folded-block {
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.folded-block summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 0;
+  cursor: pointer;
+  list-style: none;
+}
+
+.folded-block summary::-webkit-details-marker {
+  display: none;
+}
+
+.folded-summary-main {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  align-items: baseline;
+  gap: 6px 14px;
 }
 
-.md-inline :deep(code) {
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: var(--bg-subtle);
-  font-family: var(--font-mono);
-  font-size: 12px;
+.folded-title {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
 }
 
-.md-inline :deep(a) {
+.folded-sub {
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.folded-cue {
+  font-size: var(--text-sm);
+  font-weight: 600;
   color: var(--accent);
-  text-decoration: none;
-  border-bottom: 1px dashed rgba(29, 78, 216, 0.45);
+  flex-shrink: 0;
 }
 
-@media (max-width: 760px) {
-  .defect-row {
-    grid-template-columns: 1fr;
-    gap: 2px;
+.folded-block[open] .cue-closed { display: none; }
+.folded-block:not([open]) .cue-open { display: none; }
+
+.folded-body {
+  padding-bottom: 20px;
+}
+
+@media (max-width: 768px) {
+  .compare-box {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

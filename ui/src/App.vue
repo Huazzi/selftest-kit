@@ -10,6 +10,7 @@
 
       <nav class="topbar-tabs" aria-label="主导航">
         <button
+          type="button"
           class="topbar-tab"
           :class="{ active: activeTab === 'reports' }"
           @click="activeTab = 'reports'"
@@ -17,6 +18,7 @@
           报告与证据
         </button>
         <button
+          type="button"
           class="topbar-tab"
           :class="{ active: activeTab === 'config' }"
           @click="activeTab = 'config'"
@@ -26,25 +28,29 @@
       </nav>
 
       <div class="topbar-meta">
-        <span
+        <button
           v-if="workspace"
-          class="workspace-pill"
-          :title="workspace.workspaceRoot"
+          type="button"
+          class="workspace-link"
+          :title="workspace.configPath"
+          @click="activeTab = 'config'"
         >
-          <span
-            class="status-dot"
-            :class="workspace.configExists ? 'pass' : 'warn'"
-          ></span>
-          <span>{{ workspace.configExists ? "已配置" : "待初始化" }}</span>
-          <span class="brand-divider">·</span>
-          <span class="workspace-pill-path">{{ shortPath(workspace.workspaceRoot) }}</span>
-        </span>
+          {{ workspace.configExists ? shortPath(workspace.configPath) : "待初始化配置" }}
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary"
+          @click="openNewRunModal"
+        >
+          + 新建自测
+        </button>
       </div>
     </header>
 
     <main class="app-body">
       <ReportsPage
         v-if="activeTab === 'reports'"
+        :launch-trigger="launchTrigger"
         @go-config="activeTab = 'config'"
         @notify="showToast"
       />
@@ -55,7 +61,9 @@
       />
     </main>
 
-    <div v-if="toastMessage" class="toast">{{ toastMessage }}</div>
+    <div v-if="toastMessage" class="toast" role="status" aria-live="polite">
+      {{ toastMessage }}
+    </div>
   </div>
 </template>
 
@@ -68,6 +76,7 @@ import ReportsPage from "./pages/ReportsPage.vue";
 const activeTab = ref<"reports" | "config">("reports");
 const workspace = ref<WorkspaceInfo | null>(null);
 const toastMessage = ref("");
+const launchTrigger = ref(0);
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 function showToast(msg: string) {
@@ -76,6 +85,11 @@ function showToast(msg: string) {
   toastTimer = setTimeout(() => {
     toastMessage.value = "";
   }, 2600);
+}
+
+function openNewRunModal() {
+  activeTab.value = "reports";
+  launchTrigger.value += 1;
 }
 
 function shortPath(fullPath: string): string {

@@ -1,110 +1,83 @@
 <template>
   <div class="reports-layout">
-    <!-- Left Sidebar: Launch CTA + Live Codex Sessions + Run history -->
-    <aside class="runs-sidebar">
-      <div class="sidebar-top">
-        <button
-          type="button"
-          class="btn btn-primary launch-cta-btn"
-          @click="launchModalOpen = true"
-        >
-          + 新建自测
-        </button>
+    <!-- Left Flat Run Rail (Zero Card Squeezing) -->
+    <aside class="run-rail" aria-label="历史自测记录">
+      <div class="rail-search-wrap">
         <input
           v-model="searchQuery"
           class="input"
           type="search"
-          placeholder="搜索需求名或 runId..."
+          placeholder="搜索需求名或编号"
         />
       </div>
 
-      <div v-if="loadingRuns && codexSessions.length === 0" class="sidebar-empty">
+      <div v-if="loadingRuns && codexSessions.length === 0" class="rail-empty">
         加载中...
       </div>
       <div
         v-else-if="filteredRuns.length === 0 && filteredSessions.length === 0"
-        class="sidebar-empty"
+        class="rail-empty"
       >
         暂无匹配的自测记录
       </div>
 
-      <div v-else class="runs-list">
-        <!-- Live / Recent Codex Interactive Sessions -->
+      <div v-else class="rail-list">
+        <!-- Live Codex Interactive Sessions -->
         <template v-if="filteredSessions.length > 0">
-          <div class="sidebar-group-label">实时执行会话</div>
+          <div class="rail-group-label">实时执行会话</div>
           <button
             v-for="sess in filteredSessions"
             :key="sess.sessionId"
             type="button"
-            class="run-item session-item"
-            :class="{ active: activeSessionId === sess.sessionId }"
+            class="rail-item"
+            :aria-selected="activeSessionId === sess.sessionId"
             @click="openLiveSession(sess.sessionId)"
           >
-            <div class="run-item-title" :title="sess.title">
-              {{ sess.title }}
-            </div>
-            <div class="run-item-status-row">
-              <span
-                class="badge run-item-badge"
-                :class="sessionStatusTone(sess.status)"
-              >
-                <span
-                  v-if="sess.status === 'running' || sess.status === 'starting'"
-                  class="mini-pulse"
-                ></span>
+            <span class="rail-item-title" :title="sess.title">{{ sess.title }}</span>
+            <span class="rail-item-meta">
+              <span class="rail-status" :class="sessionStatusTone(sess.status)">
                 {{ sessionStatusLabel(sess.status) }}
               </span>
-              <span class="run-item-rounds mono">
-                {{ sess.disk.linkedRound || (sess.mode === "rerun" ? "复测" : "新轮次") }}
+              <span class="rail-time num">
+                {{ sess.disk.linkedRound || (sess.mode === "rerun" ? "复测" : "新轮次") }} · {{ formatShortDate(sess.updatedAt) }}
               </span>
-            </div>
-            <div class="run-item-meta">
-              <span class="mono">{{ sess.disk.linkedRunId || sess.sessionId }}</span>
-              <span class="run-item-time">{{ formatTime(sess.updatedAt) }}</span>
-            </div>
+            </span>
           </button>
         </template>
 
-        <!-- Historical / Completed Runs -->
+        <!-- Historical Runs -->
         <template v-if="filteredRuns.length > 0">
-          <div v-if="filteredSessions.length > 0" class="sidebar-group-label">
+          <div v-if="filteredSessions.length > 0" class="rail-group-label">
             历史自测报告
           </div>
           <button
             v-for="item in filteredRuns"
             :key="item.runId"
             type="button"
-            class="run-item"
-            :class="{ active: !activeSessionId && selectedRunId === item.runId }"
+            class="rail-item"
+            :aria-selected="!activeSessionId && selectedRunId === item.runId"
             @click="selectRun(item.runId)"
           >
-            <div class="run-item-title" :title="item.title">
-              {{ item.title }}
-            </div>
-            <div class="run-item-status-row">
+            <span class="rail-item-title" :title="item.title">{{ item.title }}</span>
+            <span class="rail-item-meta">
               <span
-                class="badge run-item-badge"
+                class="rail-status"
                 :class="conclusionTone(item.latestConclusion)"
                 :title="item.latestConclusionDetail || item.latestConclusion"
               >
-                {{ item.latestConclusion }}
+                {{ shortConclusion(item.latestConclusion) }}
               </span>
-              <span class="run-item-rounds mono">
-                {{ item.latestRound }} · 共{{ item.roundsCount }}轮
+              <span class="rail-time num">
+                {{ item.latestRound }} · {{ formatShortDate(item.latestStartedAt) }}
               </span>
-            </div>
-            <div class="run-item-meta">
-              <span class="mono">{{ item.runId }}</span>
-              <span class="run-item-time">{{ formatTime(item.latestStartedAt) }}</span>
-            </div>
+            </span>
           </button>
         </template>
       </div>
     </aside>
 
-    <!-- Main Right Reading Area -->
-    <section class="reports-main">
-      <!-- Live Codex Execution Console (when a live session is selected) -->
+    <!-- Main Right Reading Canvas -->
+    <section class="report-canvas">
       <LiveRunConsole
         v-if="activeSession"
         :key="activeSession.sessionId"
@@ -115,25 +88,20 @@
         @notify="(m) => emit('notify', m)"
       />
 
-      <!-- Empty state when no runs and no sessions exist -->
       <div
         v-else-if="!loadingRuns && runs.length === 0 && codexSessions.length === 0"
-        class="empty-hero"
+        class="empty-state"
       >
-        <div class="empty-card panel">
-          <h2>还没有自测记录</h2>
+        <div class="empty-inner">
+          <h1 class="page-h1">还没有自测记录</h1>
           <p class="empty-desc">
-            先确认「配置与体检」全部绿灯，然后点击下方「发起第一轮自测」即可指定 PRD 并直接交给本地 Codex 开始测试。
+            先确认「配置与体检」就绪，然后点击「新建自测」指定 PRD，直接交给本地 Codex 开始黑盒测试。
           </p>
           <div class="empty-actions">
-            <button
-              type="button"
-              class="btn btn-primary"
-              @click="launchModalOpen = true"
-            >
-              + 发起第一轮自测
+            <button type="button" class="btn btn-primary" @click="launchModalOpen = true">
+              + 新建自测
             </button>
-            <button type="button" class="btn" @click="emit('go-config')">
+            <button type="button" class="btn btn-ghost" @click="emit('go-config')">
               前往配置与体检
             </button>
             <button type="button" class="btn btn-ghost" @click="copyStarterPrompt">
@@ -143,461 +111,320 @@
         </div>
       </div>
 
-      <div v-else-if="loadingDetail" class="main-loading">加载报告与证据...</div>
+      <div v-else-if="loadingDetail" class="canvas-loading">加载报告与证据...</div>
 
-      <template v-else-if="detail">
-        <!-- Sticky Report Header -->
-        <header class="detail-header">
-          <div class="detail-inner">
-            <div class="detail-title-row">
-              <div class="detail-title-block">
-                <h1 class="detail-title">{{ detail.title }}</h1>
-                <div class="detail-subtitle mono">
-                  <span>runId: {{ detail.runFile.runId }}</span>
-                  <span>分支: {{ detail.runFile.branch }}</span>
-                  <span>环境: {{ detail.runFile.env }}</span>
-                </div>
-              </div>
+      <div v-else-if="detail" ref="contentScrollEl" class="report-scroll">
+        <div class="report-inner">
+          <!-- Masthead -->
+          <header class="report-head">
+            <div class="report-head-left">
+              <h1 class="page-h1">{{ detail.title }}</h1>
+              <p class="report-meta-line">
+                <span>测试时间：{{ formatDateOnly(detail.activeRound.startedAt) }}</span>
+                <span v-if="detail.runFile.env">环境：<code class="mono">{{ detail.runFile.env }}</code></span>
+                <span>分支：<code class="mono">{{ detail.runFile.branch }}</code></span>
+                <span v-if="detail.activeRound.metrics?.durationSec != null" class="num">
+                  耗时：{{ detail.activeRound.metrics.durationSec }}s
+                </span>
+                <span :class="detail.activeRound.status === 'cleaned' ? 'st-pass' : 'st-warn'">
+                  数据：{{ roundStatusLabel(detail.activeRound.status) }}
+                </span>
+              </p>
+            </div>
 
-              <div class="round-pills">
+            <div class="report-head-actions">
+              <div class="segmented" role="group" aria-label="轮次切换">
                 <button
                   v-for="r in detail.runFile.rounds"
                   :key="r.round"
                   type="button"
-                  class="round-pill"
-                  :class="{ active: activeRoundName === r.round && subTab !== 'compare' }"
+                  class="segmented-item"
+                  :aria-pressed="activeRoundName === r.round && subTab !== 'compare'"
                   @click="switchRound(r.round)"
                 >
-                  <span class="mono">{{ r.round }}</span>
-                  <span v-if="r.browserDriver || r.metrics?.browserDriver" class="round-driver">
-                    {{ r.metrics?.browserDriver || r.browserDriver }}
-                  </span>
+                  {{ r.round }}
                 </button>
                 <button
                   v-if="detail.compare"
                   type="button"
-                  class="round-pill"
-                  :class="{ active: subTab === 'compare' }"
+                  class="segmented-item"
+                  :aria-pressed="subTab === 'compare'"
                   @click="subTab = 'compare'"
                 >
-                  多轮对比
+                  对比
                 </button>
               </div>
-            </div>
 
-            <!-- Executive Summary KPI Strip -->
-            <div class="summary-strip">
-              <span
-                class="badge"
-                :class="conclusionTone(detail.latestConclusion)"
-                :title="detail.latestConclusionDetail || detail.latestConclusion"
-              >
-                当前结论：{{ detail.latestConclusion }}
-              </span>
-
-              <!-- Coverage breakdown -->
               <button
-                v-if="detail.coverageCounts.total > 0"
                 type="button"
-                class="coverage-kpi-btn mono"
-                title="点击查看完整覆盖矩阵"
-                @click="goDetails()"
+                class="btn btn-ghost"
+                @click="launchModalOpen = true"
               >
-                <span class="kpi-total">{{ detail.coverageCounts.total }} 项</span>
-                <span class="kpi-sep">·</span>
-                <span class="kpi-pass">{{ detail.coverageCounts.pass }} 通过</span>
-                <template v-if="detail.coverageCounts.fail > 0">
-                  <span class="kpi-sep">/</span>
-                  <span class="kpi-fail">{{ detail.coverageCounts.fail }} 失败</span>
-                </template>
-                <template v-if="detail.coverageCounts.partial > 0">
-                  <span class="kpi-sep">/</span>
-                  <span class="kpi-partial">{{ detail.coverageCounts.partial }} 部分</span>
-                </template>
-                <template v-if="detail.coverageCounts.blocked > 0">
-                  <span class="kpi-sep">/</span>
-                  <span class="kpi-warn">{{ detail.coverageCounts.blocked }} 阻塞</span>
-                </template>
-                <span v-if="detail.coverageCounts.untested" class="kpi-warn">{{ detail.coverageCounts.untested }} 未执行</span>
-                <span v-if="detail.coverageCounts.pending" class="kpi-warn">{{ detail.coverageCounts.pending }} 待确认</span>
-                <span v-if="detail.coverageCounts.mixed" class="kpi-warn">{{ detail.coverageCounts.mixed }} 未细分</span>
+                发起复测
               </button>
 
-              <span
-                v-if="detail.structuredReport.defects.length > 0"
-                class="badge fail"
+              <button
+                type="button"
+                class="btn btn-primary"
+                @click="exportModalOpen = true"
               >
-                缺陷 {{ detail.structuredReport.defects.length }}
-              </span>
+                导出 / 分享
+              </button>
+            </div>
+          </header>
 
-              <span
-                v-if="detail.activeRound.metrics?.durationSec != null"
-                class="summary-metric mono"
-              >
-                耗时 <strong>{{ detail.activeRound.metrics.durationSec }}s</strong>
-              </span>
-
-              <span v-if="detail.evidenceVerify" class="summary-metric">
-                <span
-                  class="badge"
-                  :class="detail.evidenceVerify.ok ? 'pass' : 'fail'"
-                >
-                  证据 {{ detail.evidenceVerify.validLinks.length }}/{{ detail.evidenceVerify.totalLocalLinks }}
-                  · {{ detail.evidenceVerify.sanitize.clean ? "0 泄露" : "发现敏感信息" }}
-                </span>
-              </span>
-
-              <span class="summary-metric">
-                <span
-                  class="badge"
-                  :class="detail.activeRound.status === 'cleaned' ? 'pass' : 'warn'"
-                >
-                  数据状态：{{ roundStatusLabel(detail.activeRound.status) }}
-                </span>
-              </span>
-
+          <!-- Verdict Summary Strip -->
+          <section class="verdict-strip" :class="`tone-${conclusionTone(detail.latestConclusion)}`">
+            <div class="verdict-strip-copy">
+              <h2 class="verdict-strip-title">{{ detail.latestConclusion }}</h2>
+              <p>
+                {{
+                  detail.latestConclusionDetail && detail.latestConclusionDetail !== detail.latestConclusion
+                    ? detail.latestConclusionDetail
+                    : detail.reqCoverageText || "点击下方标签查看详细覆盖矩阵、证据链与清理脚本。"
+                }}
+              </p>
               <button
                 v-if="detail.activeRound.amendments?.length"
                 type="button"
-                class="btn btn-sm btn-ghost"
+                class="btn-accent-text"
+                style="padding-left: 0; margin-top: 6px"
                 @click="showAmendments = !showAmendments"
               >
-                {{ detail.activeRound.amendments.length }} 条更正记录
-                {{ showAmendments ? "▲" : "▼" }}
+                {{ detail.activeRound.amendments.length }} 条同轮更正记录（{{ showAmendments ? "收起" : "展开" }}）
               </button>
             </div>
 
-            <!-- 5-State Proportional Micro-Bar -->
-            <div
-              v-if="detail.coverageCounts.total > 0"
-              class="coverage-bar-track"
-              :title="coverageBarTitle"
-            >
-              <div
-                v-if="detail.coverageCounts.pass > 0"
-                class="cb-seg pass"
-                :style="{ width: pct(detail.coverageCounts.pass, detail.coverageCounts.total) }"
-              ></div>
-              <div
-                v-if="detail.coverageCounts.partial > 0"
-                class="cb-seg partial"
-                :style="{ width: pct(detail.coverageCounts.partial, detail.coverageCounts.total) }"
-              ></div>
-              <div
-                v-if="warningCount > 0"
-                class="cb-seg warn"
-                :style="{ width: pct(warningCount, detail.coverageCounts.total) }"
-              ></div>
-              <div
-                v-if="detail.coverageCounts.fail > 0"
-                class="cb-seg fail"
-                :style="{ width: pct(detail.coverageCounts.fail, detail.coverageCounts.total) }"
-              ></div>
-            </div>
-
-            <div v-if="detail.reqCoverageText" class="req-coverage">{{ detail.reqCoverageText }}</div>
-
-            <!-- Direct Verdict / Blocking Reason Callout -->
-            <div
-              v-if="
-                detail.latestConclusionDetail &&
-                detail.latestConclusionDetail !== detail.latestConclusion
-              "
-              class="conclusion-note"
-              :class="conclusionTone(detail.latestConclusion)"
-            >
-              {{ detail.latestConclusionDetail }}
-            </div>
-
-            <!-- Expandable Amendments Box -->
-            <div
-              v-if="showAmendments && detail.activeRound.amendments?.length"
-              class="amendment-box"
-            >
-              <div
-                v-for="a in detail.activeRound.amendments"
-                :key="a.id"
-                class="amendment-row"
-              >
-                <span class="badge accent mono">{{ a.id }}</span>
-                <strong>{{ a.conclusion }}</strong>
-                <span>{{ a.note }}</span>
-                <span v-if="a.resolvedItems.length" class="badge pass">
-                  已解除: {{ a.resolvedItems.join("、") }}
-                </span>
-                <button
-                  v-if="a.ref"
-                  type="button"
-                  class="btn btn-sm btn-ghost mono"
-                  @click="openDrawer(a.ref)"
-                >
-                  查看 {{ a.ref }}
-                </button>
+            <div class="verdict-strip-nums">
+              <div class="stat-col">
+                <div class="stat-val">{{ detail.coverageCounts.pass }} / {{ detail.coverageCounts.total }}</div>
+                <div class="stat-lbl">场景通过</div>
+              </div>
+              <div class="stat-col">
+                <div class="stat-val" :class="detail.coverageCounts.fail > 0 ? 'st-fail' : ''">
+                  {{ detail.coverageCounts.fail }}
+                </div>
+                <div class="stat-lbl">失败场景</div>
+              </div>
+              <div class="stat-col">
+                <div class="stat-val" :class="defectsCount > 0 ? 'st-fail' : 'st-pass'">
+                  {{ defectsCount }}
+                </div>
+                <div class="stat-lbl">独立缺陷</div>
               </div>
             </div>
+          </section>
 
-            <!-- Sub-tabs aligned with dual-file architecture -->
-            <div class="subtabs">
+          <!-- Expandable Amendments -->
+          <div v-if="showAmendments && detail.activeRound.amendments?.length" class="amendment-list">
+            <div v-for="a in detail.activeRound.amendments" :key="a.id" class="amendment-row">
+              <strong class="mono">{{ a.id }}</strong>
+              <span>{{ a.conclusion }} · {{ a.note }}</span>
               <button
+                v-if="a.ref"
                 type="button"
-                class="subtab"
-                :class="{ active: subTab === 'overview' }"
-                @click="subTab = 'overview'"
+                class="btn-accent-text mono"
+                @click="openDrawer(a.ref)"
               >
-                决策总览
-              </button>
-              <button
-                type="button"
-                class="subtab"
-                :class="{ active: subTab === 'details' }"
-                @click="goDetails()"
-              >
-                执行明细 ({{ detail.coverageCounts.total }})
-              </button>
-              <button
-                type="button"
-                class="subtab"
-                :class="{ active: subTab === 'evidence' }"
-                @click="goEvidence('files')"
-              >
-                证据中心 ({{ detail.evidenceFiles.length }})
-                <span
-                  v-if="detail.visualComparisons.length > 0"
-                  class="subtab-pill"
-                >
-                  含视觉对比
-                </span>
-              </button>
-              <button
-                type="button"
-                class="subtab"
-                :class="{ active: subTab === 'cleanup' }"
-                @click="subTab = 'cleanup'"
-              >
-                数据清理与附件 ({{ detail.roundRecords.length }})
-                <span
-                  v-if="detail.roundUnregistered.length > 0 || detail.externalResources"
-                  class="subtab-warn-dot"
-                  title="存在清理例外或外部非 DB 资源"
-                ></span>
-              </button>
-              <button
-                v-if="detail.charterMarkdown"
-                type="button"
-                class="subtab"
-                :class="{ active: subTab === 'charter' }"
-                @click="subTab = 'charter'"
-              >
-                自测清单
+                {{ a.ref }}
               </button>
             </div>
           </div>
-        </header>
 
-        <!-- Sub-tab content -->
-        <div ref="contentScrollEl" class="detail-content">
-          <div class="detail-inner">
-            <!-- Tab 1: Decision Overview -->
-            <DecisionOverviewTab
-              v-if="subTab === 'overview'"
-              :detail="detail"
-              @open-file="openDrawer"
-              @go-details="goDetails"
-              @go-visual="goEvidence('visual')"
-              @go-cleanup="subTab = 'cleanup'"
-              @notify="(m) => emit('notify', m)"
-            />
+          <!-- Underline Sub-tabs -->
+          <nav class="subtabs" aria-label="报告视图">
+            <button
+              type="button"
+              class="subtab"
+              :aria-selected="subTab === 'overview'"
+              @click="subTab = 'overview'"
+            >
+              决策总览
+            </button>
+            <button
+              type="button"
+              class="subtab"
+              :aria-selected="subTab === 'details'"
+              @click="goDetails()"
+            >
+              覆盖明细 ({{ detail.coverageCounts.total }})
+            </button>
+            <button
+              type="button"
+              class="subtab"
+              :aria-selected="subTab === 'evidence'"
+              @click="goEvidence('files')"
+            >
+              证据中心 ({{ detail.evidenceFiles.length }})
+            </button>
+            <button
+              type="button"
+              class="subtab"
+              :aria-selected="subTab === 'cleanup'"
+              @click="subTab = 'cleanup'"
+            >
+              数据与清理 ({{ detail.roundRecords.length }})
+            </button>
+            <button
+              v-if="detail.charterMarkdown"
+              type="button"
+              class="subtab"
+              :aria-selected="subTab === 'charter'"
+              @click="subTab = 'charter'"
+            >
+              自测清单
+            </button>
+          </nav>
 
-            <!-- Tab 2: Execution Details & Coverage Matrix -->
-            <ExecutionDetailsTab
-              v-else-if="subTab === 'details'"
-              :detail="detail"
-              :initial-layer="detailsInitialLayer"
-              @open-file="openDrawer"
-              @go-visual="goEvidence('visual')"
-              @go-cleanup="subTab = 'cleanup'"
-            />
+          <!-- Tab Content -->
+          <DecisionOverviewTab
+            v-if="subTab === 'overview'"
+            :detail="detail"
+            @open-file="openDrawer"
+            @go-details="goDetails"
+            @go-visual="goEvidence('visual')"
+            @go-cleanup="subTab = 'cleanup'"
+            @notify="(m) => emit('notify', m)"
+          />
 
-            <!-- Tab 3: Evidence Center (Files + Dual-Viewport Visual Comparison) -->
-            <EvidenceCenterTab
-              v-else-if="subTab === 'evidence'"
-              :detail="detail"
-              :initial-view="evidenceInitialView"
-              @open-file="openDrawer"
-              @open-lightbox="openLightbox"
-              @open-dual-lightbox="openDualLightbox"
-              @reload="reloadCurrentRun"
-            />
+          <ExecutionDetailsTab
+            v-else-if="subTab === 'details'"
+            :detail="detail"
+            :initial-layer="detailsInitialLayer"
+            @open-file="openDrawer"
+            @go-visual="goEvidence('visual')"
+            @go-cleanup="subTab = 'cleanup'"
+          />
 
-            <!-- Tab 4: Data Cleanup, External Resources & Attachments -->
-            <DataCleanupTab
-              v-else-if="subTab === 'cleanup'"
-              :detail="detail"
-              :marking-cleaned="markingCleaned"
-              @open-file="openDrawer"
-              @copy-sql="copyCleanupSql"
-              @mark-cleaned="handleMarkCleaned"
-            />
+          <EvidenceCenterTab
+            v-else-if="subTab === 'evidence'"
+            :detail="detail"
+            :initial-view="evidenceInitialView"
+            @open-file="openDrawer"
+            @open-lightbox="openLightbox"
+            @open-dual-lightbox="openDualLightbox"
+            @reload="reloadCurrentRun"
+          />
 
-            <!-- Tab 5: Charter -->
-            <div v-else-if="subTab === 'charter'" class="panel section-card">
-              <div class="section-head">
-                <h2>需求自测清单（charter.md）</h2>
-              </div>
-              <div class="md-body" v-html="renderedCharter"></div>
+          <DataCleanupTab
+            v-else-if="subTab === 'cleanup'"
+            :detail="detail"
+            :marking-cleaned="markingCleaned"
+            @open-file="openDrawer"
+            @copy-sql="copyCleanupSql"
+            @mark-cleaned="handleMarkCleaned"
+          />
+
+          <section v-else-if="subTab === 'charter'" class="charter-sheet">
+            <div class="md-body" v-html="renderedCharter"></div>
+          </section>
+
+          <section v-else-if="subTab === 'compare' && detail.compare" class="compare-sheet">
+            <h2 class="sec-h2" style="margin: 0 0 14px">多轮执行与浏览器驱动对比</h2>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>轮次</th>
+                    <th>驱动</th>
+                    <th>耗时</th>
+                    <th>UI 通过率</th>
+                    <th>重试</th>
+                    <th>登录失败</th>
+                    <th>登记记录</th>
+                    <th>备注</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="row in detail.compare.rows" :key="row.round">
+                    <td class="mono"><strong>{{ row.round }}</strong></td>
+                    <td class="mono">{{ row.driver }}</td>
+                    <td class="mono">{{ row.durationSec != null ? `${row.durationSec}s` : "-" }}</td>
+                    <td class="mono">{{ row.stepSuccessRate }}</td>
+                    <td class="mono">{{ row.uiStepsRetries ?? "-" }}</td>
+                    <td class="mono">{{ row.authFailures ?? "-" }}</td>
+                    <td class="mono">{{ row.recordsCount }}</td>
+                    <td>{{ row.notes || "-" }}</td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
-
-            <!-- Tab 6: Multi-round Comparison -->
-            <div v-else-if="subTab === 'compare' && detail.compare" class="stack-gap">
-              <div class="panel section-card">
-                <div class="section-head">
-                  <h2>多轮执行与浏览器驱动横向对比</h2>
-                </div>
-                <div class="table-wrap">
-                  <table class="data-table">
-                    <thead>
-                      <tr>
-                        <th>轮次</th>
-                        <th>浏览器驱动</th>
-                        <th>执行耗时</th>
-                        <th>准备耗时</th>
-                        <th>UI 步骤通过率</th>
-                        <th>重试</th>
-                        <th>登录失败</th>
-                        <th>登记记录</th>
-                        <th>备注</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="row in detail.compare.rows" :key="row.round">
-                        <td class="mono"><strong>{{ row.round }}</strong></td>
-                        <td class="mono"><span class="badge accent">{{ row.driver }}</span></td>
-                        <td class="mono">{{ row.durationSec != null ? `${row.durationSec}s` : "-" }}</td>
-                        <td class="mono">{{ row.prepDurationSec != null ? `${row.prepDurationSec}s` : "-" }}</td>
-                        <td class="mono">{{ row.stepSuccessRate }}</td>
-                        <td class="mono">{{ row.uiStepsRetries ?? "-" }}</td>
-                        <td class="mono">{{ row.authFailures ?? "-" }}</td>
-                        <td class="mono">{{ row.recordsCount }}</td>
-                        <td class="notes-cell">{{ row.notes || "-" }}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <!-- Phase breakdown bars -->
-              <div v-if="roundsWithPhaseBreakdown.length > 0" class="panel section-card">
-                <div class="section-head">
-                  <h2>分阶段耗时构成（自动采集日志）</h2>
-                </div>
-                <div class="phase-bars">
-                  <div
-                    v-for="rd in roundsWithPhaseBreakdown"
-                    :key="rd.round"
-                    class="phase-bar-row"
-                  >
-                    <div class="phase-bar-label mono">
-                      {{ rd.round }} ({{ rd.metrics?.browserDriver || rd.browserDriver }})
-                    </div>
-                    <div class="phase-track">
-                      <div
-                        v-for="seg in phaseSegments(rd)"
-                        :key="seg.key"
-                        class="phase-seg"
-                        :class="seg.key"
-                        :style="{ width: `${seg.pct}%` }"
-                        :title="`${seg.label}: ${seg.sec}s (${seg.steps}步)`"
-                      >
-                        <span v-if="seg.pct >= 12">{{ seg.label }} {{ seg.sec }}s</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-                <div class="phase-legend">
-                  <span><i class="dot prep"></i>准备 prep</span>
-                  <span><i class="dot exec"></i>执行 exec</span>
-                  <span><i class="dot evidence"></i>取证 evidence</span>
-                  <span><i class="dot recover"></i>恢复 recover</span>
-                </div>
-              </div>
-            </div>
-          </div>
+          </section>
         </div>
-      </template>
+      </div>
     </section>
 
-    <!-- Launch Test Modal -->
-    <LaunchTestModal
-      :open="launchModalOpen"
-      :runs="runs"
-      @close="launchModalOpen = false"
-      @launched="onSessionLaunched"
-      @go-config="launchModalOpen = false; emit('go-config')"
+    <!-- Modals & Drawers -->
+    <ExportModal
+      v-if="exportModalOpen && detail"
+      :run-id="detail.runFile.runId"
+      :round="detail.activeRound.round"
+      @close="exportModalOpen = false"
       @notify="(m) => emit('notify', m)"
     />
 
-    <!-- Slide-over Evidence Drawer -->
+    <LaunchTestModal
+      v-if="launchModalOpen"
+      :runs="runs"
+      @close="launchModalOpen = false"
+      @launched="onSessionLaunched"
+      @notify="(m) => emit('notify', m)"
+    />
+
     <EvidenceDrawer
-      :open="drawerOpen"
-      :run-id="detail?.runFile.runId || ''"
+      v-if="drawerOpen && detail"
+      :run-id="detail.runFile.runId"
       :rel-path="drawerRelPath"
       :all-json-files="allJsonFiles"
       @close="drawerOpen = false"
-      @lightbox="openLightbox"
+      @select-file="(p) => (drawerRelPath = p)"
+      @notify="(m) => emit('notify', m)"
     />
 
-    <!-- Single-Image Fullscreen Lightbox -->
+    <!-- Single Image Lightbox -->
     <div
       v-if="lightboxPath && detail"
       class="lightbox-backdrop"
       @click.self="lightboxPath = ''"
     >
-      <div class="lightbox-topbar">
-        <span class="mono">{{ lightboxPath }} ({{ lightboxIndex + 1 }}/{{ allImages.length }})</span>
-        <div class="lightbox-controls">
-          <button type="button" class="btn btn-sm" @click="stepLightbox(-1)">上一张 ←</button>
-          <button type="button" class="btn btn-sm" @click="stepLightbox(1)">下一张 →</button>
-          <button type="button" class="btn btn-sm" @click="lightboxPath = ''">关闭 Esc</button>
+      <div class="lightbox-panel">
+        <div class="lightbox-bar">
+          <span class="mono">{{ lightboxPath }}</span>
+          <div class="lightbox-controls">
+            <button type="button" class="btn-accent-text" @click="stepLightbox(-1)">上一张</button>
+            <button type="button" class="btn-accent-text" @click="stepLightbox(1)">下一张</button>
+            <button type="button" class="btn-accent-text" @click="lightboxPath = ''">关闭 (Esc)</button>
+          </div>
+        </div>
+        <div class="lightbox-stage">
+          <img
+            :src="api.runFileUrl(detail.runFile.runId, lightboxPath)"
+            :alt="lightboxPath"
+          />
         </div>
       </div>
-      <img
-        :src="api.runFileUrl(detail.runFile.runId, lightboxPath)"
-        :alt="lightboxPath"
-        class="lightbox-img"
-      />
     </div>
 
-    <!-- Dual-Viewport Side-by-Side Fullscreen Lightbox -->
+    <!-- Dual-Viewport Lightbox -->
     <div
       v-if="dualLightboxPair && detail"
       class="lightbox-backdrop"
       @click.self="dualLightboxPair = null"
     >
-      <div class="lightbox-topbar">
-        <span>
-          <strong>{{ dualLightboxPair.state }}</strong>
-          · <span class="mono">{{ dualLightboxPair.leftViewport }} vs {{ dualLightboxPair.rightViewport }}</span>
-        </span>
-        <button type="button" class="btn btn-sm" @click="dualLightboxPair = null">
-          关闭 Esc
-        </button>
-      </div>
-      <div class="dual-lightbox-grid">
-        <div class="dual-lightbox-col">
-          <div class="dual-lightbox-label mono">{{ dualLightboxPair.leftViewport }} · {{ dualLightboxPair.leftLabel }}</div>
-          <img
-            :src="api.runFileUrl(detail.runFile.runId, dualLightboxPair.leftPath)"
-            :alt="dualLightboxPair.leftLabel"
-            class="dual-lightbox-img"
-          />
+      <div class="lightbox-panel dual-panel">
+        <div class="lightbox-bar">
+          <strong>{{ dualLightboxPair.state }} · 双视口对比</strong>
+          <button type="button" class="btn-accent-text" @click="dualLightboxPair = null">关闭 (Esc)</button>
         </div>
-        <div class="dual-lightbox-col">
-          <div class="dual-lightbox-label mono">{{ dualLightboxPair.rightViewport }} · {{ dualLightboxPair.rightLabel }}</div>
-          <img
-            :src="api.runFileUrl(detail.runFile.runId, dualLightboxPair.rightPath)"
-            :alt="dualLightboxPair.rightLabel"
-            class="dual-lightbox-img"
-          />
+        <div class="dual-grid">
+          <div>
+            <div class="dual-cap mono">{{ dualLightboxPair.leftViewport }} · {{ dualLightboxPair.leftLabel }}</div>
+            <img :src="api.runFileUrl(detail.runFile.runId, dualLightboxPair.leftPath)" :alt="dualLightboxPair.leftLabel" />
+          </div>
+          <div>
+            <div class="dual-cap mono">{{ dualLightboxPair.rightViewport }} · {{ dualLightboxPair.rightLabel }}</div>
+            <img :src="api.runFileUrl(detail.runFile.runId, dualLightboxPair.rightPath)" :alt="dualLightboxPair.rightLabel" />
+          </div>
         </div>
       </div>
     </div>
@@ -606,14 +433,13 @@
 
 <script setup lang="ts">
 import { marked } from "marked";
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import {
   api,
   type EvidenceFileItem,
   type LiveCodexSession,
   type RunDetailResponse,
   type RunListItem,
-  type RunRound,
   type VisualComparisonItem,
 } from "../api";
 import DataCleanupTab from "../components/DataCleanupTab.vue";
@@ -621,8 +447,13 @@ import DecisionOverviewTab from "../components/DecisionOverviewTab.vue";
 import EvidenceCenterTab from "../components/EvidenceCenterTab.vue";
 import EvidenceDrawer from "../components/EvidenceDrawer.vue";
 import ExecutionDetailsTab from "../components/ExecutionDetailsTab.vue";
+import ExportModal from "../components/ExportModal.vue";
 import LaunchTestModal from "../components/LaunchTestModal.vue";
 import LiveRunConsole from "../components/LiveRunConsole.vue";
+
+const props = defineProps<{
+  launchTrigger?: number;
+}>();
 
 const emit = defineEmits<{
   "go-config": [];
@@ -633,6 +464,7 @@ const runs = ref<RunListItem[]>([]);
 const codexSessions = ref<LiveCodexSession[]>([]);
 const activeSessionId = ref("");
 const launchModalOpen = ref(false);
+const exportModalOpen = ref(false);
 const loadingRuns = ref(true);
 const searchQuery = ref("");
 const selectedRunId = ref("");
@@ -642,7 +474,7 @@ const loadingDetail = ref(false);
 const subTab = ref<
   "overview" | "details" | "evidence" | "cleanup" | "charter" | "compare"
 >("overview");
-const detailsInitialLayer = ref<string>("");
+const detailsInitialLayer = ref("");
 const evidenceInitialView = ref<"files" | "visual">("files");
 const contentScrollEl = ref<HTMLElement | null>(null);
 
@@ -653,6 +485,13 @@ const drawerOpen = ref(false);
 const drawerRelPath = ref("");
 const lightboxPath = ref("");
 const dualLightboxPair = ref<VisualComparisonItem | null>(null);
+
+watch(
+  () => props.launchTrigger,
+  (v) => {
+    if (v && v > 0) launchModalOpen.value = true;
+  },
+);
 
 const starterPrompt = `请使用 selftest skill，对当前仓库分支执行提测前自测。
 你只扮演独立测试工程师，严禁修改任何业务源码或已有单测。
@@ -692,6 +531,13 @@ const filteredRuns = computed(() => {
   );
 });
 
+const defectsCount = computed(
+  () =>
+    detail.value?.structuredDefects?.length ??
+    detail.value?.structuredReport.defects.length ??
+    0,
+);
+
 const allImages = computed(() =>
   (detail.value?.evidenceFiles ?? []).filter((f) => f.category === "image"),
 );
@@ -707,49 +553,20 @@ const renderedCharter = computed(() => {
   return marked.parse(detail.value.charterMarkdown, { async: false }) as string;
 });
 
-const warningCount = computed(() => {
-  const c = detail.value?.coverageCounts;
-  return c ? c.blocked + c.untested + c.pending + c.mixed : 0;
-});
-
-const coverageBarTitle = computed(() => {
-  const c = detail.value?.coverageCounts;
-  if (!c) return "";
-  return `共 ${c.total} 项：通过 ${c.pass} / 失败 ${c.fail} / 部分覆盖 ${c.partial} / 阻塞 ${c.blocked} / 未执行 ${c.untested} / 待确认 ${c.pending}${c.mixed ? ` / 未细分 ${c.mixed}` : ""}`;
-});
-
-const roundsWithPhaseBreakdown = computed(() =>
-  (detail.value?.runFile.rounds ?? []).filter((r) => r.metrics?.phaseBreakdown),
-);
-
-function pct(part: number, total: number): string {
-  if (total <= 0) return "0%";
-  return `${Math.max(2, (part / total) * 100)}%`;
-}
-
-function phaseSegments(rd: RunRound) {
-  const pb = rd.metrics?.phaseBreakdown;
-  if (!pb) return [];
-  const raw = [
-    { key: "prep", label: "准备", sec: pb.prep?.durationSec ?? 0, steps: pb.prep?.steps ?? 0 },
-    { key: "exec", label: "执行", sec: pb.exec?.durationSec ?? 0, steps: pb.exec?.steps ?? 0 },
-    { key: "evidence", label: "取证", sec: pb.evidence?.durationSec ?? 0, steps: pb.evidence?.steps ?? 0 },
-    { key: "recover", label: "恢复", sec: pb.recover?.durationSec ?? 0, steps: pb.recover?.steps ?? 0 },
-  ].filter((x) => x.sec > 0);
-  const total = raw.reduce((s, x) => s + x.sec, 0) || 1;
-  return raw.map((x) => ({ ...x, pct: Math.max(4, (x.sec / total) * 100) }));
-}
-
 const lightboxIndex = computed(() =>
   allImages.value.findIndex((i) => i.relPath === lightboxPath.value),
 );
 
+function shortConclusion(c: string): string {
+  const idx = c.indexOf("（");
+  return idx > 0 ? c.slice(0, idx) : c;
+}
+
 function conclusionTone(c: string): string {
   if (c.includes("不建议") || c.includes("缺陷") || c.includes("失败")) return "fail";
-  if (c.includes("风险") || c.includes("阻塞") || c.includes("缺口")) return "warn";
-  if (c.includes("可提测")) return "pass";
-  if (c.includes("执行中") || c.includes("待确认")) return "accent";
-  return "";
+  if (c.includes("风险") || c.includes("条件") || c.includes("阻塞") || c.includes("缺口")) return "warn";
+  if (c.includes("可提测") || c.includes("建议提测") || c.includes("已完成")) return "pass";
+  return "info";
 }
 
 function roundStatusLabel(s: string): string {
@@ -758,16 +575,17 @@ function roundStatusLabel(s: string): string {
   return "进行中";
 }
 
-function formatTime(iso: string): string {
-  if (!iso) return "-";
+function formatShortDate(iso: string): string {
+  if (!iso) return "";
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  if (Number.isNaN(d.getTime())) return iso.slice(5, 10);
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${mm}/${dd}`;
+}
+
+function formatDateOnly(iso: string): string {
+  return iso ? iso.slice(0, 10) : "-";
 }
 
 function goDetails(layer?: string) {
@@ -788,7 +606,13 @@ function resolveLinkPath(target: string): string {
   const round = detail.value?.activeRound.round || "R1";
   const match = detail.value?.evidenceFiles.find((f) => f.name === clean);
   if (match) return match.relPath;
-  if (clean.startsWith("report-") || clean.startsWith("details-") || clean.startsWith("cleanup-") || clean === "charter.md" || clean === "run.json") {
+  if (
+    clean.startsWith("report-") ||
+    clean.startsWith("details-") ||
+    clean.startsWith("cleanup-") ||
+    clean === "charter.md" ||
+    clean === "run.json"
+  ) {
     return clean;
   }
   const att = detail.value?.roundAttachments.find((a) => a.name === clean);
@@ -824,7 +648,7 @@ function sessionStatusLabel(s: LiveCodexSession["status"]): string {
     starting: "启动中",
     running: "执行中",
     waiting_approval: "待审批",
-    waiting_gate1: "待闸门1确认",
+    waiting_gate1: "待闸门1",
     waiting_user: "待回复",
     completed: "已完成",
     interrupted: "已中断",
@@ -837,7 +661,7 @@ function sessionStatusTone(s: LiveCodexSession["status"]): string {
   if (s === "completed") return "pass";
   if (s === "error" || s === "interrupted") return "fail";
   if (s === "waiting_approval" || s === "waiting_user") return "warn";
-  return "accent";
+  return "info";
 }
 
 function openLiveSession(sessionId: string) {
@@ -855,18 +679,11 @@ function onSessionLaunched(session: LiveCodexSession) {
 }
 
 function onSessionUpdated(updated: LiveCodexSession) {
-  const idx = codexSessions.value.findIndex(
-    (s) => s.sessionId === updated.sessionId,
-  );
+  const idx = codexSessions.value.findIndex((s) => s.sessionId === updated.sessionId);
   const prevReportExists = idx >= 0 ? codexSessions.value[idx]!.disk.reportExists : false;
-  if (idx >= 0) {
-    codexSessions.value[idx] = updated;
-  } else {
-    codexSessions.value.unshift(updated);
-  }
-  if (updated.disk.reportExists && !prevReportExists) {
-    void loadRuns(true);
-  }
+  if (idx >= 0) codexSessions.value[idx] = updated;
+  else codexSessions.value.unshift(updated);
+  if (updated.disk.reportExists && !prevReportExists) void loadRuns(true);
 }
 
 async function openReportFromSession(runId: string, round?: string) {
@@ -889,11 +706,7 @@ async function loadRuns(silent = false) {
   try {
     const res = await api.listRuns();
     runs.value = res.runs;
-    if (
-      runs.value.length > 0 &&
-      !selectedRunId.value &&
-      !activeSessionId.value
-    ) {
+    if (runs.value.length > 0 && !selectedRunId.value && !activeSessionId.value) {
       await selectRun(runs.value[0]!.runId);
     }
   } finally {
@@ -910,9 +723,7 @@ async function selectRun(runId: string, round?: string) {
     const res = await api.getRunDetail(runId, round);
     detail.value = res;
     activeRoundName.value = res.activeRound.round;
-    if (subTab.value === "compare" && !res.compare) {
-      subTab.value = "overview";
-    }
+    if (subTab.value === "compare" && !res.compare) subTab.value = "overview";
     contentScrollEl.value?.scrollTo({ top: 0 });
   } finally {
     loadingDetail.value = false;
@@ -920,441 +731,343 @@ async function selectRun(runId: string, round?: string) {
 }
 
 async function switchRound(round: string) {
-  if (subTab.value === "compare") {
-    subTab.value = "overview";
-  }
-  if (selectedRunId.value) {
-    await selectRun(selectedRunId.value, round);
-  }
+  if (!detail.value) return;
+  if (subTab.value === "compare") subTab.value = "overview";
+  await selectRun(detail.value.runFile.runId, round);
 }
 
 async function reloadCurrentRun() {
-  if (selectedRunId.value) {
-    await selectRun(selectedRunId.value, activeRoundName.value);
-    emit("notify", "已重新核查本轮证据完整性");
-  }
+  if (!detail.value) return;
+  await selectRun(detail.value.runFile.runId, detail.value.activeRound.round);
 }
 
 async function copyCleanupSql() {
   if (!detail.value?.cleanupSql) return;
   await navigator.clipboard.writeText(detail.value.cleanupSql);
-  emit("notify", "清理 SQL 已复制，请核对行数后在测试库手工执行");
-}
-
-async function copyStarterPrompt() {
-  await navigator.clipboard.writeText(starterPrompt);
-  emit("notify", "启动话术已复制");
+  emit("notify", "清理 SQL 已复制到剪贴板");
 }
 
 async function handleMarkCleaned() {
   if (!detail.value) return;
-  const round = detail.value.activeRound.round;
-  if (!window.confirm(`确认已在测试库手工执行完 ${detail.value.cleanupFileName}，并将 ${round} 标记为已清理？`)) {
-    return;
-  }
   markingCleaned.value = true;
   try {
-    await api.markCleaned(detail.value.runFile.runId, round);
-    await selectRun(detail.value.runFile.runId, round);
-    emit("notify", `${round} 已标记为已清理`);
+    await api.markCleaned(detail.value.runFile.runId, detail.value.activeRound.round);
+    await reloadCurrentRun();
+    await loadRuns(true);
+    emit("notify", `已标记 ${detail.value.activeRound.round} 数据已清理`);
+  } catch (err) {
+    emit("notify", err instanceof Error ? err.message : String(err));
   } finally {
     markingCleaned.value = false;
   }
 }
 
-function onKeydown(e: KeyboardEvent) {
-  if (dualLightboxPair.value) {
-    if (e.key === "Escape") dualLightboxPair.value = null;
-    return;
-  }
-  if (lightboxPath.value) {
-    if (e.key === "Escape") lightboxPath.value = "";
-    else if (e.key === "ArrowLeft") stepLightbox(-1);
-    else if (e.key === "ArrowRight") stepLightbox(1);
-    return;
-  }
-  if (drawerOpen.value && e.key === "Escape") {
-    drawerOpen.value = false;
+async function copyStarterPrompt() {
+  await navigator.clipboard.writeText(starterPrompt);
+  emit("notify", "已复制启动话术");
+}
+
+function onKeyDown(e: KeyboardEvent) {
+  if (e.key === "Escape") {
+    if (exportModalOpen.value) exportModalOpen.value = false;
+    else if (lightboxPath.value) lightboxPath.value = "";
+    else if (dualLightboxPair.value) dualLightboxPair.value = null;
+    else if (drawerOpen.value) drawerOpen.value = false;
+  } else if (lightboxPath.value && e.key === "ArrowLeft") {
+    stepLightbox(-1);
+  } else if (lightboxPath.value && e.key === "ArrowRight") {
+    stepLightbox(1);
   }
 }
 
 onMounted(() => {
   void loadSessions();
   void loadRuns();
-  window.addEventListener("keydown", onKeydown);
+  window.addEventListener("keydown", onKeyDown);
 });
 
 onUnmounted(() => {
-  window.removeEventListener("keydown", onKeydown);
+  window.removeEventListener("keydown", onKeyDown);
 });
 </script>
 
 <style scoped>
 .reports-layout {
-  display: flex;
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
   height: 100%;
   overflow: hidden;
 }
 
-.runs-sidebar {
-  width: 280px;
-  flex: 0 0 280px;
-  background: var(--bg-surface);
-  border-right: 1px solid var(--border);
+.run-rail {
+  background: var(--surface-subtle);
+  border-right: 1px solid var(--line);
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  min-height: 0;
   overflow: hidden;
 }
 
-.sidebar-top {
-  padding: 12px;
-  border-bottom: 1px solid var(--border);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.rail-search-wrap {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
 }
 
-.launch-cta-btn {
-  width: 100%;
-  height: 34px;
-  font-weight: 600;
-}
-
-.sidebar-group-label {
-  padding: 6px 4px 2px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--ink-muted);
-  letter-spacing: 0.02em;
-}
-
-.session-item {
-  border-left: 3px solid var(--accent);
-}
-
-.mini-pulse {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-  animation: st-mini-pulse 1.2s ease-in-out infinite;
-}
-
-@keyframes st-mini-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.3; }
-}
-
-.sidebar-empty {
+.rail-empty {
   padding: 24px 16px;
-  color: var(--ink-muted);
-  font-size: 13px;
-  text-align: center;
+  font-size: var(--text-sm);
+  color: var(--ink-3);
 }
 
-.runs-list {
+.rail-list {
   flex: 1;
   overflow-y: auto;
-  overflow-x: hidden;
-  padding: 8px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 
-.run-item {
-  width: 100%;
-  min-width: 0;
-  overflow: hidden;
-  text-align: left;
-  padding: 10px 12px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
-}
-
-.run-item:hover {
-  background: var(--bg-canvas);
-  border-color: var(--border-strong);
-}
-
-.run-item.active {
-  background: var(--accent-soft);
-  border-color: #93c5fd;
-}
-
-.run-item-title {
+.rail-group-label {
+  padding: 10px 16px 6px;
+  font-size: var(--text-sm);
   font-weight: 600;
-  font-size: 13px;
-  color: var(--ink-primary);
-  line-height: 1.4;
+  color: var(--ink-3);
+  border-bottom: 1px solid var(--line);
+}
+
+.rail-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 14px 16px;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  border-left: 3px solid transparent;
+  background: transparent;
+  text-align: left;
+  transition: background-color 160ms var(--ease), border-color 160ms var(--ease);
+}
+
+.rail-item:hover {
+  background: var(--surface-hover);
+}
+
+.rail-item[aria-selected="true"] {
+  background: var(--surface);
+  border-left-color: var(--accent);
+}
+
+.rail-item-title {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.38;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  word-break: break-word;
-  overflow-wrap: anywhere;
 }
 
-.run-item-status-row {
+.rail-item-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  min-width: 0;
+  font-size: var(--text-sm);
 }
 
-.run-item-badge {
-  font-size: 11.5px;
-  padding: 1px 7px;
-  max-width: 148px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.run-item-rounds {
-  font-size: 11.5px;
-  color: var(--ink-secondary);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.run-item-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
-  color: var(--ink-muted);
-}
-
-.run-item-time {
-  font-size: 11.5px;
-  color: var(--ink-muted);
+.rail-status {
+  font-weight: 600;
   white-space: nowrap;
 }
 
-.reports-main {
-  flex: 1;
+.rail-status.fail { color: var(--fail); }
+.rail-status.pass { color: var(--pass); }
+.rail-status.warn { color: var(--warn); }
+.rail-status.info { color: var(--info); }
+
+.rail-time {
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+/* Right Canvas */
+.report-canvas {
+  background: var(--surface);
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 
-.main-loading {
-  padding: 48px;
-  text-align: center;
-  color: var(--ink-secondary);
+.report-scroll {
+  flex: 1;
+  overflow-y: auto;
 }
 
-.empty-hero {
+.report-inner {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 32px 40px 64px;
+}
+
+.empty-state,
+.canvas-loading {
   flex: 1;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: 32px;
+  color: var(--ink-3);
 }
 
-.empty-card {
-  max-width: 600px;
-  width: 100%;
-  padding: 24px;
-}
-
-.empty-card h2 {
-  margin: 0 0 8px;
-  font-size: 17px;
+.empty-inner {
+  max-width: 520px;
 }
 
 .empty-desc {
-  margin: 0 0 14px;
-  color: var(--ink-secondary);
+  margin: 8px 0 20px;
+  color: var(--ink-2);
 }
 
 .empty-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
-  margin-top: 14px;
 }
 
-.detail-header {
-  flex: 0 0 auto;
-  background: var(--bg-surface);
-  border-bottom: 1px solid var(--border);
-  padding: 14px 24px 0;
-}
-
-.detail-inner {
-  max-width: 1200px;
-  width: 100%;
-  margin: 0 auto;
-}
-
-.detail-title-row {
+.report-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
+  gap: 16px 24px;
+  margin-bottom: 20px;
 }
 
-.detail-title-block {
+.report-head-left {
+  flex: 1 1 360px;
   min-width: 0;
 }
 
-.detail-title {
+.page-h1 {
+  margin: 0 0 8px;
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.22;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+}
+
+.report-meta-line {
   margin: 0;
-  font-size: 18px;
-  font-weight: 600;
-}
-
-.detail-subtitle {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px;
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--ink-secondary);
+  gap: 4px 16px;
+  font-size: var(--text-sm);
+  color: var(--ink-3);
 }
 
-.round-pills {
+.report-meta-line code {
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.report-head-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-}
-
-.round-pill {
-  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 10px;
+  gap: 10px;
+}
+
+/* Verdict Summary Strip */
+.verdict-strip {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 28px;
+  padding: 20px 24px;
+  margin-bottom: 24px;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  align-items: center;
+}
+
+.verdict-strip.tone-fail { background: var(--fail-bg); }
+.verdict-strip.tone-pass { background: var(--pass-bg); }
+.verdict-strip.tone-warn { background: var(--warn-bg); }
+
+.verdict-strip-copy {
+  padding-left: 16px;
+  border-left: 3px solid var(--info);
+  max-width: 60ch;
+}
+
+.verdict-strip.tone-fail .verdict-strip-copy { border-left-color: var(--fail); }
+.verdict-strip.tone-pass .verdict-strip-copy { border-left-color: var(--pass); }
+.verdict-strip.tone-warn .verdict-strip-copy { border-left-color: var(--warn); }
+
+.verdict-strip-title {
+  margin: 0 0 4px;
+  font-size: var(--text-h);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.verdict-strip.tone-fail .verdict-strip-title { color: var(--fail); }
+.verdict-strip.tone-pass .verdict-strip-title { color: var(--pass); }
+.verdict-strip.tone-warn .verdict-strip-title { color: var(--warn); }
+
+.verdict-strip-copy p {
+  margin: 0;
+  font-size: var(--text-body);
+  color: var(--ink);
+}
+
+.verdict-strip-nums {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  background: var(--surface);
+  border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  border: 1px solid var(--border-strong);
-  background: var(--bg-surface);
-  font-size: 12.5px;
-  cursor: pointer;
-  color: var(--ink-primary);
 }
 
-.round-pill:hover {
-  background: var(--bg-subtle);
+.stat-col {
+  padding: 12px 14px;
 }
 
-.round-pill.active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: #ffffff;
+.stat-col + .stat-col {
+  border-left: 1px solid var(--line);
 }
 
-.round-driver {
-  font-size: 11.5px;
-  opacity: 0.85;
-}
-
-.summary-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 10px;
-  margin-top: 10px;
-  padding: 9px 12px;
-  background: var(--bg-canvas);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-}
-
-.coverage-kpi-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--bg-surface);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.coverage-kpi-btn:hover {
-  border-color: var(--accent);
-}
-
-.kpi-total { font-weight: 600; color: var(--ink-primary); }
-.kpi-sep { color: var(--border-strong); }
-.kpi-pass { color: var(--pass); font-weight: 500; }
-.kpi-fail { color: var(--fail); font-weight: 600; }
-.kpi-partial { color: var(--accent); font-weight: 500; }
-.kpi-warn { color: var(--warn); font-weight: 500; }
-
-.req-coverage {
-  font-size: 13px;
+.stat-val {
+  font-size: var(--text-h);
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ink);
   font-variant-numeric: tabular-nums;
-  line-height: 1.6;
-}
-.coverage-bar-track {
-  display: flex;
-  height: 4px;
-  margin-top: 6px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: var(--bg-subtle);
+  white-space: nowrap;
 }
 
-.cb-seg.pass { background: var(--pass); }
-.cb-seg.partial { background: #3b82f6; }
-.cb-seg.warn { background: #f59e0b; }
-.cb-seg.fail { background: var(--fail); }
-
-.summary-metric {
-  font-size: 12.5px;
-  color: var(--ink-secondary);
+.stat-lbl {
+  margin-top: 4px;
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+  white-space: nowrap;
 }
 
-.conclusion-note {
-  margin-top: 8px;
-  padding: 7px 12px;
-  border-radius: var(--radius-md);
-  font-size: 12.5px;
-  line-height: 1.5;
-  border: 1px solid var(--border);
-  background: var(--bg-canvas);
-  color: var(--ink-secondary);
-}
-
-.conclusion-note.fail {
-  background: var(--fail-bg);
-  border-color: var(--fail-border);
-  color: var(--fail);
-}
-
-.conclusion-note.warn {
-  background: var(--warn-bg);
-  border-color: var(--warn-border);
-  color: var(--warn);
-}
-
-.conclusion-note.pass {
-  background: var(--pass-bg);
-  border-color: var(--pass-border);
-  color: var(--pass);
-}
-
-.amendment-box {
-  margin-top: 8px;
-  padding: 10px 12px;
-  background: var(--accent-soft);
-  border: 1px solid #bfdbfe;
-  border-radius: var(--radius-md);
+.amendment-list {
+  margin-bottom: 20px;
+  padding: 12px 16px;
+  background: var(--bg);
+  border-left: 3px solid var(--accent);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  font-size: var(--text-sm);
 }
 
 .amendment-row {
@@ -1362,223 +1075,178 @@ onUnmounted(() => {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
 }
 
 .subtabs {
   display: flex;
+  align-items: center;
   gap: 4px;
-  margin-top: 10px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 24px;
   overflow-x: auto;
 }
 
 .subtab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
+  position: relative;
+  padding: 10px 16px;
   border: none;
-  border-bottom: 2px solid transparent;
   background: transparent;
-  color: var(--ink-secondary);
-  font-size: 13px;
+  color: var(--ink-2);
+  font-size: var(--text-body);
   font-weight: 500;
-  cursor: pointer;
   white-space: nowrap;
+  transition: color 160ms var(--ease);
 }
 
 .subtab:hover {
-  color: var(--ink-primary);
+  color: var(--ink);
 }
 
-.subtab.active {
-  color: var(--accent);
-  border-bottom-color: var(--accent);
-}
-
-.subtab-pill {
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.subtab-warn-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--warn);
-}
-
-.detail-content {
-  flex: 1;
-  overflow-y: auto;
-  padding: 18px 24px 36px;
-}
-
-.stack-gap {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.section-card {
-  padding: 16px 18px;
-}
-
-.section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
-.section-head h2 {
-  margin: 0;
-  font-size: 14.5px;
+.subtab[aria-selected="true"] {
+  color: var(--ink);
   font-weight: 600;
 }
 
-.notes-cell {
-  max-width: 260px;
-  font-size: 12px;
-  color: var(--ink-secondary);
+.subtab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--accent);
 }
 
-.phase-bars {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
+.sec-h2 {
+  font-size: var(--text-h);
+  font-weight: 600;
 }
 
-.phase-bar-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.phase-bar-label {
-  width: 160px;
-  flex-shrink: 0;
-  font-size: 12.5px;
-}
-
-.phase-track {
-  flex: 1;
-  height: 24px;
-  display: flex;
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  background: var(--bg-subtle);
-}
-
-.phase-seg {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  color: #ffffff;
-  white-space: nowrap;
-  overflow: hidden;
-  padding: 0 4px;
-}
-
-.phase-seg.prep { background: #64748b; }
-.phase-seg.exec { background: #1d4ed8; }
-.phase-seg.evidence { background: #15803d; }
-.phase-seg.recover { background: #d97706; }
-
-.phase-legend {
-  display: flex;
-  gap: 16px;
-  margin-top: 12px;
-  font-size: 12px;
-  color: var(--ink-secondary);
-}
-
-.phase-legend .dot {
-  display: inline-block;
-  width: 10px;
-  height: 10px;
-  border-radius: 2px;
-  margin-right: 5px;
-}
-
-.phase-legend .dot.prep { background: #64748b; }
-.phase-legend .dot.exec { background: #1d4ed8; }
-.phase-legend .dot.evidence { background: #15803d; }
-.phase-legend .dot.recover { background: #d97706; }
-
+/* Lightbox */
 .lightbox-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 150;
-  background: rgba(15, 23, 42, 0.9);
+  z-index: 200;
+  background: rgba(17, 24, 28, 0.82);
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 20px;
+  padding: 24px;
 }
 
-.lightbox-topbar {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 48px;
-  padding: 0 20px;
+.lightbox-panel {
+  width: min(960px, 100%);
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+}
+
+.lightbox-panel.dual-panel {
+  width: min(1240px, 100%);
+}
+
+.lightbox-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: #f8fafc;
-  background: rgba(15, 23, 42, 0.78);
-  font-size: 12.5px;
+  gap: 16px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--text-sm);
 }
 
 .lightbox-controls {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.lightbox-stage {
+  padding: 20px;
+  background: var(--bg);
   display: flex;
-  gap: 8px;
+  justify-content: center;
 }
 
-.lightbox-img {
-  max-width: 92vw;
-  max-height: 82vh;
-  margin-top: 32px;
-  border-radius: var(--radius-md);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4);
+.lightbox-stage img {
+  max-width: 100%;
+  max-height: 76vh;
+  border: 1px solid var(--line);
 }
 
-.dual-lightbox-grid {
+.dual-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
-  width: 96vw;
-  max-height: 84vh;
-  margin-top: 36px;
+  padding: 16px;
+  background: var(--bg);
 }
 
-.dual-lightbox-col {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
+.dual-cap {
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+  margin-bottom: 8px;
 }
 
-.dual-lightbox-label {
-  color: #e2e8f0;
-  font-size: 12px;
+.dual-grid img {
+  width: 100%;
+  max-height: 72vh;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  background: var(--surface);
 }
 
-.dual-lightbox-img {
-  max-width: 100%;
-  max-height: 76vh;
-  border-radius: var(--radius-md);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: #0f172a;
+@media (max-width: 1024px) {
+  .reports-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .run-rail {
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+    max-width: 100%;
+  }
+
+  .rail-list {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+
+  .rail-group-label {
+    display: none;
+  }
+
+  .rail-item {
+    flex: 0 0 220px;
+    border-bottom: none;
+    border-right: 1px solid var(--line);
+  }
+}
+
+@media (max-width: 768px) {
+  .report-inner {
+    padding: 20px 16px 48px;
+  }
+
+  .page-h1 {
+    font-size: 22px;
+  }
+
+  .verdict-strip {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 16px;
+    gap: 16px;
+  }
+
+  .verdict-strip-nums {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .stat-col + .stat-col {
+    border-left: none;
+    border-top: 1px solid var(--line);
+  }
 }
 </style>

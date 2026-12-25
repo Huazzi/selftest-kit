@@ -1,12 +1,12 @@
 <template>
-  <div class="stack-gap">
-    <!-- 1. Shared-Row / Unregistered Cleanup Exceptions (Red Alert) -->
-    <div
+  <div class="cleanup-stack">
+    <!-- Shared-Row / Unregistered Cleanup Exceptions -->
+    <section
       v-if="detail.roundUnregistered.length > 0"
-      class="panel exception-banner"
+      class="cleanup-alert"
     >
-      <div class="exception-head">
-        <span class="badge fail">清理例外 · 不可整行删除</span>
+      <div class="cleanup-alert-head">
+        <span class="st-fail">清理例外 · 不可整行删除</span>
         <strong>
           存在 {{ detail.roundUnregistered.length }} 条共享行 / 未登记写操作，需人工核对后局部回退
         </strong>
@@ -15,96 +15,131 @@
         <div
           v-for="(u, i) in detail.roundUnregistered"
           :key="i"
-          class="exception-item"
+          class="exception-row"
         >
-          <div class="exception-item-top mono">
+          <div class="exception-top mono">
             <strong>{{ u.table }}</strong>
-            <span class="badge">{{ u.case }}</span>
-            <span>来源：{{ u.createdBy }}</span>
+            <span>{{ u.case }}</span>
+            <span class="field-hint">来源：{{ u.createdBy }}</span>
           </div>
           <div class="exception-reason">{{ u.reason }}</div>
-          <div v-if="u.hint" class="exception-hint">建议：{{ u.hint }}</div>
+          <div v-if="u.hint" class="field-hint">建议：{{ u.hint }}</div>
         </div>
       </div>
-    </div>
+    </section>
 
-    <!-- 2. External Non-DB Resources (ES / Cloud / OSS — NOT covered by SQL) -->
-    <section
-      v-if="detail.externalResources"
-      class="panel section-card external-card"
-    >
-      <div class="section-head">
-        <div class="head-title-group">
-          <h2>外部非 DB 资源清单</h2>
-          <span class="badge warn">SQL 覆盖不到 · 需人工清理</span>
+    <!-- Safe Cleanup SQL (with top-right "sql" -> hover "复制" button) -->
+    <section class="cleanup-sec">
+      <div class="cleanup-head">
+        <div>
+          <h2 class="sec-h2">安全清理脚本（{{ detail.cleanupFileName }}）</h2>
+          <p
+            v-if="detail.roundUnregistered.length || detail.cleanupSql?.startsWith('-- BLOCKED')"
+            class="field-hint st-fail"
+          >
+            禁止执行旧脚本。请核对账本例外后重新生成清理脚本。
+          </p>
+          <p v-else class="field-hint">
+            按子表优先与精确主键生成，仅预览不自动执行；人工核对行数在测试库执行后标记已清理。
+          </p>
+        </div>
+        <div class="head-actions">
+          <button
+            v-if="detail.activeRound.status !== 'cleaned'"
+            type="button"
+            class="btn btn-primary"
+            :disabled="markingCleaned || !detail.cleanupSql || detail.cleanupSql.startsWith('-- BLOCKED')"
+            @click="emit('mark-cleaned')"
+          >
+            {{ markingCleaned ? "更新中..." : "标记本轮已清理" }}
+          </button>
+          <span v-else class="st-pass">
+            已于 {{ formatTime(detail.activeRound.cleanup.executedAt || "") }} 清理
+          </span>
+        </div>
+      </div>
+
+      <div v-if="detail.cleanupSql" class="sql-box">
+        <button
+          v-if="!detail.cleanupSql.startsWith('-- BLOCKED')"
+          type="button"
+          class="sql-corner-btn"
+          :class="{ copied: sqlCopied }"
+          aria-label="复制清理 SQL"
+          @click="handleCopySql"
+        >
+          <span class="lbl-lang">sql</span>
+          <span class="lbl-copy">{{ sqlCopied ? "已复制" : "复制" }}</span>
+        </button>
+        <pre class="code-block sql-pre">{{ detail.cleanupSql }}</pre>
+      </div>
+      <p v-else class="field-hint">本轮尚未生成清理 SQL。</p>
+    </section>
+
+    <!-- External Non-DB Resources -->
+    <section v-if="detail.externalResources" class="cleanup-sec">
+      <div class="cleanup-head">
+        <div>
+          <h2 class="sec-h2">外部非 DB 资源清单</h2>
+          <p class="field-hint">SQL 无法覆盖的 ES / 云盘 / OSS 资源，需人工核对清理。</p>
         </div>
         <button
           type="button"
-          class="btn btn-sm mono"
+          class="btn-accent-text"
           @click="emit('open-file', detail.externalResources.filePath)"
         >
           查看原 JSON
         </button>
       </div>
 
-      <div class="external-groups">
-        <div
-          v-for="group in externalGroups"
-          :key="group.key"
-          class="external-group"
-        >
-          <div class="external-group-head">
-            <strong>{{ group.title }}</strong>
-            <span class="badge mono">{{ group.items.length }} 项</span>
-          </div>
-
-          <div v-if="group.items.length > 0" class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th style="width: 240px">资源标识</th>
-                  <th>说明 / 名称</th>
-                  <th style="width: 220px">创建方式 / 清理提示</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="(item, idx) in group.items" :key="idx">
-                  <td class="mono ext-id-cell">
-                    <div><strong>{{ item.primaryId }}</strong></div>
-                    <div v-if="item.subIds.length > 0" class="ext-sub-ids">
-                      子项：{{ item.subIds.join(", ") }}
-                    </div>
-                  </td>
-                  <td class="ext-name-cell">{{ item.label }}</td>
-                  <td class="ext-meta-cell">
-                    <div v-if="item.createdBy">{{ item.createdBy }}</div>
-                    <div v-if="item.cleanup" class="field-hint">清理：{{ item.cleanup }}</div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+      <div v-for="group in externalGroups" :key="group.key" class="ext-group">
+        <h3 class="sub-h3">{{ group.title }}（{{ group.items.length }} 项）</h3>
+        <div v-if="group.items.length > 0" class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="width: 220px">资源标识</th>
+                <th>说明 / 名称</th>
+                <th style="width: 220px">创建方式 / 清理提示</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(item, idx) in group.items" :key="idx">
+                <td class="mono">
+                  <strong>{{ item.primaryId }}</strong>
+                  <div v-if="item.subIds.length > 0" class="field-hint">
+                    子项：{{ item.subIds.join(", ") }}
+                  </div>
+                </td>
+                <td>{{ item.label }}</td>
+                <td>
+                  <div v-if="item.createdBy">{{ item.createdBy }}</div>
+                  <div v-if="item.cleanup" class="field-hint">清理：{{ item.cleanup }}</div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </section>
 
-    <!-- 3. DB Write Ledger -->
-    <section class="panel section-card">
-      <div class="section-head">
-        <h2>
-          本轮 DB 新建行登记账本（{{ detail.activeRound.round }} · 共 {{ detail.roundRecords.length }} 条）
+    <!-- DB Write Ledger -->
+    <section class="cleanup-sec">
+      <div class="cleanup-head">
+        <h2 class="sec-h2">
+          本轮数据库新建行账本（共 {{ detail.roundRecords.length }} 条）
         </h2>
       </div>
-      <div v-if="detail.roundRecords.length === 0" class="field-hint">
+      <p v-if="detail.roundRecords.length === 0" class="field-hint">
         本轮未登记数据库写操作记录。
-      </div>
+      </p>
       <div v-else class="table-wrap">
         <table class="data-table">
           <thead>
             <tr>
               <th>数据表</th>
               <th>记录 ID</th>
-              <th>关联用例</th>
+              <th>关联场景</th>
               <th>父级联关系</th>
               <th>来源</th>
               <th>数据标记</th>
@@ -116,9 +151,7 @@
               <td class="mono">{{ rec.id }}</td>
               <td class="mono">{{ rec.case }}</td>
               <td class="mono">
-                <span v-if="rec.parent" class="badge accent">
-                  子表 → {{ rec.parent }}
-                </span>
+                <span v-if="rec.parent" class="st-info">{{ rec.parent }}</span>
                 <span v-else class="field-hint">主表</span>
               </td>
               <td class="mono">{{ rec.createdBy }}</td>
@@ -129,67 +162,25 @@
       </div>
     </section>
 
-    <!-- 4. Safe Cleanup SQL -->
-    <section class="panel section-card">
-      <div class="section-head">
-        <div>
-          <h2>安全清理 SQL（{{ detail.cleanupFileName }}）</h2>
-          <div v-if="detail.roundUnregistered.length || detail.cleanupSql?.startsWith('-- BLOCKED')" class="field-hint">
-            禁止执行旧脚本。请核对账本例外后重新生成 SQL。
-          </div>
-          <div v-else class="field-hint">
-            严格按子表优先与 WHERE id IN (...) 生成，仅生成不自动执行；请在测试库核对行数手工执行后点击标记已清理。
-          </div>
-        </div>
-        <div class="head-actions">
-          <button
-            v-if="detail.cleanupSql && !detail.cleanupSql.startsWith('-- BLOCKED')"
-            type="button"
-            class="btn btn-sm"
-            @click="emit('copy-sql')"
-          >
-            复制 SQL
-          </button>
-          <button
-            v-if="detail.activeRound.status !== 'cleaned'"
-            type="button"
-            class="btn btn-sm btn-primary"
-            :disabled="markingCleaned || !detail.cleanupSql || detail.cleanupSql.startsWith('-- BLOCKED')"
-            @click="emit('mark-cleaned')"
-          >
-            {{ markingCleaned ? "更新中..." : "标记本轮已清理" }}
-          </button>
-          <span v-else class="badge pass">
-            已于 {{ formatTime(detail.activeRound.cleanup.executedAt || "") }} 清理
-          </span>
-        </div>
+    <!-- Round Attachments Index -->
+    <section v-if="detail.roundAttachments.length > 0" class="cleanup-sec">
+      <div class="cleanup-head">
+        <h2 class="sec-h2">本轮附件索引（{{ detail.roundAttachments.length }} 份）</h2>
+        <span class="field-hint">点击任意附件在抽屉预览</span>
       </div>
-      <pre v-if="detail.cleanupSql" class="code-block">{{ detail.cleanupSql }}</pre>
-      <div v-else class="field-hint">本轮尚未生成清理 SQL。</div>
-    </section>
-
-    <!-- 5. Round Attachments Index -->
-    <section
-      v-if="detail.roundAttachments.length > 0"
-      class="panel section-card"
-    >
-      <div class="section-head">
-        <h2>本轮附件索引（{{ detail.roundAttachments.length }} 份）</h2>
-        <span class="field-hint">点击任意附件在右侧抽屉直接查看</span>
-      </div>
-      <div class="attachment-grid">
+      <div class="attachment-list">
         <button
           v-for="att in detail.roundAttachments"
           :key="att.relPath"
           type="button"
-          class="attachment-card"
+          class="attachment-row"
           @click="emit('open-file', att.relPath)"
         >
-          <div class="attachment-top">
-            <span class="badge">{{ att.kind }}</span>
-            <span class="mono att-size">{{ formatBytes(att.size) }}</span>
-          </div>
-          <div class="mono att-name" :title="att.name">{{ att.name }}</div>
+          <span class="mono att-name" :title="att.name">{{ att.name }}</span>
+          <span class="att-meta">
+            <span>{{ att.kind }}</span>
+            <span class="mono num">{{ formatBytes(att.size) }}</span>
+          </span>
         </button>
       </div>
     </section>
@@ -197,7 +188,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import type { RunDetailResponse } from "../api";
 
 const props = defineProps<{
@@ -210,6 +201,18 @@ const emit = defineEmits<{
   "copy-sql": [];
   "mark-cleaned": [];
 }>();
+
+const sqlCopied = ref(false);
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+function handleCopySql() {
+  emit("copy-sql");
+  sqlCopied.value = true;
+  if (copyTimer) clearTimeout(copyTimer);
+  copyTimer = setTimeout(() => {
+    sqlCopied.value = false;
+  }, 1800);
+}
 
 interface NormalizedExtItem {
   primaryId: string;
@@ -248,43 +251,31 @@ const externalGroups = computed(() => {
       const primaryId = String(
         obj.questionId ?? obj.objectId ?? obj.id ?? obj.key ?? `#${idx + 1}`,
       );
-      const subIds = Array.isArray(obj.childIds)
-        ? obj.childIds.map(String)
-        : [];
+      const subIds: string[] = [];
+      for (const field of ["subIds", "childIds", "fileIds", "ids"]) {
+        if (Array.isArray(obj[field])) {
+          subIds.push(...(obj[field] as unknown[]).map((v) => String(v)));
+        }
+      }
       const label = String(
-        obj.fileName ??
-          obj.metadataFileName ??
-          obj.name ??
-          obj.marker ??
-          obj.note ??
-          JSON.stringify(obj),
+        obj.title ?? obj.name ?? obj.label ?? obj.desc ?? obj.path ?? JSON.stringify(obj),
       );
-      return {
-        primaryId,
-        subIds,
-        label,
-        createdBy: typeof obj.createdBy === "string" ? obj.createdBy : "",
-        cleanup: typeof obj.cleanup === "string" ? obj.cleanup : "",
-      };
+      const createdBy = String(obj.createdBy ?? obj.case ?? obj.source ?? "");
+      const cleanup = String(obj.cleanup ?? obj.cleanupHint ?? obj.note ?? "");
+      return { primaryId, subIds, label, createdBy, cleanup };
     });
+
     groups.push({
       key,
       title: titleMap[key.toLowerCase()] ?? key,
       items,
     });
   }
-
   return groups;
 });
 
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-}
-
 function formatTime(iso: string): string {
-  if (!iso) return "-";
+  if (!iso) return "";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleString("zh-CN", {
@@ -294,61 +285,32 @@ function formatTime(iso: string): string {
     minute: "2-digit",
   });
 }
+
+function formatBytes(size: number): string {
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / (1024 * 1024)).toFixed(2)} MB`;
+}
 </script>
 
 <style scoped>
-.stack-gap {
+.cleanup-stack {
   display: flex;
   flex-direction: column;
-  gap: 16px;
 }
 
-.section-card {
-  padding: 16px 18px;
-}
-
-.section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-
-.section-head h2 {
-  margin: 0;
-  font-size: 14.5px;
-  font-weight: 600;
-}
-
-.head-title-group {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.exception-banner {
-  padding: 14px 16px;
+.cleanup-alert {
+  padding: 16px 20px;
+  margin-bottom: 24px;
   background: var(--fail-bg);
-  border-color: var(--fail-border);
-  border-left: 4px solid var(--fail);
+  border-left: 3px solid var(--fail);
 }
 
-.exception-head {
+.cleanup-alert-head {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  color: var(--fail);
-  font-size: 13.5px;
+  align-items: baseline;
+  gap: 8px 12px;
   margin-bottom: 10px;
 }
 
@@ -358,111 +320,148 @@ function formatTime(iso: string): string {
   gap: 8px;
 }
 
-.exception-item {
-  padding: 10px 12px;
-  background: var(--bg-surface);
-  border: 1px solid var(--fail-border);
-  border-radius: var(--radius-md);
-  font-size: 12.5px;
+.exception-row {
+  padding-top: 8px;
+  border-top: 1px solid var(--fail-border);
 }
 
-.exception-item-top {
+.exception-top {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 4px;
+  gap: 10px;
+  font-size: var(--text-sm);
 }
 
 .exception-reason {
-  color: var(--ink-primary);
-  line-height: 1.5;
+  margin-top: 2px;
+  font-size: var(--text-body);
 }
 
-.exception-hint {
-  margin-top: 4px;
-  color: var(--ink-secondary);
+.cleanup-sec {
+  padding: 24px 0;
+  border-top: 1px solid var(--line);
 }
 
-.external-card {
-  border-left: 4px solid var(--warn);
+.cleanup-sec:first-child {
+  padding-top: 0;
+  border-top: none;
 }
 
-.external-groups {
+.cleanup-head {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin-bottom: 14px;
 }
 
-.external-group-head {
+.sec-h2 {
+  margin: 0;
+  font-size: var(--text-h);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.sub-h3 {
+  margin: 16px 0 8px;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.head-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-  font-size: 13px;
-}
-
-.ext-id-cell {
-  word-break: break-all;
-  font-size: 12px;
-}
-
-.ext-sub-ids {
-  margin-top: 3px;
-  font-size: 11px;
-  color: var(--ink-secondary);
-}
-
-.ext-name-cell {
-  word-break: break-all;
-  font-size: 12.5px;
-}
-
-.ext-meta-cell {
-  font-size: 12px;
-  color: var(--ink-secondary);
-}
-
-.attachment-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
   gap: 10px;
 }
 
-.attachment-card {
-  text-align: left;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
+.sql-box {
+  position: relative;
+}
+
+.sql-pre {
+  padding-right: 76px;
+  max-height: 440px;
+}
+
+.sql-corner-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 3px 9px;
   border-radius: var(--radius-md);
-  background: var(--bg-canvas);
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.3;
+  transition: background-color 160ms var(--ease), color 160ms var(--ease), border-color 160ms var(--ease);
 }
 
-.attachment-card:hover {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+.sql-corner-btn .lbl-copy {
+  display: none;
+  font-family: var(--font-sans);
+  font-weight: 600;
 }
 
-.attachment-top {
+.sql-box:hover .sql-corner-btn,
+.sql-corner-btn:focus-visible,
+.sql-corner-btn.copied {
+  background: var(--surface);
+  border-color: var(--line-strong);
+  color: var(--accent);
+}
+
+.sql-box:hover .sql-corner-btn .lbl-lang,
+.sql-corner-btn:focus-visible .lbl-lang,
+.sql-corner-btn.copied .lbl-lang {
+  display: none;
+}
+
+.sql-box:hover .sql-corner-btn .lbl-copy,
+.sql-corner-btn:focus-visible .lbl-copy,
+.sql-corner-btn.copied .lbl-copy {
+  display: inline;
+}
+
+.attachment-list {
+  border-top: 1px solid var(--line);
+}
+
+.attachment-row {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
+  gap: 16px;
+  padding: 10px 4px;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  text-align: left;
+  transition: background-color 160ms var(--ease);
 }
 
-.att-size {
-  font-size: 11px;
-  color: var(--ink-muted);
+.attachment-row:hover {
+  background: var(--bg);
 }
 
 .att-name {
-  font-size: 12px;
-  color: var(--ink-primary);
+  font-size: var(--text-sm);
+  color: var(--accent);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.att-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+  flex-shrink: 0;
 }
 </style>

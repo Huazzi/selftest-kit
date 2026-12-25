@@ -29,6 +29,7 @@ export interface SelftestConfigData {
   project: {
     name: string;
     workspace_root: string;
+    repo_mode?: "none" | "single" | "multi";
     base_branch: string;
     repos?: {
       backend?: { path: string; base_branch?: string };
@@ -69,9 +70,12 @@ export interface SelftestConfigData {
     roles: Record<string, RoleConfig>;
   };
   backend: {
+    run_unit_tests?: boolean;
     test_cmd?: string;
     test_output_dir: string;
     openapi_url?: string;
+    api_success_assertions?: string[];
+    api_denied_assertions?: string[];
     backend_globs: string[];
     frontend_globs: string[];
     escalation_globs: string[];
@@ -312,6 +316,77 @@ export interface EvidenceVerifyReport {
   warnings: string[];
 }
 
+export interface StructuredDefectItem {
+  id: string;
+  title: string;
+  severity: "P0" | "P1" | "P2" | "P3";
+  status: "open" | "fixed" | "reopened" | "not_retested" | "wontfix";
+  side: "frontend" | "backend" | "fullstack" | "unknown";
+  cases: string[];
+  reqs: string[];
+  dimensions: string[];
+  impact: string;
+  prdBasis: { ref: string; excerpt: string };
+  repro: {
+    preconditions: string;
+    roles: string[];
+    routes: string[];
+    apis: string[];
+    steps: string[];
+    dataNote: string;
+  };
+  expected: string;
+  actual: string;
+  acceptance: string[];
+  evidence: Array<{ label: string; path: string; kind: string }>;
+  codeHints: { inspected: boolean; summary: string | null; files: string[] };
+}
+
+export interface ExportSafetyInfo {
+  ok: boolean;
+  scannedTextFiles?: number;
+  imageFiles: string[];
+  cleanedLocalPaths: number;
+  findings: Array<{ file: string; line: number; rule: string; snippet: string }>;
+  blockedReasons: string[];
+}
+
+export interface ExportPreviewResponse {
+  overview: {
+    fileName: string;
+    title: string;
+    recommendation: "pass" | "conditional" | "block";
+    verdictHeadline: string;
+    verdictReason: string;
+    defectCount: number;
+    pendingCount: number;
+    imageCount: number;
+    estimatedHtmlBytesDefects: number;
+    estimatedHtmlBytesNone: number;
+    textSummary: string;
+    safety: ExportSafetyInfo;
+  };
+  bugs: {
+    fileName: string;
+    defectSource: "defects-json" | "report-md-legacy" | "none";
+    allDefects: StructuredDefectItem[];
+    includedIds: string[];
+    evidenceFiles: Array<{
+      bugIds: string[];
+      sourceRelPath: string;
+      archivePath: string;
+      label: string;
+      kind: string;
+      size: number;
+      origin: string;
+    }>;
+    totalEvidenceInRound: number;
+    filteredOutCount: number;
+    estimatedZipBytes: number;
+    safety: ExportSafetyInfo;
+  };
+}
+
 export interface RunDetailResponse {
   title: string;
   runDir: string;
@@ -335,6 +410,8 @@ export interface RunDetailResponse {
   detailsMarkdown: string | null;
   detailsSections: DetailsSection[];
   structuredReport: StructuredReport;
+  structuredDefects?: StructuredDefectItem[];
+  defectSource?: "defects-json" | "report-md-legacy" | "none";
   addendums: Array<{ fileName: string; content: string }>;
   coverageSource: "case-results-json" | "details-md" | "report-md" | "none";
   coverageRows: CoverageRow[];
@@ -623,4 +700,95 @@ export const api = {
     ),
   codexEventsUrl: (sessionId: string) =>
     `/api/codex/sessions/${encodeURIComponent(sessionId)}/events`,
+  getExportPreview: (runId: string, round: string) =>
+    apiFetch<ExportPreviewResponse>(
+      `/api/runs/${encodeURIComponent(runId)}/rounds/${encodeURIComponent(round)}/export/preview`,
+    ),
+  previewBugsExport: (
+    runId: string,
+    round: string,
+    payload: { bugIds: string[]; layout?: "flat" | "split" },
+  ) =>
+    apiFetch<{
+      ok: true;
+      fileName: string;
+      includedCount: number;
+      evidenceFiles: ExportPreviewResponse["bugs"]["evidenceFiles"];
+      totalEvidenceInRound: number;
+      filteredOutCount: number;
+      estimatedZipBytes: number;
+      safety: ExportSafetyInfo;
+    }>(
+      `/api/runs/${encodeURIComponent(runId)}/rounds/${encodeURIComponent(round)}/export/bugs`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...payload, dryRun: true }),
+      },
+    ),
+  async downloadOverviewHtml(
+    runId: string,
+    round: string,
+    images: "defects" | "none",
+    fallbackFileName: string,
+  ): Promise<void> {
+    const res = await fetch(
+      `/api/runs/${encodeURIComponent(runId)}/rounds/${encodeURIComponent(round)}/export/overview`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format: "html", images }),
+      },
+    );
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `导出失败 (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fallbackFileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+  async downloadBugsZip(
+    runId: string,
+    round: string,
+    payload: { bugIds: string[]; layout?: "flat" | "split" },
+    fallbackFileName: string,
+  ): Promise<void> {
+    const res = await fetch(
+      `/api/runs/${encodeURIComponent(runId)}/rounds/${encodeURIComponent(round)}/export/bugs`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...payload, dryRun: false }),
+      },
+    );
+    if (!res.ok) {
+      const err = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `导出失败 (${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fallbackFileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+  getLocalFixPrompt: (runId: string, round: string, bugId: string) =>
+    apiFetch<{ ok: true; prompt: string }>(
+      `/api/runs/${encodeURIComponent(runId)}/rounds/${encodeURIComponent(round)}/local-fix-prompt`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ bugId }),
+      },
+    ),
 };

@@ -29,6 +29,9 @@ import {
   resolveEffectiveRepoMode,
   resolvePathFromRepo,
 } from "../core/config.js";
+import { resolveRoundDefects } from "../core/defect-store.js";
+import { buildBugsExport, buildLocalFixPrompt } from "../core/export-bugs.js";
+import { buildOverviewExport } from "../core/export-overview.js";
 import { verifyRunEvidence } from "../core/evidence-verifier.js";
 import { ensureGitExclude, getCurrentBranch, isGitRepo } from "../core/git.js";
 import {
@@ -298,27 +301,39 @@ function extractTitleFromCharter(runDir: string, fallback: string): string {
   if (!firstHeading) return fallback;
   return firstHeading
     .replace(/^#\s*/, "")
-    .replace(/^自测清单[：:]\s*/, "")
+    .replace(/^(?:自测清单|产品验收自测清单)[：:]\s*/, "")
+    .replace(/\s*[·・]\s*产品验收自测清单\s*$/, "")
     .trim() || fallback;
 }
 
-function summarizeConclusion(raw: string): { label: string; detail: string } {
-  const clean = raw.replace(/\*\*/g, "").trim();
+function cleanConclusionLine(raw: string): string {
+  return raw
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/^\s*(?:>\s*)?[-*•]\s*/, "")
+    .replace(/\*\*/g, "")
+    .replace(/!?\[([^\]]*)\]\([^)]+\)/g, "$1")
+    .replace(/^(?:提测建议|直接理由|结论)[：:]\s*/, "")
+    .trim();
+}
+
+function summarizeConclusion(raw: string, reasonOverride?: string): { label: string; detail: string } {
+  const clean = cleanConclusionLine(raw);
+  const detail = reasonOverride ? cleanConclusionLine(reasonOverride) : clean;
   if (!clean) return { label: "已完成", detail: "" };
   if (/暂不建议|不建议|不具备放行|不能放行|不可提测|不予提测|暂缓提测/.test(clean)) {
-    return { label: "不建议提测", detail: clean };
+    return { label: "不建议提测", detail };
   }
-  if (/有风险|带风险|风险提测|谨慎放行|有条件放行/.test(clean)) {
-    return { label: "有风险提测", detail: clean };
+  if (/有风险|带风险|风险提测|谨慎放行|有条件放行|有条件提测/.test(clean)) {
+    return { label: "有条件提测", detail };
   }
   if (/(?<![不未暂])(?:可提测|建议提测|可以放行|具备放行|可放行)/.test(clean)) {
-    return { label: "可提测", detail: clean };
+    return { label: "可提测", detail };
   }
   if (clean.includes("待执行") || clean.includes("未执行")) {
-    return { label: "待执行", detail: clean };
+    return { label: "待执行", detail };
   }
   const shortLabel = clean.length > 10 ? `${clean.slice(0, 10)}…` : clean;
-  return { label: shortLabel, detail: clean };
+  return { label: shortLabel, detail };
 }
 
 function hasRoundExecutionActivity(
@@ -348,21 +363,26 @@ function extractConclusionFromReport(
   detail: string;
 } {
   if (!reportMd) return { label: "待执行", detail: "" };
-  const explicitMatch = reportMd.match(/(?:提测建议|结论)[：:]\s*\*?\*?([^\n*]+)/);
+  const cleanMd = reportMd.replace(/<!--[\s\S]*?-->/g, "");
+  const reasonMatch = cleanMd.match(/(?:\*\*)?直接理由(?:\*\*)?[：:]\s*([^\n]+)/);
+  const directReason = reasonMatch?.[1] ? cleanConclusionLine(reasonMatch[1]) : undefined;
+
+  const explicitMatch = cleanMd.match(/(?:\*\*)?(?:提测建议|结论)(?:\*\*)?[：:]\s*([^\n]+)/);
   if (explicitMatch?.[1]) {
-    return summarizeConclusion(explicitMatch[1]);
+    const cleanedLine = cleanConclusionLine(explicitMatch[1]);
+    return summarizeConclusion(cleanedLine, directReason || cleanedLine);
   }
   // Scan leading status block + ## 1. 结论摘要 (first 40 lines)
-  const headLines = reportMd.split(/\r?\n/).slice(0, 40);
+  const headLines = cleanMd.split(/\r?\n/).slice(0, 40);
   for (const line of headLines) {
-    const stripped = line.replace(/^>\s*/, "").replace(/\*\*/g, "").trim();
+    const stripped = cleanConclusionLine(line);
     if (!stripped || stripped.startsWith("#") || stripped.startsWith("|")) continue;
     if (
-      /暂不建议|不建议|不具备放行|不能放行|不可提测|不予提测|暂缓提测|有风险|带风险|风险提测|谨慎放行|有条件放行|(?:(?<![不未暂])(?:可提测|建议提测|可以放行|具备放行|可放行))/.test(
+      /暂不建议|不建议|不具备放行|不能放行|不可提测|不予提测|暂缓提测|有风险|带风险|风险提测|谨慎放行|有条件放行|有条件提测|(?:(?<![不未暂])(?:可提测|建议提测|可以放行|具备放行|可放行))/.test(
         stripped,
       )
     ) {
-      return summarizeConclusion(stripped);
+      return summarizeConclusion(stripped, directReason || stripped);
     }
   }
   // Mechanical safety net: never claim neutral "已完成" if failed cases or defects exist
@@ -401,6 +421,16 @@ function resolveRoundConclusion(params: {
 
   if (latestAmd?.conclusion) {
     return summarizeConclusion(latestAmd.conclusion);
+  }
+
+  if (roundObj.verdict) {
+    const rec = roundObj.verdict.recommendation;
+    const label =
+      rec === "pass" ? "建议提测" : rec === "conditional" ? "有条件提测" : "不建议提测";
+    const detail = [roundObj.verdict.headline, ...roundObj.verdict.reasons]
+      .filter(Boolean)
+      .join("。");
+    return { label, detail };
   }
 
   if (reportMd) {
@@ -904,6 +934,165 @@ export function createUiServer(options: UiServerOptions): {
         return;
       }
 
+      // Export & Handoff routes: /api/runs/:runId/rounds/:round/...
+      const roundExportMatch = subPath.match(
+        /^\/rounds\/([^/]+)\/(export\/preview|export\/overview|export\/bugs|local-fix-prompt)$/,
+      );
+      if (roundExportMatch) {
+        const roundName = decodeURIComponent(roundExportMatch[1]!);
+        const action = roundExportMatch[2]!;
+        let cfg: SelftestConfig;
+        try {
+          cfg = loadConfig(options.cwd, {
+            configPath: options.configPath,
+            workspaceRoot: options.workspaceRoot,
+          }).config;
+        } catch {
+          cfg = ConfigSchema.parse({ project: { name: ws.config.project.name } });
+        }
+
+        if (method === "GET" && action === "export/preview") {
+          const ovDefects = buildOverviewExport({
+            runDir,
+            round: roundName,
+            config: cfg,
+            images: "defects",
+            failOnSafetyError: false,
+          });
+          const ovNone = buildOverviewExport({
+            runDir,
+            round: roundName,
+            config: cfg,
+            images: "none",
+            failOnSafetyError: false,
+          });
+          const bugsRes = buildBugsExport({
+            runDir,
+            round: roundName,
+            config: cfg,
+            allowEmpty: true,
+            failOnSafetyError: false,
+          });
+
+          sendJson(res, 200, {
+            overview: {
+              fileName: ovDefects.fileName,
+              title: ovDefects.title,
+              recommendation: ovDefects.recommendation,
+              verdictHeadline: ovDefects.verdictHeadline,
+              verdictReason: ovDefects.verdictReason,
+              defectCount: ovDefects.defectCount,
+              pendingCount: ovDefects.pendingCount,
+              imageCount: ovDefects.imageCount,
+              estimatedHtmlBytesDefects: ovDefects.estimatedHtmlBytes,
+              estimatedHtmlBytesNone: ovNone.estimatedHtmlBytes,
+              textSummary: ovDefects.textSummary,
+              safety: ovDefects.safety,
+            },
+            bugs: {
+              fileName: bugsRes.fileName,
+              defectSource: bugsRes.defectSource,
+              allDefects: bugsRes.allDefects,
+              includedIds: bugsRes.includedDefects.map((d) => d.id),
+              evidenceFiles: bugsRes.evidenceFiles,
+              totalEvidenceInRound: bugsRes.totalEvidenceInRound,
+              filteredOutCount: bugsRes.filteredOutCount,
+              estimatedZipBytes: bugsRes.estimatedZipBytes,
+              safety: bugsRes.safety,
+            },
+          });
+          return;
+        }
+
+        if (method === "POST" && action === "export/overview") {
+          const body = (await readJsonBody(req)) as {
+            format?: "html" | "text";
+            images?: "defects" | "none";
+          };
+          const result = buildOverviewExport({
+            runDir,
+            round: roundName,
+            config: cfg,
+            images: body.images === "none" ? "none" : "defects",
+            failOnSafetyError: true,
+          });
+          if (body.format === "text") {
+            sendJson(res, 200, { ok: true, textSummary: result.textSummary });
+            return;
+          }
+          const encodedName = encodeURIComponent(result.fileName);
+          res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Disposition": `attachment; filename="overview.html"; filename*=UTF-8''${encodedName}`,
+            "Cache-Control": "no-store",
+          });
+          res.end(result.html);
+          return;
+        }
+
+        if (method === "POST" && action === "export/bugs") {
+          const body = (await readJsonBody(req)) as {
+            bugIds?: string[];
+            layout?: "flat" | "split";
+            dryRun?: boolean;
+          };
+          const dryRun = Boolean(body.dryRun);
+          const result = buildBugsExport({
+            runDir,
+            round: roundName,
+            config: cfg,
+            bugIds: Array.isArray(body.bugIds) ? body.bugIds : undefined,
+            layout: body.layout === "split" ? "split" : "flat",
+            allowEmpty: dryRun,
+            failOnSafetyError: !dryRun,
+          });
+          if (dryRun) {
+            sendJson(res, 200, {
+              ok: true,
+              fileName: result.fileName,
+              includedCount: result.includedDefects.length,
+              evidenceFiles: result.evidenceFiles,
+              totalEvidenceInRound: result.totalEvidenceInRound,
+              filteredOutCount: result.filteredOutCount,
+              estimatedZipBytes: result.estimatedZipBytes,
+              safety: result.safety,
+            });
+            return;
+          }
+          const encodedName = encodeURIComponent(result.fileName);
+          res.writeHead(200, {
+            "Content-Type": "application/zip",
+            "Content-Disposition": `attachment; filename="bugs.zip"; filename*=UTF-8''${encodedName}`,
+            "Cache-Control": "no-store",
+          });
+          res.end(result.zipBuffer);
+          return;
+        }
+
+        if (method === "POST" && action === "local-fix-prompt") {
+          const body = (await readJsonBody(req)) as { bugId?: string };
+          if (!body.bugId?.trim()) {
+            sendJson(res, 400, { ok: false, error: "bugId is required" });
+            return;
+          }
+          const resolved = resolveRoundDefects({ runDir, round: roundName });
+          const defect = resolved.defects.find(
+            (d) => d.id.toUpperCase() === body.bugId!.trim().toUpperCase(),
+          );
+          if (!defect) {
+            sendJson(res, 404, { ok: false, error: `Defect ${body.bugId} not found` });
+            return;
+          }
+          const prompt = buildLocalFixPrompt({
+            reportPath: join(runDir, `report-${roundName}.md`),
+            evidenceDir: join(runDir, "evidence", roundName),
+            defect,
+          });
+          sendJson(res, 200, { ok: true, prompt });
+          return;
+        }
+      }
+
       // GET /api/runs/:runId?round=R1
       if (method === "GET" && subPath === "") {
         const runFile = loadRunFile(runDir);
@@ -965,6 +1154,11 @@ export function createUiServer(options: UiServerOptions): {
           reportMarkdown,
           detailsMarkdown,
           roundName,
+        });
+        const resolvedDefects = resolveRoundDefects({
+          runDir,
+          round: roundName,
+          reportMarkdown,
         });
         const detailsSections = parseDetailsSections(detailsMarkdown);
         const visualComparisons = parseVisualComparisons(
@@ -1034,6 +1228,8 @@ export function createUiServer(options: UiServerOptions): {
           detailsMarkdown,
           detailsSections,
           structuredReport,
+          structuredDefects: resolvedDefects.defects,
+          defectSource: resolvedDefects.source,
           addendums,
           coverageSource: coverageResolved.source,
           reqCoverageText: charterMarkdown ? coverageText(requirementCoverage(runDir, lintCharterMarkdown(charterMarkdown), coverageResolved.rows)) : "",
