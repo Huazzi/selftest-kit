@@ -190,6 +190,7 @@ export const StepLogEntrySchema = z.object({
     actionId: z.string(), role: z.string(), sequenceStep: z.number().int().positive().optional(),
     scope: z.enum(["new", "request", "since", "history"]),
     missing: z.number().int().nonnegative(),
+    pendingIds: z.array(z.string()).optional(),
     reason: z.enum(["timeout", "no-baseline", "action-failed", "capture-failed"]).optional(),
     proofs: z.array(z.object({ id: z.string(), bodyStatus: z.string(), file: z.string().optional() })),
   }).optional(),

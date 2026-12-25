@@ -425,7 +425,7 @@ export interface SequenceGuard {
 }
 
 export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string, round: string, role: string, args: string[],
-  beforeWrite?: () => void, brief?: BriefOptions & { file: string }, guard?: SequenceGuard, archive?: {dir:string; proofs:NetworkProof[]; missing:number}) {
+  beforeWrite?: () => void, brief?: BriefOptions & { file: string }, guard?: SequenceGuard, archive?: {dir:string; proofs:NetworkProof[]; missing:number; pendingIds:string[]}) {
   const cfg = loaded.config.browser.roles[role];
   if (!/^[\p{L}\p{N}_-]+$/u.test(role) || !cfg?.state_file) throw new CliError("Expected a configured role with state_file", 2);
   const state = resolvePathFromRepo(loaded.repoRoot, cfg.state_file);
@@ -448,6 +448,8 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
   function archiveMatches(result: WaitApiEvaluation) {
     if (!archive) return;
     archive.missing = result.missing.length;
+    archive.pendingIds = [...new Set((result.pending ?? []).flatMap(p =>
+      p.id && /^[\w.:-]{1,128}$/.test(p.id) ? [p.id] : []))];
     for (const {id,url} of [...result.matched,...result.httpErrors]) {
       if (!id || !/^[\w.:-]{1,128}$/.test(id)) {
         archive.proofs.push({id:"",bodyStatus:"capture-failed"});

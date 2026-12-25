@@ -6,6 +6,10 @@
 
 ## 操作步骤
 
+绑定与判定分开执行。用 `run case --bind ... --dry-run` 预览，保存绑定后再单独 `--check`。更新待补建议时同时提供 `--reason --owner --next --done`。
+
+若有基线封存，封存后只读运行 `selftest run pace --run <id> --round R1 --json`。diagnostics 将本段首次严格核证至封存的墙钟、其中配对的外部等待分列。没有可靠断网起止时保留未知，不推断有效耗时。network 仅统计有 archive 的步骤，未记录不作零次处理。
+
 开启详细计时后，在进入报告阶段时用 `selftest run log-step --run <id> --round R1 --activity --action report --event begin --operation-id report-1` 记录起点。沿用阶段 3 的配对规则。
 
 先检查 `run case` 返回的 `reqCoverage.warnings` 和报告中的“覆盖复核”。逐项核对完整与部分标注的证据，对独立缺口补绑未决断言并重新渲染。通过且无未决断言的场景自动退出待补表，历史 followUp 保留，无需手填“已完成”。

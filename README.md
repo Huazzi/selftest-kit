@@ -7,7 +7,7 @@
 - **可选源码排查线索**：发现黑盒缺陷后，若配置了本地仓库，允许 Agent 附带源码排查线索加速研发定位；零仓库模式仅需 PRD + 测试服地址即可开测（非常适合回归已有/旧功能）。
 - **已有单测默认不进入主流程**（`backend.run_unit_tests: false`），保留只读数据库对账、写操作账本与 `cleanup-R<n>.sql` 自动生成。
 
-[P1b 本机项目资产](dev-plan/p1b-pilot.md) 支持离线装配、按需检索和跨轮复用。默认关闭，既有项目无需迁移。
+[P1b 本机项目资产](dev-plan/p1b-pilot.md) 支持离线装配、按需检索和跨轮复用。默认关闭，既有项目无需迁移。P1b.2 增加[角色映射、只读预览与就绪检查](skills/selftest/stages/00b-bootstrap.md)及[动作证据和异步等待](skills/selftest/stages/03-ui.md)。
 
 核心组成：
 - **Codex Skill（`skills/selftest/`）**：固化阶段 0–5 标准工作流、人工双闸门与安全红线。

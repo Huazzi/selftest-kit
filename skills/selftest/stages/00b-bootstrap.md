@@ -22,6 +22,12 @@ selftest exec act-seq --run <run> --round R1 --case SC-02 --role student --asset
 
 `meta.params` 中 json 参数必须是完整 JSON 值，字符串要保留双引号。string 和 id 用普通文本。勿传凭据。SQL 仅为模板，通过已授权的只读 DB 工具绑定本轮参数核对，绝不执行历史清理 SQL。批次中断按原登记与恢复规则核销，不盲目重放。
 
+## 配方角色与就绪检查
+
+- 先核对用户授权、当前登录身份、业务权限及成员关系。默认沿用步骤角色，`--role` 仅补缺。变更身份时先运行 `selftest api batch --run <run> --round R1 --case SC-01 --asset class.create --map-role teacher=teacher_a --params marker=<marker> --dry-run --json`。使用实际资产声明的角色及全部参数。预览仅静态检查和读取本地认证配置，不证明线上权限。核对每步 source、role、table 和 ready，闸门 1 通过后才能去掉 `--dry-run`。禁止合并不同身份或借角色绕过权限。映射执行不改变原配方状态。仅 `--file` 可配 `--label`。
+- 建班后核实班级主键、成员身份及资格，发布后核实分卷与接收范围。可在批次中插入命名的 GET 检查，例如 `{"label":"members","ready":"members","method":"GET","role":"teacher","path":"/demo/classes/{{step:room.data.id}}","expectHttp":200,"expectJson":["code=200","data.memberIds#len=2"]}`。示例路径仅供模拟。按实际返回补充成员 ID 等断言，数量不足以证明身份。无合适接口时拆批，DBHub 只读核实并登记级联后再继续。
+- 失败即停。核实账本和失败原因后用相同映射、参数与计划加 `--resume`，已登记写入跳过，ready 步骤重新读取，保留旧证据。不要通过更换标签、角色或参数绕过未核销记录。
+
 ## 运行中沉淀与复核
 
 开启 `execution.assets.capture` 后，每轮最多新增 10 项。先筛除真实姓名、手机号、凭据、临时地址、历史 ID 和一次性定位。不能确定可脱敏就不保存。页面输入用参数，批次用显式 step 引用。下面各行分别用于对应类型，不要求全部执行。
@@ -36,5 +42,5 @@ selftest assets review --run <run> --round R1 --id tasks.rows --outcome verified
 ```
 
 - 批次使用首次成功且全部登记的 label。页面使用本轮成功执行的原始 JSON 数组。SQL 仅收单条带 `:name` 占位的 SELECT。知识每次 2–5 行。证据路径相对当轮 evidence/R1。
-- 成功复用的批次和只读页面配方自动验证。含写入的页面在登记后用 `review --outcome verified --evidence <目录>/steps.json` 复核。成功回执不能替代独立业务断言和级联登记。
+- 未映射角色且全新成功执行的批次和成功的只读页面配方自动验证。含写入的页面在登记后用 `review --outcome verified --evidence <目录>/steps.json` 复核。成功回执不能替代独立业务断言和级联登记。
 - 静态端点 HTTP 404/405 且无业务码、页面匹配数为零会触发失效判断。检查页面就绪与前置数据，其他确认的契约变化用 `review --outcome contract`。产品错误用 `review --outcome product` 保持状态并照常登记缺陷。两者都要附当轮证据。资产变更在报告闸门 2 审阅。

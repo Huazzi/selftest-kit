@@ -160,7 +160,7 @@ it("keeps a timed-out sequence distinct from a later same-route request", async 
     if (cmd==="is") return "true";
     if (cmd==="click") clicks++;
     if (cmd==="--json") return JSON.stringify({success:true,data:verb==="requests"
-      ? {requests:clicks>=2?[request]:[]} : request});
+      ? {requests:clicks>=2?[request]:clicks===1?[{...request,id:"1.3",status:0}]:[]} : request});
   });
   const opts = {cwd,configPath,runId,round:"R1",role:"student",saveNetwork:true};
   const first = await actSequence({...opts,file:"flow.json"});
@@ -169,7 +169,7 @@ it("keeps a timed-out sequence distinct from a later same-route request", async 
   const next = await runExecCommand({...opts,commandArgs:["agent-browser","act","click",".card","--wait-api","/tasks"]});
   const logs = readStepLog(runDir,"R1").filter(x=>x.archive);
   expect(logs).toHaveLength(2);
-  expect(logs[0]?.archive).toMatchObject({role:"student",sequenceStep:1,scope:"new",reason:"timeout",missing:1,proofs:[]});
+  expect(logs[0]?.archive).toMatchObject({role:"student",sequenceStep:1,scope:"new",reason:"timeout",missing:1,pendingIds:["1.3"],proofs:[]});
   expect(JSON.parse(readFileSync(join(runDir,first.evidence),"utf8")).steps[0].archive).toEqual(logs[0]?.archive);
   expect(logs[1]?.archive?.proofs[0]).toMatchObject({id:"1.4",bodyStatus:"available",file:expect.stringMatching(/^network\//)});
   expect(next.entry.archive?.actionId).not.toEqual(logs[0]?.archive?.actionId);

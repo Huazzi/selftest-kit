@@ -161,7 +161,7 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
   if (params.saveNetwork && (!params.role || !["act","wait-ready"].includes(args[0]!) || !args.includes("--wait-api"))) {
     throw new CliError("--save-network requires role act/wait-ready with --wait-api",2);
   }
-  const archive = params.saveNetwork ? {dir:join(runDir,"evidence",params.round),proofs:[] as NetworkProof[],missing:0} : undefined;
+  const archive = params.saveNetwork ? {dir:join(runDir,"evidence",params.round),proofs:[] as NetworkProof[],missing:0,pendingIds:[] as string[]} : undefined;
   const startedMs = Date.now();
   const outcome = params.role !== undefined
     ? await runRoleBrowser(loaded, params.cwd, runFile.runId, params.round, params.role, args, beforeWrite, brief, params.guard, archive)
@@ -203,7 +203,7 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
       actionId: randomUUID(), role: params.role!, sequenceStep: params.sequenceStep,
       scope: args[0] === "act" ? "new" : args.includes("--request-id") ? "request"
         : args.includes("--after-id") || args.includes("--since-count") ? "since" : "history",
-      missing: archive.missing, proofs: archive.proofs,
+      missing: archive.missing, proofs: archive.proofs, pendingIds: archive.pendingIds,
       reason: archive.missing ? "timeout" : archive.proofs.some(p => !p.file) ? "capture-failed"
         : !archive.proofs.length ? (outcome.note?.includes("No network baseline") ? "no-baseline" : "action-failed") : undefined,
     }}),
