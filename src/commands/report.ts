@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  caseResultsFilePath, StoredCaseResultSchema,
   type CaseAssertion,
   deriveCaseReqsFromChecks,
   deriveCaseStatusFromChecks,
@@ -55,6 +56,8 @@ export function runRecordCaseCommand(params: {
   plan?: string;
   checks?: string[];
   reqs?: string;
+  bindings?: string[];
+  dryRun?: boolean;
   rebind?: string;
   bindingReason?: string;
   verifiedReqs?: string;
@@ -86,7 +89,7 @@ export function runRecordCaseCommand(params: {
   const hasPlanOrChecks = Boolean(
     params.plan?.trim() || (params.checks && params.checks.length > 0),
   );
-  if (!params.status && !hasPlanOrChecks && !existing) {
+  if (!params.status && !hasPlanOrChecks && !params.bindings?.length && !existing) {
     throw new CliError(
       "Provide --status or use assertion-driven --plan / --check to auto-derive scenario status.",
       2,
@@ -117,7 +120,38 @@ export function runRecordCaseCommand(params: {
     ? existing.checks.map((c) => ({ ...c }))
     : undefined;
 
-  if (params.rebind !== undefined || params.bindingReason !== undefined) {
+  let addedBinding = false;
+  if (params.bindings?.length) {
+    if (hasPlanOrChecks || params.rebind || params.reqs || params.status || params.verifiedReqs ||
+        params.passedReqs || params.failedReqs || params.partialReqs) {
+      throw new CliError("Use --bind separately from --plan, --check, --req, --status and manual verdicts",2);
+    }
+    const seen = new Set<string>();
+    mergedChecks ??= [];
+    for (const raw of params.bindings) {
+      const split = raw.lastIndexOf("=");
+      const text = raw.slice(0,split).trim();
+      const ids = raw.slice(split+1).trim();
+      const after = [...new Set(splitCsvIds(ids))];
+      if (split<1 || !text || seen.has(text) || !/^(?:-|REQ-\d+(?:\s*[,，、]\s*REQ-\d+)*)$/i.test(ids)) {
+        throw new CliError("Expected unique --bind 'assertion=REQ-01,REQ-02' or 'assertion=-'",2);
+      }
+      seen.add(text);
+      const check = mergedChecks.find(c=>c.text===text);
+      if (!check) {
+        if (!after.length || params.bindingReason!==undefined) throw new CliError("Unknown assertion for correction",2);
+        mergedChecks.push({text,status:"pending",reqs:after});
+        addedBinding = true;
+        continue;
+      }
+      const before = check.reqs ?? [];
+      if (before.length===after.length && before.every(id=>after.includes(id))) continue;
+      const reason = params.bindingReason?.trim();
+      if (!reason) throw new CliError("Changing an existing binding requires --binding-reason",2);
+      check.bindingHistory = [...(check.bindingHistory??[]),{at:new Date().toISOString(),reason,before,after}];
+      check.reqs=after;
+    }
+  } else if (params.rebind !== undefined || params.bindingReason !== undefined) {
     const check = mergedChecks?.find(c => c.text === params.rebind?.trim());
     const reason = params.bindingReason?.trim();
     if (hasPlanOrChecks || !check || !reason || !params.reqs?.trim() ||
@@ -191,7 +225,7 @@ export function runRecordCaseCommand(params: {
   // Auto-derive status from assertions when --plan/--check is active and --status not explicitly forced
   const status = params.status
     ? normalizeCanonicalCaseStatus(params.status)
-    : hasPlanOrChecks && mergedChecks && mergedChecks.length > 0
+    : (hasPlanOrChecks || addedBinding) && mergedChecks && mergedChecks.length > 0
       ? deriveCaseStatusFromChecks(mergedChecks)
       : existing!.status;
 
@@ -293,12 +327,21 @@ export function runRecordCaseCommand(params: {
         : {}),
   };
 
-  const saved = upsertCaseResult(runDir, params.round, item);
+  const changes = (mergedChecks??[]).flatMap(c=>{
+    const old = existing?.checks?.find(o=>o.text===c.text);
+    const before = old?.reqs??[], after = c.reqs??[];
+    return old?.status===c.status && JSON.stringify(before)===JSON.stringify(after) ? [] :
+      [{text:c.text,before,after,from:old?.status,to:c.status}];
+  });
+  StoredCaseResultSchema.parse({...item,updatedAt:new Date().toISOString()});
+  const saved = params.dryRun ? {filePath:caseResultsFilePath(runDir,params.round),replaced:!!existing,file:existingFile}
+    : upsertCaseResult(runDir, params.round, item);
   const review = reviewCore(runDir, params.round);
 
   return {
     runId: runFile.runId,
     round: params.round,
+    dryRun: !!params.dryRun, changes,
     filePath: saved.filePath,
     replaced: saved.replaced,
     rederivedReqs: hasExplicitReqFlags ? [] : [...affected],

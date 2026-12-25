@@ -26,7 +26,7 @@ const step = z.object({
 
 export async function actSequence(params: StepContext & {
   cwd: string; workspaceRoot?: string; configPath?: string; runId: string; round: string;
-  file?: string; asset?: string; role: string; params?: string[]; screenshotDir?: string; json?: boolean;
+  saveNetwork?: boolean; file?: string; asset?: string; role: string; params?: string[]; screenshotDir?: string; json?: boolean;
 }) {
   const loaded = loadConfig(params.cwd, params);
   const runDir = findRunDir(join(loaded.workspaceRoot, "runs"), params.runId);
@@ -96,14 +96,14 @@ export async function actSequence(params: StepContext & {
   let write;
   let failure;
   for (const [index, { s, args, guard }] of prepared.entries()) {
-    const result = await runExecCommand({ ...params, runId: run.runId, guard, writeTable: s.writeTable,
+    const result = await runExecCommand({ ...params, runId: run.runId, guard, saveNetwork: !!params.saveNetwork && !!s.waitApi, writeTable: s.writeTable,
       commandArgs: ["agent-browser", ...args] });
     // All identifiers stay in the ledger. Bound the inline receipt even on noisy pages.
     if (result.write) write = { ...result.write, requestIds: result.write.requestIds.slice(-4) };
     if (guard.status) statuses.push(guard.status);
     const detail = {
       step: index + 1, action: s.action, ok: result.entry.ok, durationMs: result.entry.durationMs,
-      http: guard.status, expectedHttp: s.expectHttp, candidates: guard.candidates,
+      network: result.network, http: guard.status, expectedHttp: s.expectHttp, candidates: guard.candidates,
       screenshot: guard.screenshot && relative(runDir, guard.screenshot),
       snapshot: guard.snapshot, write: result.write ? write : undefined,
     };

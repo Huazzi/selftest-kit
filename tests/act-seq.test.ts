@@ -132,3 +132,19 @@ it("captures the exact successful input and runs it in a fresh round context",as
   expect((await actSequence(replay)).ok).toBe(false);
   expect(readAssets(cfg.workspaceRoot)[0]?.meta.status).toBe("stale");
 });
+
+it("archives the exact completed request before navigation, without query or headers",async()=>{
+  const {runId,runDir,configPath}=setup([]);
+  const match={id:"1.2",url:"https://demo.test/tasks?secret=foo",status:200,resourceType:"xhr"};
+  browser.mockImplementation((cmd,op,verb)=>{
+    if(cmd==="get")return "https://demo.test/";
+    if(cmd==="--json")return JSON.stringify({success:true,data:verb==="requests"?{requests:[match]}:
+      {...match,headers:{cookie:"secret"},responseBody:'{"list":[],"token":"secret"}'}});
+  });
+  const res=await runExecCommand({cwd,configPath,runId,round:"R1",role:"student",saveNetwork:true,
+    commandArgs:["agent-browser","wait-ready","--wait-api","/tasks","--request-id","1.2"]});
+  expect(res.network?.[0]?.bodyStatus).toBe("available");
+  const raw=readFileSync(join(runDir,"evidence/R1",res.network![0]!.file!),"utf8");
+  expect(raw).not.toContain("secret");
+  expect(JSON.parse(raw).response.list).toEqual([]);
+});

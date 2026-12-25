@@ -734,6 +734,8 @@ export function buildProgram(): Command {
     .option("--source <source>", "Independent expectation source (e.g. PRD §2.1 | EXP-xxx | 待确认)")
     .option("--plan <assertions>", "Semicolon-separated assertion checklist to initialize/append as pending (e.g. '来源范围;去重;再次发布')")
     .option("--check <expr>", "Update/add an assertion result ('断言=pass|fail|pending|blocked' or 'pass:断言'; repeatable)", collectOption, [])
+    .option("--bind <text=REQs>", "Declare or correct one exact assertion binding (repeatable)", collectOption, [])
+    .option("--dry-run", "Preview case changes without saving. Aggregate coverage remains current.")
     .option("--rebind <text>", "Replace one existing assertion’s REQs using --req (use - to clear)")
     .option("--binding-reason <reason>", "Required audit reason for --rebind")
     .option("--req <list>", "REQ ID(s) bound to the assertions declared/updated by --plan or --check (e.g. REQ-28,REQ-29)")
@@ -764,6 +766,7 @@ export function buildProgram(): Command {
         plan: opts.plan,
         checks: opts.check,
         reqs: opts.req,
+        bindings: opts.bind, dryRun: opts.dryRun,
         rebind: opts.rebind,
         bindingReason: opts.bindingReason,
         verifiedReqs: opts.verifiedReqs,
@@ -781,7 +784,8 @@ export function buildProgram(): Command {
         res,
         (r) =>
           [
-            `${r.replaced ? "Updated" : "Recorded"} ${r.item.id} (${r.item.status}) -> ${r.filePath} (${r.totalRecordedCases} case(s) total)`,
+            `${r.dryRun ? "Preview (not saved)" : r.replaced ? "Updated" : "Recorded"} ${r.item.id} (${r.item.status}) -> ${r.filePath} (${r.totalRecordedCases} case(s) total)`,
+            ...r.changes.map(c=>"  "+c.text+": "+c.before.join(",")+" -> "+c.after.join(",")+" ("+c.to+")"),
             ...(r.rederivedReqs.length ? ["  Recalculated: " + r.rederivedReqs.join(", ")] : []),
             ...(r.assertionCoverage
               ? [
@@ -850,6 +854,7 @@ export function buildProgram(): Command {
   // --- exec ---
   program
     .command("exec")
+    .option("--save-network", "Archive matched --wait-api JSON before navigation (act, wait-ready, act-seq)")
     .option("--asset <id>", "Run a project flow with act-seq")
     .option("--file <file>", "act-seq JSON array. click/fill/select require one visible CSS match. Use standalone act for @ref.")
     .option("--params <name=value>", "act-seq parameter (repeatable)", collectOption, [])
@@ -882,7 +887,7 @@ export function buildProgram(): Command {
           throw new CliError("exec act-seq requires --role and --file or --asset; declare writes in the file.", 2);
         }
         const result = await actSequence({ ...g, ...stepOptions(opts), runId: opts.run, round: opts.round,
-          role: opts.role, file: opts.file, asset: opts.asset, params: opts.params, screenshotDir: opts.screenshotDir });
+          role: opts.role, saveNetwork: opts.saveNetwork, file: opts.file, asset: opts.asset, params: opts.params, screenshotDir: opts.screenshotDir });
         emitResult(result, v => JSON.stringify(v), g.json);
         if (!result.ok) process.exitCode = 1;
         return;
@@ -902,7 +907,7 @@ export function buildProgram(): Command {
         ...briefOptions(opts), label: opts.label,
         maxItems: opts.maxItems === undefined ? undefined : parseIntOpt(opts.maxItems, "--max-items"),
         commandArgs: cmdArgs,
-        writeTable: opts.writeTable,
+        saveNetwork: opts.saveNetwork, writeTable: opts.writeTable,
         role: opts.role,
       });
       const receipt = execReceipt(res, g.json, opts.role);

@@ -1,3 +1,4 @@
+import type { NetworkProof } from "../core/role-browser.js";
 import { checkBrief, type BriefOptions } from "../core/receipt.js";
 import { existsSync } from "node:fs";
 import { runForwarded } from "../utils/child.js";
@@ -44,6 +45,7 @@ export interface ExecCommandResult {
   entry: StepLogEntry;
   pace?: PaceHint;
   write?: { entry: number; requestIds: string[]; status: "RECONCILE_REQUIRED" };
+  network?: NetworkProof[];
   routes?: string[];
   output?: string;
 }
@@ -51,6 +53,7 @@ export interface ExecCommandResult {
 export function execReceipt(res: ExecCommandResult, json: boolean, role?: string) {
   if (json) return { stdout: "", stderr: JSON.stringify(res, null, 2) + "\n" };
   let stdout = res.routes ? res.routes.join("\n") + "\n" : "";
+  if (res.network) { stdout += JSON.stringify({network:res.network}) + "\n"; }
   if (res.output) stdout += res.output + "\n";
   let stderr = role && res.entry.note ? res.entry.note + "\n" : "";
   if (res.pace && (res.pace.action !== "continue" || res.pace.dbRecovery)) {
@@ -71,6 +74,7 @@ export function execReceipt(res: ExecCommandResult, json: boolean, role?: string
 }
 
 export async function runExecCommand(params: StepContext & BriefOptions & {
+  saveNetwork?: boolean;
   label?: string;
   json?: boolean;
   cwd: string;
@@ -152,9 +156,13 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
   const beforeWrite = params.writeTable ? () => {
     writeEntry = beginWrite(runDir, params.round, params.writeTable!, params.testCase!, "act:" + params.role);
   } : undefined;
+  if (params.saveNetwork && (!params.role || !["act","wait-ready"].includes(args[0]!) || !args.includes("--wait-api"))) {
+    throw new CliError("--save-network requires role act/wait-ready with --wait-api",2);
+  }
+  const archive = params.saveNetwork ? {dir:join(runDir,"evidence",params.round),proofs:[] as NetworkProof[]} : undefined;
   const startedMs = Date.now();
   const outcome = params.role !== undefined
-    ? await runRoleBrowser(loaded, params.cwd, runFile.runId, params.round, params.role, args, beforeWrite, brief, params.guard)
+    ? await runRoleBrowser(loaded, params.cwd, runFile.runId, params.round, params.role, args, beforeWrite, brief, params.guard, archive)
     : await (async () => {
         const child = await runForwarded(cmd!, args, params.cwd, detailed);
         return { bytes: child.bytes, exitCode: child.status ?? 1, note: child.error && "spawn error: " + child.error.message };
@@ -216,6 +224,7 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
   const result: ExecCommandResult = {
     exitCode,
     ...(write ? { write } : {}),
+    ...(archive ? {network:archive.proofs} : {}),
     logFile: stepLogPath(runDir, params.round),
     entry,
     ...("routes" in outcome && Array.isArray(outcome.routes) ? { routes: outcome.routes } : {}),

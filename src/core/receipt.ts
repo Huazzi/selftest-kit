@@ -53,10 +53,13 @@ export function networkEvidence(raw: unknown) {
   const req = raw as Record<string, unknown>;
   if (typeof req?.url !== "string") throw new CliError("Missing network request URL", 1);
   const path = new URL(req.url).pathname;
+  const response = jsonOnly(req.responseBody);
+  const bodyStatus = req.responseBody == null || req.responseBody === "" ? "unavailable" :
+    typeof req.responseBody === "string" && (response as {omitted?:string} | null)?.omitted === "non-JSON" ? "non-json" : "available";
   return {
-    id: req.requestId ?? req.id, method: req.method, path, status: req.status,
+    bodyStatus, id: req.requestId ?? req.id, method: req.method, path, status: req.status,
     timestamp: req.timestamp, resourceType: req.resourceType,
-    request: jsonOnly(req.postData), response: jsonOnly(req.responseBody),
+    request: jsonOnly(req.postData), response,
   };
 }
 
@@ -70,5 +73,5 @@ export function networkReceipt(raw: unknown, opts: BriefOptions) {
   const evidence = networkEvidence(data);
   const { id, method, path, status, response } = evidence;
   const request = opts.requestPick?.length ? pickJsonFields(evidence.request, opts.requestPick) : undefined;
-  return { evidence, summary: { id, method, path, status, request, body: briefBody(response, opts) } };
+  return { evidence, summary: { id, method, path, status, request, bodyStatus: evidence.bodyStatus, body: evidence.bodyStatus === "available" ? briefBody(response, opts) : undefined } };
 }

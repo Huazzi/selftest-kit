@@ -1,4 +1,6 @@
-import { networkReceipt, type BriefOptions } from "./receipt.js";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { networkEvidence, networkReceipt, type BriefOptions } from "./receipt.js";
 import { atomicWriteFile } from "../utils/fs.js";
 import { runForwarded } from "../utils/child.js";
 import { spawnSync } from "node:child_process";
@@ -411,6 +413,7 @@ function sleepSyncMs(ms: number): void {
   Atomics.wait(arr, 0, 0, ms);
 }
 
+export type NetworkProof = { id: string; bodyStatus: string; file?: string };
 export interface SequenceGuard {
   operation: string;
   screenshot?: string;
@@ -421,7 +424,7 @@ export interface SequenceGuard {
 }
 
 export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string, round: string, role: string, args: string[],
-  beforeWrite?: () => void, brief?: BriefOptions & { file: string }, guard?: SequenceGuard) {
+  beforeWrite?: () => void, brief?: BriefOptions & { file: string }, guard?: SequenceGuard, archive?: {dir:string; proofs:NetworkProof[]}) {
   const cfg = loaded.config.browser.roles[role];
   if (!/^[\p{L}\p{N}_-]+$/u.test(role) || !cfg?.state_file) throw new CliError("Expected a configured role with state_file", 2);
   const state = resolvePathFromRepo(loaded.repoRoot, cfg.state_file);
@@ -439,6 +442,27 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
     if (child.status !== 0) throw new Error("agent-browser " + command[0] + " failed or timed out");
     return child.stdout.trim();
   };
+  // Save completed matches before another navigation can evict their bodies.
+  // Never turn a capture error into a retry of a dispatched write.
+  function archiveMatches(result: WaitApiEvaluation) {
+    if (!archive) return;
+    for (const {id,url} of [...result.matched,...result.httpErrors]) {
+      if (!id || !/^[\w.:-]{1,128}$/.test(id) || archive.proofs.some(p=>p.id===id)) continue;
+      const proof: NetworkProof = {id,bodyStatus:"capture-failed"};
+      archive.proofs.push(proof);
+      try {
+        const origin = new URL(url).origin;
+        if (![loaded.config.env.api_base_url,loaded.config.env.frontend_base_url].some(base=>base && new URL(base).origin===origin)) continue;
+        const raw = JSON.parse(capture("--json","network","request",id));
+        if (!raw.success || raw.data?.url!==url || extractRequestId(raw.data)!==id) continue;
+        const evidence = networkEvidence(raw.data);
+        const file = "network/"+randomUUID()+".json";
+        atomicWriteFile(join(archive.dir,file),JSON.stringify(evidence,null,2)+"\n",0o600);
+        proof.file=file;
+        proof.bodyStatus=evidence.bodyStatus;
+      } catch { /* preserve capture-failed in the receipt */ }
+    }
+  }
   function checkPage() {
     if (!guard) return;
     const url = new URL(capture("get", "url"));
@@ -560,6 +584,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
           if (Date.now() + 300 > deadline) break;
           sleepSyncMs(300);
         }
+        archiveMatches(evalRes);
         if (evalRes.missing.length > 0) {
           throw new Error(
             `timed out (${timeoutMs}ms) waiting for completed business API response: ${evalRes.missing.join(", ")}`,
@@ -691,6 +716,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
           if (Date.now() + 300 > deadline) break;
           sleepSyncMs(300);
         }
+        archiveMatches(evalRes);
         if (evalRes.missing.length > 0) {
           throw new Error(
             `timed out (${opts.timeoutMs}ms) waiting for NEW completed API response: ${evalRes.missing.join(", ")}`,

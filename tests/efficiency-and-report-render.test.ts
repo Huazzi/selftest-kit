@@ -458,3 +458,25 @@ describe("High-leverage efficiency & deterministic reporting upgrades", () => {
     expect(events()).toHaveLength(3);
   });
 });
+
+it("previews and atomically corrects independent assertion bindings",()=>{
+  const cwd=makeTempDir();
+  runInit({cwd,projectName:"bindings",blackbox:true});
+  const {runId}=runStartCommand({cwd,slug:"bindings"});
+  const p={cwd,runId,round:"R1",id:"SC-01"};
+  const plan={...p,bindings:["week=REQ-01","month=REQ-02"]};
+  const preview=runRecordCaseCommand({...plan,dryRun:true});
+  expect(existsSync(preview.filePath)).toBe(false);
+  expect(preview.changes).toHaveLength(2);
+  runRecordCaseCommand(plan);
+  runRecordCaseCommand({...p,checks:["week=fail","month=pass"]});
+  const fix={...p,bindings:["week=REQ-03","month=REQ-04"]};
+  const before=readFileSync(preview.filePath,"utf8");
+  expect(()=>runRecordCaseCommand(fix)).toThrow(/binding-reason/);
+  expect(()=>runRecordCaseCommand({...fix,bindingReason:"PRD",bindings:["week=REQ-03","typo=REQ-04"]})).toThrow();
+  expect(readFileSync(preview.filePath,"utf8")).toBe(before);
+  const {item}=runRecordCaseCommand({...fix,bindingReason:"PRD"});
+  expect(item.failedReqs).toEqual(["REQ-03"]);
+  expect(item.verifiedReqs).toEqual(["REQ-04"]);
+  expect(item.checks?.every(c=>c.bindingHistory?.length===1)).toBe(true);
+});

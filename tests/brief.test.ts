@@ -44,3 +44,11 @@ it("distinguishes absent projected fields from null only in shown rows", () => {
   expect(briefBody({ list: [{ v: null, obj: { t: null } }] }, opts)).not.toHaveProperty("missingFields");
   expect(briefBody({}, opts)).toMatchObject({ missingArray: "list" });
 });
+
+it("separates evicted bodies, non-JSON, missing paths and empty rows",()=>{
+  const read=(responseBody?:string)=>networkReceipt({url:"https://demo.test/t",responseBody},{rows:"list",fields:["id"]}).summary;
+  expect(read()).toMatchObject({bodyStatus:"unavailable"});
+  expect(read("html")).toMatchObject({bodyStatus:"non-json"});
+  expect(read("{}")).toMatchObject({body:{missingArray:"list"}});
+  expect(read('{"list":[]}')).toMatchObject({body:{count:0}});
+});
