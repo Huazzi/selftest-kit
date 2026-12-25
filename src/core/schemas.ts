@@ -206,12 +206,23 @@ export const PhaseMetricBucketSchema = z.object({
 export type PhaseMetricBucket = z.infer<typeof PhaseMetricBucketSchema>;
 
 const seconds = z.number().nonnegative();
+const GapEndpointSchema = z.object({
+  step: z.number().int().positive(), command: z.string(), case: z.string().optional(),
+});
+const GapTotalSchema = z.object({ count: z.number().int().nonnegative(), seconds });
 const TimingWindowSchema = z.object({
   wallSec: seconds,
   netSec: seconds,
   categorySec: z.record(seconds),
   unaccountedSec: seconds,
-  longestGaps: z.array(z.object({ from: z.string(), to: z.string(), seconds })),
+  gapStats: z.object({
+    under5: GapTotalSchema, from5To30: GapTotalSchema, atLeast30: GapTotalSchema,
+    sameCaseUi: GapTotalSchema,
+  }).optional(),
+  longestGaps: z.array(z.object({
+    from: z.string(), to: z.string(), seconds,
+    left: GapEndpointSchema.optional(), right: GapEndpointSchema.optional(),
+  })),
 });
 
 export const TokenUsageSchema = z.object({

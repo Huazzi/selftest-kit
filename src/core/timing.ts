@@ -34,7 +34,14 @@ export function categoryOf(e: Pick<StepLogEntry, "category" | "kind" | "phase" |
 type Timing = NonNullable<RoundMetrics["timing"]>;
 type Window = NonNullable<Timing["after"]>;
 type Span = { start: number; end: number };
-type Activity = Span & { category: StepCategory; worker: string; command: boolean };
+type Endpoint = NonNullable<Window["longestGaps"][number]["left"]>;
+type Activity = Span & { category: StepCategory; worker: string; command: boolean; endpoint: Endpoint; ui: boolean };
+
+function gapEndpoint(e: StepLogEntry, step: number, category: StepCategory): Endpoint {
+  const command = e.kind === "cmd" ? (e.action === "verify" ? "verify" : category) : commandName(e);
+  const testCase = e.case && /^(?:SC|TC|API|UI)-\d{1,6}$/i.test(e.case) ? e.case : undefined;
+  return { step, command, ...(testCase ? { case: testCase } : {}) };
+}
 
 // Sweep each execution segment separately. On one worker a specific command owns
 // its time inside a longer activity. Across workers each category counts once.
@@ -42,6 +49,9 @@ function summarizeWindows(windows: Span[], activities: Activity[]): Window {
   const categoryMs = new Map<StepCategory, number>();
   let wall = 0, missing = 0;
   const gaps: Window["longestGaps"] = [];
+  const bucket = () => ({ count: 0, ms: 0 });
+  const under5 = bucket(), from5To30 = bucket(), atLeast30 = bucket(), sameCaseUi = bucket();
+  const total = (b: ReturnType<typeof bucket>) => ({ count: b.count, seconds: b.ms / 1000 });
   for (const { start, end } of windows) {
     wall += end - start;
     const edges = activities.filter(a => a.start < end && a.end > start).flatMap(a => [
@@ -50,7 +60,8 @@ function summarizeWindows(windows: Span[], activities: Activity[]): Window {
     ]).sort((x, y) => x.at - y.at);
     const active = new Set<Activity>();
     let prev = start;
-    function advance(at: number) {
+    let left: Activity | undefined;
+    function advance(at: number, right?: Activity) {
       if (at <= prev) return;
       const owners = new Map<string, Activity>();
       for (const a of active) {
@@ -64,16 +75,31 @@ function summarizeWindows(windows: Span[], activities: Activity[]): Window {
         ? new Set<StepCategory>(["external"])
         : new Set([...owners.values()].map(a => a.category));
       if (!categories.size) {
-        missing += at - prev;
-        gaps.push({ from: new Date(prev).toISOString(), to: new Date(at).toISOString(), seconds: (at - prev) / 1000 });
+        const ms = at - prev;
+        missing += ms;
+        const band = ms < 5000 ? under5 : ms < 30000 ? from5To30 : atLeast30;
+        band.count++;
+        band.ms += ms;
+        if (left?.ui && right?.ui && left.endpoint.case && left.endpoint.case === right.endpoint.case &&
+            left.worker === right.worker) {
+          sameCaseUi.count++;
+          sameCaseUi.ms += ms;
+        }
+        gaps.push({
+          from: new Date(prev).toISOString(), to: new Date(at).toISOString(), seconds: ms / 1000,
+          left: left?.endpoint, right: right?.endpoint,
+        });
       }
       for (const c of categories) categoryMs.set(c, (categoryMs.get(c) ?? 0) + at - prev);
       prev = at;
     }
     for (const { at, begin, a } of edges) {
-      advance(at);
+      advance(at, begin ? a : undefined);
       if (begin) active.add(a);
-      else active.delete(a);
+      else {
+        active.delete(a);
+        left = a;
+      }
     }
     advance(end);
   }
@@ -81,6 +107,10 @@ function summarizeWindows(windows: Span[], activities: Activity[]): Window {
     wallSec: wall / 1000, netSec: (wall - (categoryMs.get("external") ?? 0)) / 1000,
     categorySec: Object.fromEntries([...categoryMs].map(([c, ms]) => [c, ms / 1000])),
     unaccountedSec: missing / 1000,
+    gapStats: {
+      under5: total(under5), from5To30: total(from5To30), atLeast30: total(atLeast30),
+      sameCaseUi: total(sameCaseUi),
+    },
     longestGaps: gaps.sort((a, b) => b.seconds - a.seconds).slice(0, 5),
   };
 }
@@ -98,7 +128,7 @@ export function detailedTiming(entries: StepLogEntry[], startedAt: string): Timi
   const outputs: Timing["largestOutputs"] = [];
   const pending = new Set<string>();
   let lastBusiness: number | undefined, verified: number | undefined;
-  for (const e of entries) {
+  for (const [index, e] of entries.entries()) {
     const { start, end } = stepInterval(e);
     const category = categoryOf(e);
     if (e.operationId && e.event === "begin") pending.add(e.operationId);
@@ -112,7 +142,10 @@ export function detailedTiming(entries: StepLogEntry[], startedAt: string): Timi
       lastBusiness = Math.max(lastBusiness ?? end, end);
     }
     if (category && end > start) {
-      activities.push({ start, end, category, worker: e.worker ?? "", command: e.kind !== "cmd" });
+      activities.push({
+        start, end, category, worker: e.worker ?? "", command: e.kind !== "cmd",
+        endpoint: gapEndpoint(e, index + 1, category), ui: e.kind !== "cmd" && e.kind !== "api" && category === "ui",
+      });
     }
   }
   const result: Timing = {

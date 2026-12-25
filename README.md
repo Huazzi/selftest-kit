@@ -125,6 +125,7 @@ execution:
 - 外部活动支持 `plan / data / db / env / analysis / report / external`，兼容 `fixture / recovery` 和原有 DB 事件。可传实测 `--duration-ms`，也可按下例配对，ID 在轮内唯一。漏记结束保留未知。只有实际全局等待记为 `external`。
 - 建轮后记录规划，人工确认前后单独记录等待，确认后记一次 `start`。旧日志如先出现 `resume` 则沿用该执行起点。统计截至最后一条日志，确认前从建轮或更早的首条记录算起。未记录的建轮前活动无法追溯。续测段间等待单列。
 - `exec` 和 `api` 统计 CLI 输出的 UTF-8 字节数，含换行和错误输出，批量请求只计整批回执。直接继承交互终端的子命令不计，宿主二次截断不在度量范围。桥接会话读取累计 Token 并写入当轮 `metrics.tokenUsage`。手工运行或事件缺失时报告显示未知，不能按字节估算。
+- 确认后未归因间隔分为不足 5 秒、5 至不足 30 秒、至少 30 秒。另列同一执行者同场景连续 UI 间隔（以上区间的子集）。最长 5 段标出日志步骤序号、命令类别与可识别的场景编号。相邻关系不能证明耗时原因，跨段等待不计入。详细计时模式下执行明细引用主报告最终时间。
 - `run metrics --from-log` 更新 `metrics.timing`。主报告第 6 节展示确认前后构成、最长未归因间隔、核证阶段、最大回执和渲染时的 Token。报告阶段从最后一次业务操作到标准主报告本段首次严格核证通过，可能与其他分类重叠。缺少端点时保留未知。`cleanup gen` 关闭轮次后仍可记录，重复复核不会延长计时。续测使用 `run resume`。
 
 ```bash
@@ -140,6 +141,22 @@ selftest report render --run <id> --round R1 --timing-only --write
 ```
 
 [历史基线与试点条件](dev-plan/p0-baseline.md)
+
+### 清单估时和写入追踪
+
+清单在需求点之前用「执行组｜核心场景数｜预计耗时｜分工」声明分钟数。核对 `charter lint --json` 中的 `plan.groupEstimates` 和行号。组估时冲突或缺失时提示 `CORE_ESTIMATE_UNCLEAR`，不把部分组的合计当作完整预算。
+
+已知主表的新建操作应提前登记意图。API 使用 `--record-table` 和 `--record-id-path`，成功核实主键后自动登记。角色浏览器示例如下。
+
+```bash
+selftest exec --run <id> --round R1 --case SC-04 --role teacher_a --write-table tasks -- agent-browser act click @e12 --wait-api /publish
+# 仅在需要追踪原请求时使用同一会话，禁止重新点击
+selftest exec --run <id> --round R1 --role teacher_a -- agent-browser wait-ready --wait-api /publish --request-id <原请求ID>
+# 只读确认该行属于本轮新建后立即登记主键
+selftest record add --run <id> --round R1 --case SC-04 --table tasks --record-id <主键> --created-by UI --resolve-entry <write.entry>
+```
+
+浏览器成功回执仅说明操作完成。HTTP 成功、超时或缺失请求 ID 都不能代替业务核对。出现 `RECONCILE_REQUIRED` 时按回执序号处理，序号从 1 开始，包含已核销的历史项。未核销时会阻断清理及同轮同表同场景的下一次受追踪写入。未声明追踪的操作无法自动保护。共享旧行只登记例外，禁止当作新建行清理。
 
 ## 4. 第 1 周多浏览器驱动对照演练
 

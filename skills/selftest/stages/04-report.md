@@ -73,6 +73,8 @@
    selftest report render --run <id> --round R1 --timing-only --write
    ```
 
+   开启详细计时时，执行明细只引用主报告第 6 节的最终耗时。检查间隔分布和最长间隔两端的步骤编号，同场景 UI 间隔属于未归因时间子集，禁止相加或直接推断为决策耗时。
+
    未开启时，核证后以 `selftest run log-step --run <id> --round R1 --activity --action report` 记录交付终点（有独立实测时长再传 `--duration-ms`），重新执行步骤 1 更新指标，用 `run pace` 复算，在交付消息中给出实际耗时。报告撰写时不能预填尚未结束的计时。
 
 8. 若本轮涉及多驱动对照演练，将 `selftest run compare` 输出存为 `compare-R1-R2.md` 并在第 5 节引用。

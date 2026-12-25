@@ -36,10 +36,25 @@ export function timingBlock(timing: NonNullable<RoundMetrics["timing"]>, usage: 
       "",
       `- 报告阶段（最后一次业务操作至严格核证通过，含期间未归因时间）：${duration(timing.reportStageSec, after.netSec)}`,
     );
+    if (after.gapStats) {
+      const { under5, from5To30, atLeast30, sameCaseUi } = after.gapStats;
+      const summary = (band: typeof under5) => band.count + " 段 / " + duration(band.seconds);
+      lines.push(
+        "- 确认后未归因间隔按时长分布（相邻操作只供定位，不推断原因）",
+        "  - 不足 5 秒：" + summary(under5),
+        "  - 5 秒至不足 30 秒：" + summary(from5To30),
+        "  - 30 秒及以上：" + summary(atLeast30),
+        "  - 其中同一执行者、同场景 UI 操作之间：" + summary(sameCaseUi),
+      );
+    }
     for (const [name, window] of [["确认前", before], ["确认后", after]] as const) {
       if (!window.longestGaps.length) continue;
       lines.push(`- ${name}最长未归因间隔（前 5 名，UTC）`);
-      for (const gap of window.longestGaps) lines.push(`  - ${gap.from} → ${gap.to}（${duration(gap.seconds)}）`);
+      for (const gap of window.longestGaps) {
+        const label = (e: typeof gap.left) => e
+          ? ["#" + e.step, e.case, e.command].filter(Boolean).join(" ") : "段边界";
+        lines.push(`  - ${gap.from} → ${gap.to}（${duration(gap.seconds)}） ${label(gap.left)} → ${label(gap.right)}`);
+      }
     }
   } else {
     lines.push("确认前后耗时未知。缺少有效日志或 start / resume 标记。", "");

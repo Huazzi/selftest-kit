@@ -68,6 +68,25 @@ it("does not count legacy manual verification as a click or delivery", () => {
   expect(detailedTiming(entries, ts(0)).reportStageSec).toBeUndefined();
 });
 
+it("buckets gaps at 5s and 30s, respects resume and never copies raw arguments", () => {
+  const ui = (s: number) => ({ ...step(s, 1, "agent-browser [teacher] click secret", "ui"), case: "SC-04" });
+  const result = detailedTiming([
+    step(0, 0, "start"), ui(2), step(4, 0, "db"), ui(8),
+    { ...step(38, 1, "GET /secret", "api"), case: "private" },
+    step(200, 0, "resume"), ui(202),
+  ], ts(0));
+  expect(result.after?.gapStats).toEqual({
+    under5: { count: 2, seconds: 2 }, from5To30: { count: 1, seconds: 5 },
+    atLeast30: { count: 1, seconds: 30 }, sameCaseUi: { count: 1, seconds: 5 },
+  });
+  expect(result.after?.longestGaps[0]).toMatchObject({
+    left: { step: 4, case: "SC-04", command: "agent-browser click" },
+    right: { step: 5, command: "api request GET" },
+  });
+  expect(timingBlock(result, undefined)).toContain("#4 SC-04 agent-browser click → #5 api request GET");
+  expect(JSON.stringify(result)).not.toMatch(/secret|private|teacher/);
+});
+
 it("keeps the five longest gaps even under 120s and never guesses a confirmation", () => {
   const steps = [1, 3, 6, 10, 15, 21, 28].map(n => step(n, 1, "db"));
   expect(detailedTiming(steps, ts(0)).after).toBeUndefined();
