@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -181,4 +181,24 @@ it("records evidence-backed knowledge reviews and keeps product failures out of 
   ]) {
     expect(assetCommand(cfg, { ...opts, outcome }).status).toBe(status);
   }
+});
+
+it("executes the example fixture through both roles with a typed parent and a verified read", async () => {
+  cpSync(join(process.cwd(), "dev-plan/examples/p1b"), join(root, "assets"), { recursive: true });
+  expect(readAssets(root)).toHaveLength(4);
+  const config = join(root, "config.yaml");
+  writeFileSync(config, readFileSync(config, "utf8").replace("teacher: {", "student: { state_file: './selftest/auth/teacher.json' }, teacher: {"));
+  const calls: string[] = [];
+  const p = start();
+  const result = await apiBatchCommand({ ...p, asset: "class.create", params: ["marker=local"],
+    fetchImpl: async (url, init) => {
+      calls.push(new URL(String(url)).pathname);
+      if (calls.length === 2) expect(JSON.parse(String(init?.body))).toEqual({ classId: 23, name: "local" });
+      return Response.json({ code: 200, data: { id: calls.length===1 ? 23 : 47 } });
+    }
+  });
+  expect(result.ok).toBe(true);
+  expect(calls).toEqual(["/demo/classes", "/demo/tasks", "/demo/tasks/47"]);
+  expect(loadRunFile(p.runDir).records.map(r => r.parent)).toEqual([null, "demo_class:23"]);
+  expect(findAssets(root, {api:"/demo/classes"})[0]?.status).toBe("verified");
 });

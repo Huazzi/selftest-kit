@@ -1,0 +1,12 @@
+{
+  "meta": {
+    "id": "tasks.open", "status": "candidate", "source": "local-demo",
+    "lastVerified": null, "roles": ["student"], "touches": ["/demo/tasks"],
+    "params": {"tab": "string"}, "note": "本地模拟切换任务页并截图"
+  },
+  "steps": [
+    {"action":"open","target":"/demo/{{param:tab}}","text":"任务列表"},
+    {"action":"click","target":"#week","write":false,"waitApi":"/demo/tasks","expectHttp":200},
+    {"action":"screenshot"}
+  ]
+}

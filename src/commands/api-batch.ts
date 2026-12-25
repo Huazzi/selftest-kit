@@ -6,7 +6,7 @@ import { atomicWriteFile } from "../utils/fs.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { evaluateAssertions, getJsonPath, loadRoundVars, redactSensitiveData, resolveRoleAuth, saveRoundVars } from "../core/api-client.js";
+import { evaluateAssertions, getJsonPath, parseJsonLosslessBigInt, loadRoundVars, redactSensitiveData, resolveRoleAuth, saveRoundVars } from "../core/api-client.js";
 import { loadConfig } from "../core/config.js";
 import { findRunDir, loadRunFile } from "../core/run-store.js";
 import { stepContext, type StepContext } from "../core/timing.js";
@@ -66,7 +66,7 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
   for (const [key,type] of Object.entries(asset?.meta.params ?? {})) {
     if (!values.has(key)) throw new CliError("Missing parameter: "+key,2);
     if (type==="json") {
-      try { values.set(key, JSON.parse(String(values.get(key)))); }
+      try { values.set(key, parseJsonLosslessBigInt(String(values.get(key)))); }
       catch { throw new CliError("Expected JSON parameter: "+key,2); }
     }
   }

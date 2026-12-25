@@ -120,13 +120,15 @@ export function assetCommand(loaded: LoadedConfig, opts: Input) {
     return transition(root, dir, round, asset, opts.outcome as "verified" | "contract" | "product", opts.evidence);
   }
   let a: Asset;
+  let evidence = opts.evidence;
   if (opts.kind === "fixture" && opts.fromLabel && !opts.file) {
     const path = batchDraftPath(root, run.runId, round, opts.fromLabel);
     if (!existsSync(path)) throw new CliError("Missing successful registered batch", 2);
     const draft = JSON.parse(readFileSync(path, "utf8"));
     const content: unknown[] = [];
     for (const step of draft.steps) {
-      verifyEvidence(dir, round, step.label + ".json");
+      evidence = step.label + ".json";
+      verifyEvidence(dir, round, evidence);
       if (
         step.method !== "GET" &&
         !run.records.some(
@@ -175,9 +177,10 @@ export function assetCommand(loaded: LoadedConfig, opts: Input) {
       const ev = join(dir, "evidence", round);
       const match = readdirSync(ev, { withFileTypes: true })
         .filter((f) => f.isDirectory())
-        .map((f) => successfulFlow(join(ev, f.name, "steps.json"), steps, opts.role, run, round))
-        .find(Boolean);
-      if (!match) throw new CliError("No matching successful act-seq proof with resolved writes", 2);
+        .map((f) => ({name: f.name, role: successfulFlow(join(ev, f.name, "steps.json"), steps, opts.role, run, round)}))
+        .find(f => f.role);
+      if (!match?.role) throw new CliError("No matching successful act-seq proof with resolved writes", 2);
+      evidence = match.name + "/steps.json";
       const params = Object.fromEntries(
         [...raw.matchAll(/\{\{param:([\w.-]+)\}\}/g)].map((m) => [m[1], "string" as const]),
       );
@@ -187,7 +190,7 @@ export function assetCommand(loaded: LoadedConfig, opts: Input) {
         source,
         opts.note ?? id,
         steps,
-        [match],
+        [match.role],
         steps.flatMap((s) => [s.action === "open" ? s.target : null, s.waitApi].filter(Boolean)),
         params,
       );
@@ -199,5 +202,5 @@ export function assetCommand(loaded: LoadedConfig, opts: Input) {
   if (dupe) return { id: dupe.meta.id, status: dupe.meta.status, duplicate: true };
   if (items.some((x) => x.meta.id === id))
     throw new CliError("Asset id exists. Use a new id or repair the existing recipe.", 2);
-  return transition(root, dir, round, a, "capture", opts.evidence);
+  return transition(root, dir, round, a, "capture", evidence);
 }

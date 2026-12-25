@@ -226,7 +226,8 @@ export function reportAssets(dir: string, round: string) {
     ? [
         "## 资产变更",
         "",
-        ...entries.map((e) => "- " + e.id + " · " + e.before + " → " + e.after + " (" + e.reason + ")"),
+        ...entries.map((e) => "- " + e.id + " · " + e.before + " → " + e.after + " (" + e.reason + ")" +
+          (e.evidence ? " · [" + e.id + " 证据](evidence/" + round + "/" + e.evidence + ")" : "")),
         "",
       ]
     : [];

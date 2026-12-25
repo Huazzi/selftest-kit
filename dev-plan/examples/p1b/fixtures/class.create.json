@@ -1,0 +1,25 @@
+{
+  "meta": {
+    "id": "class.create", "status": "candidate", "source": "local-demo",
+    "lastVerified": null, "roles": ["teacher", "student"],
+    "touches": ["POST /demo/classes", "POST /demo/tasks", "GET /demo/tasks"],
+    "params": {"marker": "string"}, "note": "本地模拟建班、发布和学生回读"
+  },
+  "steps": [
+    {
+      "label": "room", "role": "teacher", "path": "/demo/classes",
+      "body": {"name": "{{param:marker}}"}, "expectHttp": 200, "expectJson": ["code=200"],
+      "recordTable": "demo_class", "recordIdPath": "data.id"
+    },
+    {
+      "label": "publish", "role": "teacher", "path": "/demo/tasks",
+      "body": {"classId": "{{step:room.data.id}}", "name": "{{param:marker}}"},
+      "expectHttp": 200, "expectJson": ["code=200"], "recordTable": "demo_task",
+      "recordIdPath": "data.id", "recordParent": "demo_class:{{step:room.data.id}}"
+    },
+    {
+      "label": "read", "role": "student", "method": "GET", "path": "/demo/tasks/{{step:publish.data.id}}",
+      "expectHttp": 200, "expectJson": ["code=200", "data.id={{step:publish.data.id}}"]
+    }
+  ]
+}
