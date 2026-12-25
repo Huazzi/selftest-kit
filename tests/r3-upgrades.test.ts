@@ -333,6 +333,22 @@ ${reqRows}
     const lint = lintCharterMarkdown(charter, { targetMin: 30 });
     expect(lint.ok).toBe(true);
     expect(lint.plan?.estimatedCoreMin).toBe(26);
+    const schedule = charter.replace("执行至交付目标：30", "目标有效测试时间 20")
+      .replace("- G1 13分钟；G2 13分钟", [
+        "| 执行组 | 核心场景数 | 预计耗时 | 分工 |", "| --- | --- | --- | --- |",
+        "| G1 | 6 | 8 分钟 | UI |", "| G2 | 3 | 7 分钟 | API |",
+        "| 前置项 | 预计成本 |", "| --- | --- |", "| 数据 | G1内约1分钟、G2内约3分钟 |",
+      ].join("\n"));
+    const result = lintCharterMarkdown(schedule);
+    expect(result.plan).toMatchObject({ targetMin: 20, estimatedCoreMin: 15 });
+    expect(result.plan?.groupEstimates.map(e => e.source)).toEqual(["table", "table"]);
+    for (const bad of [schedule.replace("7 分钟", "待定"), schedule.replace("## PRD", "- G1 10分钟\n## PRD")]) {
+      const check = lintCharterMarkdown(bad);
+      expect(check.plan?.estimatedCoreMin).toBeUndefined();
+      expect(check.warnings.some(w => w.code === "CORE_ESTIMATE_UNCLEAR")).toBe(true);
+    }
+    expect(lintCharterMarkdown(schedule.replace("8 分钟", "12 分钟")).warnings
+      .some(w => w.code === "CORE_BUDGET_EXCEEDS_EXEC_WINDOW")).toBe(true);
     expect(lint.plan?.execWindowMin).toBe(26);
     expect(lint.plan?.conditionalOnlyReqs).toHaveLength(7);
     expect(lint.plan?.deferredOnlyReqs).toEqual(["REQ-11", "REQ-12"]);

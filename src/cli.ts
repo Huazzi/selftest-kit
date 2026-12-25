@@ -1080,6 +1080,7 @@ export function buildProgram(): Command {
                       ? `, declared core sum ${r.plan.estimatedCoreMin}m`
                       : ""
                   }): ${r.plan.coreGroups.length} groups, ${r.plan.coreCasesCount} cases, ${r.plan.coreReqs.length}/${r.totalReqs} REQs in core budget`,
+                  ...r.plan.groupEstimates.map(e => "    " + e.group + " " + e.minutes + "m (" + e.source + " L" + e.line + ")"),
                   `  Outside Core (${r.plan.outsideCoreReqs.length} REQs): conditional-only=${r.plan.conditionalOnlyReqs.length} (${r.plan.conditionalCasesCount} cases, requires remaining budget/resume), deferred/pending=${r.plan.deferredOnlyReqs.length} (${r.plan.deferredCasesCount + r.plan.pendingCasesCount} cases)`,
                 ]
               : []),

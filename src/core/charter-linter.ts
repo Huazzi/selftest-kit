@@ -9,6 +9,7 @@ export interface CharterLintIssue {
     | "MISSING_REQ_LIST"
     | "MISSING_PLAN"
     | "INVALID_PLAN"
+    | "CORE_ESTIMATE_UNCLEAR"
     | "CORE_SCOPE_OVER_BUDGET"
     | "CORE_BUDGET_EXCEEDS_EXEC_WINDOW"
     | "SCENARIO_TOO_COARSE"
@@ -59,6 +60,7 @@ export interface CharterLintResult {
     outsideCoreReqs: string[];
     targetMin: number;
     execWindowMin: number;
+    groupEstimates: GroupEstimate[];
     estimatedCoreMin?: number;
   };
   dimensionCounts: Record<ProductDimension, number>;
@@ -142,7 +144,7 @@ function findCaseTable(markdown: string): {
 
 function detectTargetMinFromCharter(markdown: string): number {
   for (const line of markdown.split(/\r?\n/)) {
-    if (!/(?:执行至交付目标|目标(?:执行)?时间|核证交付目标)/.test(line)) continue;
+    if (!/(?:执行至交付目标|目标(?:执行|有效测试)?时间|核证交付目标)/.test(line)) continue;
     // Ignore unedited template placeholder like "<15 / 30 / 自定义> 分钟"
     if (/15\s*\/\s*30/.test(line)) continue;
     const m = line.match(/(\d{1,3})\s*分钟/);
@@ -158,38 +160,66 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/**
- * Extracts explicit minute budgets declared for core groups in the schedule section
- * (e.g. "G1 6分钟", "G2（6 分钟）", "| G1 教辅和上传 | 6 分钟 |").
- */
-function extractEstimatedCoreMinutes(
-  markdown: string,
-  coreGroups: Set<string>,
-): number | undefined {
-  if (coreGroups.size === 0) return undefined;
-  // Limit scan to the section before the REQ / case tables so narrative examples don't collide
-  const cutoff = markdown.search(/^##\s*(?:PRD\s*需求点|业务场景用例)/m);
-  const head = cutoff > 0 ? markdown.slice(0, cutoff) : markdown;
+interface GroupEstimate {
+  group: string;
+  minutes: number;
+  source: "table" | "inline";
+  line: number;
+}
 
-  let total = 0;
-  let matchedGroups = 0;
-  for (const grp of coreGroups) {
-    const escaped = escapeRegExp(grp);
-    // Match `G1 6分钟`, `G1: 6 分钟`, `G1（6分钟）`, or table row `| G1 ... | 6 分钟 |`
-    const re = new RegExp(
-      `(?:^|[\\s|（(、，,;；])${escaped}(?:[^\\n|]{0,24}?|\\s*\\|\\s*)(?:[：:（(\\s]+)?(\\d{1,3})\\s*分钟`,
-      "m",
-    );
-    const m = head.match(re);
-    if (m?.[1]) {
-      const mins = Number(m[1]);
-      if (Number.isInteger(mins) && mins > 0 && mins <= 120) {
-        total += mins;
-        matchedGroups += 1;
+function coreEstimates(markdown: string, groups: Set<string>, warnings: CharterLintIssue[]) {
+  const lines = markdown.split(/^##\s*(?:PRD\s*需求点|业务场景用例)/m)[0]!.split(/\r?\n/);
+  const estimates: GroupEstimate[] = [];
+  let table: { group: number; minutes: number } | undefined;
+  for (const [index, raw] of lines.entries()) {
+    const line = raw.trim().replaceAll("**", "");
+    const cells = line.startsWith("|") ? splitMarkdownRow(line) : undefined;
+    if (!cells) table = undefined;
+    if (cells && /^\s*\|[\s:|-]+\|\s*$/.test(lines[index + 1] ?? "")) {
+      table = {
+        group: cells.findIndex(c => /^(执行组|核心组|组号|组别|组)$/.test(c)),
+        minutes: cells.findIndex(c => /^(预计耗时|估时|预计时间|耗时|预算|时间预算)([（(]分钟[）)])?$/.test(c)),
+      };
+      continue;
+    }
+    for (const group of groups) {
+      const escaped = escapeRegExp(group);
+      let match: RegExpMatchArray | null;
+      if (cells) {
+        // Legacy two-column rows may lack a header. Never scan data-cost tables.
+        const name = cells[table?.group ?? 0] ?? "";
+        if (!new RegExp("^" + escaped + "(?:$|\\s)").test(name)) continue;
+        const value = cells[table?.minutes ?? (cells.length === 2 ? 1 : -1)];
+        match = value?.match(/^(\d{1,3})\s*(?:分钟)?$/) ?? null;
+      } else {
+        match = line.match(new RegExp("(?:^|[\\s（(、，,;；])" + escaped + "(?![A-Za-z0-9_])" +
+          "(?:\\s*[：:（(]?\\s*|[：:][^；;]*?估时\\s*)(\\d{1,3})\\s*分钟"));
+      }
+      const minutes = Number(match?.[1]);
+      if (minutes > 0 && minutes <= 120) {
+        estimates.push({ group, minutes, source: cells ? "table" : "inline", line: index + 1 });
       }
     }
   }
-  return matchedGroups > 0 ? total : undefined;
+
+  const chosen: GroupEstimate[] = [];
+  for (const group of groups) {
+    const matches = estimates.filter(e => e.group === group);
+    const selected = matches.find(e => e.source === "table") ?? matches[0];
+    if (!selected || matches.some(e => e.minutes !== selected.minutes)) {
+      warnings.push({
+        code: "CORE_ESTIMATE_UNCLEAR", severity: "warning",
+        message: selected
+          ? group + " 估时冲突，请核对行号与分钟数：" + matches.map(e => e.line + "/" + e.minutes).join("、")
+          : group + " 缺少明确估时，请在执行组表中填写预计耗时。",
+      });
+    } else chosen.push(selected);
+  }
+  return {
+    groupEstimates: estimates,
+    estimatedCoreMin: groups.size && chosen.length === groups.size
+      ? chosen.reduce((sum, e) => sum + e.minutes, 0) : undefined,
+  };
 }
 
 const MAX_REQS_PER_SCENARIO = 6;
@@ -428,9 +458,7 @@ export function lintCharterMarkdown(
   }
 
   const coreCasesCount = coreCases.length;
-  const estimatedCoreMin = hasPlan
-    ? extractEstimatedCoreMinutes(markdown, coreGroups)
-    : undefined;
+  const { groupEstimates, estimatedCoreMin } = coreEstimates(markdown, coreGroups, warnings);
   const conditionalOnlyReqs = definedReqs.filter(
     (id) => !coreReqs.has(id) && conditionalReqs.has(id),
   );
@@ -484,6 +512,7 @@ export function lintCharterMarkdown(
     uncoveredReqs,
     totalCases: rows.length,
     ...(hasPlan ? { plan: {
+      groupEstimates,
       coreGroups: [...coreGroups],
       coreCasesCount,
       coreCases,
