@@ -41,6 +41,8 @@ export function cleanupGenCommand(params: {
   roundObj.cleanup.sqlFile = plan.blocked ? null : sqlFileName;
   if (roundObj.status === "open") {
     roundObj.status = "closed";
+    // Only a current handoff opts in. Regenerating old SQL must not start a timer.
+    if (loaded.config.execution?.metrics?.detailed_timing) roundObj.deliveryTiming = true;
   }
   saveRunFile(runDir, runFile);
 

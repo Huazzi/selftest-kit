@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { runLogStepCommand, runMetricsCommand, runStartCommand } from "../src/commands/run.js";
 import { runExecCommand } from "../src/commands/exec.js";
 import { apiRequestCommand } from "../src/commands/api.js";
-import { readStepLog } from "../src/core/step-log.js";
+import { readStepLog, summarizeStepLog } from "../src/core/step-log.js";
 import { timingBlock } from "../src/core/timing-report.js";
 import { detailedTiming } from "../src/core/timing.js";
 import type { StepLogEntry } from "../src/core/schemas.js";
@@ -56,6 +56,15 @@ it("recognizes a legacy resume boundary, unions global waits and reports only ve
     after: { wallSec: 8, netSec: 2, categorySec: { external: 6 } }, reportStageSec: 1 });
   expect(timingBlock(timing, { totalTokens: 42, inputTokens: 30, outputTokens: 12 })).toContain("42（输入 30，输出 12）");
   entries.push({ ...step(19, 1, "verify"), ok: false });
+  expect(detailedTiming(entries, ts(0)).reportStageSec).toBeUndefined();
+});
+
+it("does not count legacy manual verification as a click or delivery", () => {
+  const entries: StepLogEntry[] = [
+    step(10, 0, "start"), step(11, 1, "click", "ui"),
+    { ...step(12, 1, "verify"), kind: undefined, category: "report" },
+  ];
+  expect(summarizeStepLog(entries).uiStepsTotal).toBe(1);
   expect(detailedTiming(entries, ts(0)).reportStageSec).toBeUndefined();
 });
 

@@ -22,7 +22,7 @@ description: Use when a developer asks to run pre-QA local self-testing on a req
 6. **证据优先 + 脱敏**：每条“通过/失败”结论必须附语义化命名的相对证据链接（禁用 `[1][2]`）；禁止输出账号密码/Token/Cookie，出报告前必跑 `selftest evidence verify --run <runId> --round <R1>`（递归核查主报告及 `details-R<n>.md` 等引用明细中的所有证据并同步脱敏扫描）。主观页面布局/观感只记为「探索发现」，不计入通过/失败。
 7. **不可跳过两道人工闸门**：
    - **闸门 1（阶段 1 完成后）**：通过 `selftest charter lint` 后输出 `charter.md` 并**暂停**，高亮呈现未覆盖需求点、`needs_review` 和「待确认」项，等待研发确认后再执行。
-   - **闸门 2（阶段 4 完成后）**：输出产品视角主报告 `report-R<n>.md`（重路径附 `details-R<n>.md`）与 `cleanup-R<n>.sql` 并**暂停**，等待研发审报告、手工执行清理 SQL。
+   - **闸门 2（阶段 4 完成后）**：输出产品视角主报告 `report-R<n>.md`（重路径附 `details-R<n>.md`）与 `cleanup-R<n>.sql` 并**暂停**，等待研发审报告。清理被阻断时禁止执行 SQL，须逐项核对后重新生成。
 
 ## 可选的耗时度量
 

@@ -6,7 +6,7 @@ import { loadConfig } from "../core/config.js";
 import {
   verifyRunEvidence,
 } from "../core/evidence-verifier.js";
-import { appendStepLog } from "../core/step-log.js";
+import { appendStepLog, readStepLog } from "../core/step-log.js";
 import { findRunDir, loadRunFile } from "../core/run-store.js";
 import { sanitizeScan, type SanitizeReport } from "../core/sanitizer.js";
 
@@ -202,12 +202,20 @@ export function evidenceVerifyCommand(params: {
   if (loaded.config.execution?.metrics?.detailed_timing && params.requireActions &&
       !params.reportFile && !params.groupActions) {
     try {
-      if (loadRunFile(runDir).rounds.some(r => r.round === params.round && r.status === "open")) {
-        const now = Date.now();
-        appendStepLog(runDir, {
-          ts: new Date(now).toISOString(), round: params.round, phase: "evidence", kind: "cmd",
-          category: "report", action: "verify", ok: report.ok, durationMs: Math.max(0, now - started), retry: false,
-        });
+      const round = loadRunFile(runDir).rounds.find(r => r.round === params.round);
+      if (round?.status === "open" || (round?.status === "closed" && round.deliveryTiming)) {
+        // A successful strict verification seals this segment. Only a new
+        // start/resume permits another endpoint, even when later reviews fail.
+        const last = readStepLog(runDir, params.round).reverse().find(e =>
+          e.kind === "cmd" && (e.action === "start" || e.action === "resume" ||
+            (e.action === "verify" && e.ok)));
+        if (last?.action !== "verify") {
+          const now = Date.now();
+          appendStepLog(runDir, {
+            ts: new Date(now).toISOString(), round: params.round, phase: "evidence", kind: "cmd",
+            category: "report", action: "verify", ok: report.ok, durationMs: Math.max(0, now - started), retry: false,
+          });
+        }
       }
     } catch {
       report.warnings.push("未能记录本次核证耗时，请检查轮次与日志写入权限。");

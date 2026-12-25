@@ -66,7 +66,7 @@
      - **已判定为通过或失败的断言必须具备有效本地证据**；交付前抽检关键截图，确认未拍到加载动画或空白页；
      - **诚实声明脱敏范围**：`sanitize` 仅扫描文本文件（含 `.jsonl` 与手机号上下文），输出中会明确列出未扫描的二进制/PNG 截图数（`skippedBinaryFiles`），**严禁把文本扫描通过写成“全部证据（含截图）脱敏无发现”**。
    - 若返回 `ok: false`，补齐缺失的矩阵行、占位符、缺陷卡、处理建议、证据或脱敏后重跑。核心缺口尚存时在结论中明示影响，无法补测时保留受限报告。不能用补测建议代替真实断言。
-   开启详细计时后，标准主报告的 `--require-actions` 核证会自动记下结果。通过后结束报告活动，再更新指标与主报告计时块。不要用 `--force` 覆盖手工正文。Token 以渲染时已收到的桥接事件为准，手工 CLI 的未知值保留原样。
+   开启详细计时后，即使生成清理脚本已关闭轮次，标准主报告的 `--require-actions` 核证仍会记录失败尝试及本段首次通过。之后复核不再改写终点，续测用 `run resume`。禁止手工补记 `--action verify`。通过后结束报告活动，再更新指标与主报告计时块。不要用 `--force` 覆盖手工正文。Token 以渲染时已收到的桥接事件为准，手工 CLI 的未知值保留原样。
    ```bash
    selftest run log-step --run <id> --round R1 --activity --action report --event end --operation-id report-1
    selftest run metrics --run <id> --round R1 --from-log

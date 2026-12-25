@@ -516,6 +516,9 @@ export function runLogStepCommand(params: StepContext & {
     );
   }
 
+  if (params.action === "verify" && (params.activity || params.category === "report")) {
+    throw new CliError("Use evidence verify --require-actions to record a verified endpoint.", 2);
+  }
   if (params.activity && !activityNames.includes(params.action)) {
     throw new CliError("Expected activity: " + activityNames.join(", "), 2);
   }

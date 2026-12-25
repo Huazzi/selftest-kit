@@ -106,6 +106,7 @@ export function detailedTiming(entries: StepLogEntry[], startedAt: string): Timi
     if (e.outputBytes !== undefined && Number.isFinite(Date.parse(e.ts))) {
       outputs.push({ command: commandName(e), bytes: e.outputBytes, ts: new Date(e.ts).toISOString() });
     }
+    if (e.kind === "cmd" && (e.action === "resume" || e.action === "start")) verified = undefined;
     if (e.kind === "cmd" && e.action === "verify") verified = e.ok ? end : undefined;
     if (e.action !== "api-batch" && category && ["ui", "api", "data", "db"].includes(category) && e.event !== "begin") {
       lastBusiness = Math.max(lastBusiness ?? end, end);

@@ -294,6 +294,7 @@ export const RunRoundSchema = z.object({
   startedAt: z.string().min(1),
   browserDriver: BrowserDriverSchema.optional(),
   status: RoundStatusSchema.default("open"),
+  deliveryTiming: z.boolean().optional(),
   cleanup: z
     .object({
       sqlFile: z.string().nullable().default(null),

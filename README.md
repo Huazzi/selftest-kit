@@ -96,7 +96,7 @@ selftest init --blackbox
 
 1. Codex 自动跑 **阶段 0 预检** + **阶段 1 清单生成**（`dispatch analyze` + `expect check`）→ 产出 `charter.md` 并**暂停在人工闸门 1**。
 2. 你审查清单后回复确认，Codex 执行 **阶段 2–4**（单测/接口/DBHub 对账 + 实时 `record add` + 浏览器 UI 自测 + `evidence verify` 递归核查与脱敏）→ 产出简短主报告 `report-R1.md`（重路径附执行明细 `details-R1.md`）与 `cleanup-R1.sql` 并**暂停在人工闸门 2**。
-3. 你审报告、挑有价值的预期执行 `selftest expect confirm --id <EXP-id> --by <你的名字>`、核对行数后手工执行 `cleanup-R1.sql` 并运行 `selftest cleanup mark-cleaned --run <runId> --round R1`。
+3. 你审报告、挑有价值的预期执行 `selftest expect confirm --id <EXP-id> --by <你的名字>`、确认 `plan.blocked=false` 并核对行数后手工执行 `cleanup-R1.sql` 并运行 `selftest cleanup mark-cleaned --run <runId> --round R1`。
 
 > 阶段 0–4 **绝不修改业务仓库代码**；只有阶段 5 经你明确同意，才会把极少数高频核心链路沉淀到 `backend.test_output_dir`（JUnit5）或 `browser.e2e_output_dir`（默认 `./selftest/e2e`）。
 
@@ -125,7 +125,7 @@ execution:
 - 外部活动支持 `plan / data / db / env / analysis / report / external`，兼容 `fixture / recovery` 和原有 DB 事件。可传实测 `--duration-ms`，也可按下例配对，ID 在轮内唯一。漏记结束保留未知。只有实际全局等待记为 `external`。
 - 建轮后记录规划，人工确认前后单独记录等待，确认后记一次 `start`。旧日志如先出现 `resume` 则沿用该执行起点。统计截至最后一条日志，确认前从建轮或更早的首条记录算起。未记录的建轮前活动无法追溯。续测段间等待单列。
 - `exec` 和 `api` 统计 CLI 输出的 UTF-8 字节数，含换行和错误输出，批量请求只计整批回执。直接继承交互终端的子命令不计，宿主二次截断不在度量范围。桥接会话读取累计 Token 并写入当轮 `metrics.tokenUsage`。手工运行或事件缺失时报告显示未知，不能按字节估算。
-- `run metrics --from-log` 更新 `metrics.timing`。主报告第 6 节展示确认前后构成、最长未归因间隔、核证阶段、最大回执和渲染时的 Token。报告阶段从最后一次业务操作到标准主报告严格核证通过，可能与其他分类重叠。缺少端点时保留未知。
+- `run metrics --from-log` 更新 `metrics.timing`。主报告第 6 节展示确认前后构成、最长未归因间隔、核证阶段、最大回执和渲染时的 Token。报告阶段从最后一次业务操作到标准主报告本段首次严格核证通过，可能与其他分类重叠。缺少端点时保留未知。`cleanup gen` 关闭轮次后仍可记录，重复复核不会延长计时。续测使用 `run resume`。
 
 ```bash
 # 非 CLI 活动示例，两次调用之间实际执行只读对账
@@ -191,6 +191,10 @@ selftest record unregistered --run <runId> --round R1 --table audit_logs --case 
 selftest expect check [--req-version "PRD-123 v4"] [--prd <path>...]
 selftest expect propose --feature order-submit --file ./tmp.yaml
 selftest expect confirm --id EXP-order-submit-001 --by zhangsan --source "PRD-123 §4.2"
+# 账本变动后旧脚本作废。未核对例外会阻断整轮 SQL，仅生成注释。
+# 主键误登用 record correct --record-id <ID> --exclude，换主键用 --new-id，改归属用 --new-case
+# 逐项人工核对后用 record correct --resolve-entry <轮内序号，从1开始>
+# 以上均需 --run、--round、--table 和 --reason。确认解除阻断后再由人工执行。
 selftest cleanup gen --run <runId> --round R1
 selftest cleanup mark-cleaned --run <runId> --round R1
 selftest evidence verify --run <runId> --round R1 [--require-actions]  # 验证未完成项是否有完整建议

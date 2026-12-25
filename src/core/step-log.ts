@@ -423,6 +423,8 @@ export function summarizeStepLog(entries: StepLogEntry[]): RoundMetrics {
 
   for (const e of entries) {
     if (e.kind === "cmd") continue;
+    // Legacy manual report markers are neither browser steps nor verified endpoints.
+    if (!e.kind && e.action === "verify" && e.category === "report") continue;
     if (e.kind === "api") {
       if (e.phase !== "prep") {
         apiStepsTotal += 1;
