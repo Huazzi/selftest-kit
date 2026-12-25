@@ -175,6 +175,8 @@ selftest run compare --run <runId> --rounds R1,R2,R3
 
 ## 5. CLI 命令速查
 
+[字段摘要、串行 UI 与跨角色批次示例及离线验证](dev-plan/p1a-pilot.md)
+
 ```bash
 selftest doctor
 selftest ui [--port 4318] [--no-open]
