@@ -108,6 +108,78 @@ function collectFiles(
   }
 }
 
+export function isScannableTextFile(filePath: string): boolean {
+  return SCANNABLE_EXTENSIONS.has(extname(filePath).toLowerCase());
+}
+
+export function scanTextForSecrets(
+  content: string,
+  virtualFileName: string,
+): SanitizeFinding[] {
+  const findings: SanitizeFinding[] = [];
+  const lines = content.split("\n");
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const lineText = lines[idx] ?? "";
+    for (const rule of SECRET_RULES) {
+      if (rule.regex.test(lineText)) {
+        findings.push({
+          file: virtualFileName,
+          line: idx + 1,
+          rule: rule.name,
+          snippet: redactSnippet(lineText),
+        });
+      }
+    }
+  }
+  return findings;
+}
+
+const LOCAL_ABS_PATH_RE =
+  /(?:file:\/\/)?(?:\/(?:Users|home)\/[A-Za-z0-9._-]+\/[^\s`'"<>)\]}，。；、]+|[A-Za-z]:\\Users\\[A-Za-z0-9._-]+\\[^\s`'"<>)\]}，。；、]+)/g;
+
+export function detectLocalAbsolutePaths(content: string): string[] {
+  return Array.from(new Set(content.match(LOCAL_ABS_PATH_RE) ?? []));
+}
+
+export function cleanLocalAbsolutePaths(content: string): {
+  cleaned: string;
+  replacedCount: number;
+} {
+  let replacedCount = 0;
+  const cleaned = content.replace(LOCAL_ABS_PATH_RE, (match) => {
+    replacedCount += 1;
+    const normalized = match.replace(/^file:\/\//, "").replace(/\\/g, "/");
+    // Preserve project-relative tail if a standard source or evidence path is visible
+    const tailMatch = normalized.match(
+      /\/((?:src|ui|tests|evidence|backend|frontend)\/.+)$/,
+    );
+    if (tailMatch) return tailMatch[1]!;
+    const parts = normalized.split("/").filter(Boolean);
+    return parts.length > 0 ? parts[parts.length - 1]! : "<local-path>";
+  });
+  return { cleaned, replacedCount };
+}
+
+export function isForbiddenExportRelPath(relPath: string): boolean {
+  const normalized = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!normalized || normalized.startsWith("/") || normalized.includes("..")) {
+    return true;
+  }
+  const lower = normalized.toLowerCase();
+  if (
+    lower === "dbhub.toml" ||
+    lower.endsWith("/dbhub.toml") ||
+    lower.startsWith("auth/") ||
+    lower.includes("/auth/") ||
+    lower.startsWith(".vars/") ||
+    lower.includes("/.vars/") ||
+    /(?:^|\/)\.env(?:\.|$)/.test(lower)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function sanitizeScan(targetPath: string): SanitizeReport {
   if (!existsSync(targetPath)) {
     throw new Error(`Path not found for sanitize scan: ${targetPath}`);
@@ -120,20 +192,7 @@ export function sanitizeScan(targetPath: string): SanitizeReport {
 
   for (const file of files) {
     const content = readFileSync(file, "utf8");
-    const lines = content.split("\n");
-    for (let idx = 0; idx < lines.length; idx += 1) {
-      const lineText = lines[idx] ?? "";
-      for (const rule of SECRET_RULES) {
-        if (rule.regex.test(lineText)) {
-          findings.push({
-            file,
-            line: idx + 1,
-            rule: rule.name,
-            snippet: redactSnippet(lineText),
-          });
-        }
-      }
-    }
+    findings.push(...scanTextForSecrets(content, file));
   }
 
   return {

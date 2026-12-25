@@ -1,0 +1,450 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { inflateRawSync } from "node:zlib";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  exportBugsCommand,
+  exportOverviewCommand,
+  runBugCommand,
+  runVerdictCommand,
+} from "../src/commands/export.js";
+import { runInit } from "../src/commands/init.js";
+import { reportRenderCommand, runRecordCaseCommand } from "../src/commands/report.js";
+import { runStartCommand } from "../src/commands/run.js";
+import { buildLocalFixPrompt } from "../src/core/export-bugs.js";
+import { createZipBuffer } from "../src/core/zip-writer.js";
+import { createUiServer } from "../src/ui-server/server.js";
+
+const tmpDirs: string[] = [];
+
+function makeTmpDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "selftest-export-"));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+/** Minimal ZIP reader for test verification (checks UTF-8 flag & decompresses entries). */
+function readZipEntries(buf: Buffer): Array<{ name: string; utf8Flag: boolean; data: Buffer }> {
+  const out: Array<{ name: string; utf8Flag: boolean; data: Buffer }> = [];
+  let offset = 0;
+  while (offset + 30 <= buf.length && buf.readUInt32LE(offset) === 0x04034b50) {
+    const flags = buf.readUInt16LE(offset + 6);
+    const method = buf.readUInt16LE(offset + 8);
+    const compSize = buf.readUInt32LE(offset + 18);
+    const nameLen = buf.readUInt16LE(offset + 26);
+    const extraLen = buf.readUInt16LE(offset + 28);
+    const nameStart = offset + 30;
+    const name = buf.subarray(nameStart, nameStart + nameLen).toString("utf8");
+    const dataStart = nameStart + nameLen + extraLen;
+    const compData = buf.subarray(dataStart, dataStart + compSize);
+    const data = method === 8 ? inflateRawSync(compData) : compData;
+    out.push({ name, utf8Flag: (flags & 0x0800) !== 0, data });
+    offset = dataStart + compSize;
+  }
+  return out;
+}
+
+const TINY_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+
+function setupWorkspaceWithRun(dir: string) {
+  runInit({ cwd: dir, blackbox: true });
+  // Update config with frontend & api URLs
+  const cfgPath = join(dir, "selftest", "config.yaml");
+  const cfg = readFileSync(cfgPath, "utf8");
+  writeFileSync(
+    cfgPath,
+    cfg
+      .replace(/frontend_base_url:.*/, "frontend_base_url: https://test-demo.example.com")
+      .replace(/api_base_url:.*/, "api_base_url: https://test-demo.example.com/api/v1"),
+    "utf8",
+  );
+
+  const started = runStartCommand({
+    cwd: dir,
+    slug: "vocab-v2",
+    targetRef: "frontend:feat-vocab;backend:feat-vocab-api",
+    deployedVersion: "build-20261225",
+  });
+
+  const runDir = started.runDir;
+  mkdirSync(join(runDir, "evidence", "R1"), { recursive: true });
+  writeFileSync(
+    join(runDir, "charter.md"),
+    [
+      "# 产品验收自测清单：学生端背单词 V2.0",
+      "",
+      "## 需求点",
+      "| 编号 | 需求要点 |",
+      "| --- | --- |",
+      "| REQ-01 | 反馈页刷新后恢复原题与反馈 |",
+      "| REQ-02 | 错词立即排入当前队尾 |",
+      "| REQ-03 | 正常组词结算通过 |",
+      "",
+      "## 场景清单",
+      "| 用例 | 对应需求点 | 维度标签 | 预期来源 | 执行组 | 安排 | 优先级 |",
+      "| --- | --- | --- | --- | --- | --- | --- |",
+      "| SC-01 | REQ-01 | ERR | PRD §1.1 | G1 | 核心 | P0 |",
+      "| SC-02 | REQ-02 | RULE | PRD §1.2 | G1 | 核心 | P0 |",
+      "| SC-03 | REQ-03 | FUNC | PRD §1.3 | G2 | 核心 | P1 |",
+      "| SC-04 | REQ-03 | VIEW | PRD §1.4 | G2 | 条件 | P2 |",
+    ].join("\n"),
+    "utf8",
+  );
+
+  writeFileSync(join(runDir, "evidence", "R1", "bug01-shot.png"), TINY_PNG);
+  writeFileSync(
+    join(runDir, "evidence", "R1", "bug01-api.json"),
+    JSON.stringify(
+      {
+        meta: { role: "student_a", auth: { role: "student_a" }, case: "SC-01" },
+        request: {
+          method: "POST",
+          url: "https://test-demo.example.com/api/v1/vocab/submit",
+          headers: { Cookie: "[REDACTED]" },
+          body: { taskId: 13 },
+        },
+        response: { status: 200, body: { code: 200, data: { nextWordId: 116 } } },
+      },
+      null,
+      2,
+    ),
+    "utf8",
+  );
+  writeFileSync(
+    join(runDir, "evidence", "R1", "bug02-db.json"),
+    JSON.stringify({ rows: [{ wordId: 115, queuePos: 99 }] }),
+    "utf8",
+  );
+  // Unrelated passing evidence to verify pruning
+  writeFileSync(join(runDir, "evidence", "R1", "sc03-pass.png"), TINY_PNG);
+  writeFileSync(join(runDir, "evidence", "R1", "explore-noise.json"), JSON.stringify({ ok: true }));
+
+  runRecordCaseCommand({
+    cwd: dir,
+    runId: started.runId,
+    round: "R1",
+    id: "SC-01",
+    status: "失败",
+    failedReqs: "REQ-01",
+    summary: "反馈页刷新跳题",
+    evidence: ["提交接口=evidence/R1/bug01-api.json"],
+  });
+  runRecordCaseCommand({
+    cwd: dir,
+    runId: started.runId,
+    round: "R1",
+    id: "SC-02",
+    status: "失败",
+    failedReqs: "REQ-02",
+    summary: "错词未入队尾",
+    evidence: ["队列快照=evidence/R1/bug02-db.json"],
+  });
+  runRecordCaseCommand({
+    cwd: dir,
+    runId: started.runId,
+    round: "R1",
+    id: "SC-03",
+    status: "通过",
+    passedReqs: "REQ-03",
+    summary: "主链路正常",
+    evidence: ["通过截图=evidence/R1/sc03-pass.png"],
+  });
+  runRecordCaseCommand({
+    cwd: dir,
+    runId: started.runId,
+    round: "R1",
+    id: "SC-04",
+    status: "未执行",
+    summary: "待真机抽检",
+    reason: "缺 Pad 真机",
+    owner: "测试",
+    next: "测试机房抽检",
+    done: "横屏无遮挡",
+  });
+
+  return { runId: started.runId, runDir };
+}
+
+afterEach(() => {
+  while (tmpDirs.length > 0) {
+    const dir = tmpDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("export and handoff (X01-X08)", () => {
+  it("X01 + X03 + X04: structured defects -> overview HTML & pruned flat/split bug zip with UTF-8 filenames", () => {
+    const dir = makeTmpDir();
+    const { runId, runDir } = setupWorkspaceWithRun(dir);
+
+    runBugCommand({
+      cwd: dir,
+      runId,
+      round: "R1",
+      id: "BUG-01",
+      severity: "P1",
+      side: "frontend",
+      title: "反馈页刷新直接跳题",
+      cases: "SC-01",
+      reqs: "REQ-01",
+      prdRef: "PRD §1.1",
+      prdExcerpt: "反馈页刷新应恢复原题与反馈",
+      routes: ["/front/student/vocab"],
+      steps: ["作答一题进入反馈页", "直接刷新页面"],
+      expected: "停留在原题反馈页",
+      actual: "直接跳到下一词",
+      acceptance: ["刷新后保留原题反馈"],
+      evidence: ["刷新截图=evidence/R1/bug01-shot.png"],
+    });
+    runBugCommand({
+      cwd: dir,
+      runId,
+      round: "R1",
+      id: "BUG-02",
+      severity: "P1",
+      side: "backend",
+      title: "错词未立即排入队尾",
+      cases: "SC-02",
+      reqs: "REQ-02",
+      expected: "错词立刻进入当前队尾",
+      actual: "延迟到整轮末尾重排",
+      evidence: ["数据库快照=evidence/R1/bug02-db.json"],
+    });
+    runVerdictCommand({
+      cwd: dir,
+      runId,
+      round: "R1",
+      recommendation: "block",
+      headline: "存在 2 个 P1 主链路缺陷，建议修复后再提测",
+      reasons: ["刷新跳题与错词队列错误均影响核心体验"],
+    });
+
+    const rendered = reportRenderCommand({ cwd: dir, runId, round: "R1", write: true, force: true });
+    expect(rendered.reportMarkdown).toContain("### [BUG-01] 反馈页刷新直接跳题");
+
+    // X01: Overview HTML
+    const ov = exportOverviewCommand({ cwd: dir, runId, round: "R1", format: "html", images: "defects" });
+    expect(ov.format).toBe("html");
+    expect(existsSync(ov.outPath!)).toBe(true);
+    const html = readFileSync(ov.outPath!, "utf8");
+    expect(html).toContain("学生端背单词 V2.0");
+    expect(html).toContain("不建议提测");
+    expect(html).toContain("data:image/png;base64,");
+    expect(html).toContain("另有 1 项待补验证与未覆盖");
+    expect(html).not.toContain("汇报人");
+    expect(html).not.toContain(runId);
+
+    // Group text summary
+    const ovText = exportOverviewCommand({ cwd: dir, runId, round: "R1", format: "text" });
+    expect(ovText.format).toBe("text");
+    expect(ovText.textSummary).toContain("【测试总览】");
+    expect(ovText.textSummary).toContain("BUG-01");
+
+    // X03 + X04: Single-bug split export -> still flat bugs.md + pruned evidence/
+    const singleZip = exportBugsCommand({ cwd: dir, runId, round: "R1", bugs: "BUG-01" });
+    expect(singleZip.includedBugs).toHaveLength(1);
+    expect(singleZip.includedBugs[0]!.id).toBe("BUG-01");
+    expect(singleZip.filteredOutCount).toBeGreaterThanOrEqual(3); // excludes sc03-pass, explore-noise, bug02-db
+    const entries = readZipEntries(readFileSync(singleZip.outPath));
+    const names = entries.map((e) => e.name);
+    expect(names).toContain("bugs.md");
+    expect(names).toContain("evidence/bug01-shot.png");
+    expect(names).toContain("evidence/bug01-api.json"); // auto-pulled from failed case SC-01!
+    expect(names).not.toContain("evidence/sc03-pass.png");
+    expect(names).not.toContain("evidence/bug02-db.json");
+    expect(entries.every((e) => e.utf8Flag)).toBe(true);
+
+    const bugsMd = entries.find((e) => e.name === "bugs.md")!.data.toString("utf8");
+    expect(bugsMd).toContain("BUG-01");
+    expect(bugsMd).not.toContain("BUG-02");
+    expect(bugsMd).not.toContain(runId);
+    expect(bugsMd).toContain("https://test-demo.example.com");
+    expect(bugsMd).toContain("POST /vocab/submit");
+    expect(bugsMd).toContain("student_a");
+    expect(bugsMd).toContain("evidence/bug01-shot.png");
+    expect(bugsMd).toContain("evidence/bug01-api.json");
+
+    // Verify UTF-8 Chinese entry names directly in zip-writer
+    const cnZip = createZipBuffer([{ name: "证据/中文截图.txt", data: "测试内容" }]);
+    const cnEntries = readZipEntries(cnZip);
+    expect(cnEntries[0]!.name).toBe("证据/中文截图.txt");
+    expect(cnEntries[0]!.utf8Flag).toBe(true);
+    expect(cnEntries[0]!.data.toString("utf8")).toBe("测试内容");
+    expect(runDir).toBeTruthy();
+  });
+
+  it("X02: Legacy Fallback Adapter extracts defects and scattered links from report-R1.md without defects-R1.json", () => {
+    const dir = makeTmpDir();
+    const { runId, runDir } = setupWorkspaceWithRun(dir);
+
+    // Write a legacy hand-authored report-R1.md with links inside 预期与实际 & tool noise in verdict
+    writeFileSync(
+      join(runDir, "report-R1.md"),
+      [
+        "# 自测报告：学生端背单词 V2.0 · R1",
+        "",
+        "## 1. 结论摘要",
+        "<!-- selftest:narrative:verdict:start -->",
+        "- **提测建议**：**不建议直接提测**。",
+        "- **直接理由**：存在高优先级刷新跳题缺陷。",
+        "<!-- selftest:narrative:verdict:end -->",
+        "- **度量与清理**：详细计时已开启，Token未知。额外工具观察见[优化观察](optimization-observations-R1.md)。",
+        "",
+        "## 2. 待处理问题（产品视角）",
+        "<!-- selftest:narrative:defects:start -->",
+        "### [BUG-01] 反馈页刷新直接跳题",
+        "- **严重度 / 状态**：高 / P1；待修复。",
+        "- **对应需求与维度**：REQ-01；SC-01。",
+        "- **预期与实际**：期望停留在原题；实际直接跳题，见[接口证据](evidence/R1/bug01-api.json)。",
+        "- **核心证据**：[截图](evidence/R1/bug01-shot.png)",
+        "- **排查线索**：未读取业务实现源码。",
+        "",
+        "### 环境与执行可信度",
+        "- ENV-01：网关偶发 502，复验通过。",
+        "<!-- selftest:narrative:defects:end -->",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const ov = exportOverviewCommand({ cwd: dir, runId, round: "R1", format: "html", images: "none" });
+    const html = readFileSync(ov.outPath!, "utf8");
+    expect(html).toContain("BUG-01");
+    expect(html).toContain("不建议提测");
+    expect(html).not.toContain("optimization-observations-R1.md");
+    expect(html).not.toContain("详细计时已开启");
+    expect(html).not.toContain("selftest:narrative:");
+    expect(html).not.toContain("### 环境与执行可信度");
+    expect(html).toContain("ENV-01：网关偶发 502");
+
+    const zipRes = exportBugsCommand({ cwd: dir, runId, round: "R1" });
+    expect(zipRes.defectSource).toBe("report-md-legacy");
+    const names = readZipEntries(readFileSync(zipRes.outPath)).map((e) => e.name);
+    expect(names).toContain("evidence/bug01-api.json");
+    expect(names).toContain("evidence/bug01-shot.png");
+  });
+
+  it("X05 + X07: Fail-Closed safety gate blocks secret leaks & resolves filename collisions cleanly", () => {
+    const dir = makeTmpDir();
+    const { runId, runDir } = setupWorkspaceWithRun(dir);
+
+    // Create two subdirectories with identical filename "resp.json"
+    mkdirSync(join(runDir, "evidence", "R1", "w1"), { recursive: true });
+    mkdirSync(join(runDir, "evidence", "R1", "w2"), { recursive: true });
+    writeFileSync(join(runDir, "evidence", "R1", "w1", "resp.json"), JSON.stringify({ id: 1 }));
+    writeFileSync(join(runDir, "evidence", "R1", "w2", "resp.json"), JSON.stringify({ id: 2 }));
+
+    runBugCommand({
+      cwd: dir,
+      runId,
+      round: "R1",
+      id: "BUG-01",
+      severity: "P1",
+      title: "碰撞测试 1",
+      actual: "路径 /Users/alice/secret-workspace/src/App.vue 触发异常",
+      evidence: ["W1响应=evidence/R1/w1/resp.json"],
+    });
+    runBugCommand({
+      cwd: dir,
+      runId,
+      round: "R1",
+      id: "BUG-02",
+      severity: "P2",
+      title: "碰撞测试 2",
+      evidence: ["W2响应=evidence/R1/w2/resp.json"],
+    });
+
+    const zipRes = exportBugsCommand({ cwd: dir, runId, round: "R1" });
+    const entries = readZipEntries(readFileSync(zipRes.outPath));
+    const names = entries.map((e) => e.name);
+    expect(names).toContain("evidence/BUG-01-resp.json");
+    expect(names).toContain("evidence/BUG-02-resp.json");
+    const md = entries.find((e) => e.name === "bugs.md")!.data.toString("utf8");
+    expect(md).not.toContain("/Users/alice/");
+    expect(zipRes.safety.cleanedLocalPaths).toBeGreaterThan(0);
+
+    // Inject Bearer token into evidence JSON -> must hard-block export
+    writeFileSync(
+      join(runDir, "evidence", "R1", "w1", "resp.json"),
+      JSON.stringify({ auth: "Bearer eyJhbGciOiJIUzI1NiJ9.abcdefghijklmno.pqrstuvwxyz123456" }),
+    );
+    expect(() => exportBugsCommand({ cwd: dir, runId, round: "R1" })).toThrow(/外发安全门禁拦截/);
+  });
+
+  it("X06 + X08: zero-defect round + local fix prompt + UI server export endpoints", async () => {
+    const dir = makeTmpDir();
+    const { runId, runDir } = setupWorkspaceWithRun(dir);
+
+    // Zero defects
+    const ovZero = exportOverviewCommand({ cwd: dir, runId, round: "R1", format: "html", images: "none" });
+    expect(readFileSync(ovZero.outPath!, "utf8")).toContain("本轮未发现");
+    expect(() => exportBugsCommand({ cwd: dir, runId, round: "R1" })).toThrow(/0 个独立产品缺陷/);
+
+    // Add 1 defect and test local prompt + HTTP endpoints
+    const added = runBugCommand({
+      cwd: dir,
+      runId,
+      round: "R1",
+      id: "BUG-01",
+      severity: "P1",
+      title: "示例缺陷",
+      evidence: ["截图=evidence/R1/bug01-shot.png"],
+    });
+    expect(added.mode).toBe("upsert");
+    if (added.mode === "upsert") {
+      const prompt = buildLocalFixPrompt({
+        reportPath: join(runDir, "report-R1.md"),
+        evidenceDir: join(runDir, "evidence", "R1"),
+        defect: added.defect,
+      });
+      expect(prompt).toContain("BUG-01");
+      expect(prompt).toContain("report-R1.md");
+      expect(existsSync(join(runDir, "exports", "BUG-01"))).toBe(false);
+    }
+
+    const uiServer = createUiServer({ cwd: dir });
+    const started = await uiServer.start(0);
+    try {
+      const prevRes = await fetch(
+        `${started.url}/api/runs/${encodeURIComponent(runId)}/rounds/R1/export/preview`,
+      );
+      expect(prevRes.status).toBe(200);
+      const prevJson = (await prevRes.json()) as {
+        overview: { defectCount: number };
+        bugs: { allDefects: Array<{ id: string }> };
+      };
+      expect(prevJson.overview.defectCount).toBe(1);
+      expect(prevJson.bugs.allDefects[0]!.id).toBe("BUG-01");
+
+      const zipHttp = await fetch(
+        `${started.url}/api/runs/${encodeURIComponent(runId)}/rounds/R1/export/bugs`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ bugIds: ["BUG-01"] }),
+        },
+      );
+      expect(zipHttp.status).toBe(200);
+      expect(zipHttp.headers.get("content-type")).toContain("application/zip");
+      const zipBuf = Buffer.from(await zipHttp.arrayBuffer());
+      expect(readZipEntries(zipBuf).map((e) => e.name)).toContain("bugs.md");
+
+      const promptHttp = await fetch(
+        `${started.url}/api/runs/${encodeURIComponent(runId)}/rounds/R1/local-fix-prompt`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ bugId: "BUG-01" }),
+        },
+      );
+      expect(promptHttp.status).toBe(200);
+      const pJson = (await promptHttp.json()) as { prompt: string };
+      expect(pJson.prompt).toContain("BUG-01");
+    } finally {
+      await uiServer.close();
+    }
+  });
+});

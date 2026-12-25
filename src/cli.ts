@@ -21,6 +21,12 @@ import {
   evidenceSanitizeCommand,
   evidenceVerifyCommand,
 } from "./commands/evidence.js";
+import {
+  exportBugsCommand,
+  exportOverviewCommand,
+  runBugCommand,
+  runVerdictCommand,
+} from "./commands/export.js";
 import { execReceipt, runExecCommand } from "./commands/exec.js";
 import {
   expectCheckCommand,
@@ -717,6 +723,114 @@ export function buildProgram(): Command {
               ? `\nAuto-refreshed status block in ${r.reportPath}`
               : `\n(report file not created yet at ${r.reportPath})`
           }`,
+        g.json,
+      );
+    });
+
+  runCmd
+    .command("bug")
+    .description("Upsert or list structured defects in defects-R<n>.json (source of truth for reports and bug handoff exports)")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .option("--list", "List defects for this round")
+    .option("--file <jsonPath>", "Load full defect object from a JSON file")
+    .option("--id <bugId>", "Defect ID (e.g. BUG-01)")
+    .option("--title <title>", "Short defect headline")
+    .option("--severity <sev>", "P0 | P1 | P2 | P3 (or 阻断/高/中/低)")
+    .option("--status <status>", "open | fixed | reopened | not_retested | wontfix")
+    .option("--side <side>", "frontend | backend | fullstack | unknown")
+    .option("--cases <list>", "Related scenario IDs (e.g. SC-06,SC-19)")
+    .option("--reqs <list>", "Related REQ IDs (e.g. REQ-07,REQ-14)")
+    .option("--dimensions <list>", "Dimensions (FUNC,RULE,ERR,VIEW,CONS)")
+    .option("--impact <text>", "User/business impact summary")
+    .option("--prd-ref <text>", "PRD / EXP reference (e.g. PRD §1.1.3)")
+    .option("--prd-excerpt <text>", "Key PRD / EXP excerpt")
+    .option("--preconditions <text>", "Preconditions before reproducing")
+    .option("--roles <list>", "Desensitized role aliases involved")
+    .option("--route <path>", "Frontend route (repeatable)", collectOption, [])
+    .option("--api <methodAndPath>", "Key API endpoint (repeatable)", collectOption, [])
+    .option("--step <text>", "Minimal repro step (repeatable)", collectOption, [])
+    .option("--data-note <text>", "Data setup note for retesting")
+    .option("--expected <text>", "Expected behavior per PRD/EXP")
+    .option("--actual <text>", "Observed actual behavior")
+    .option("--acceptance <text>", "Fix acceptance check (repeatable)", collectOption, [])
+    .option("--evidence <label=path>", "Evidence link (repeatable)", collectOption, [])
+    .option("--code-hint <text>", "Optional read-only source inspection hint (reference only)")
+    .option("--code-file <ref>", "Optional source file reference (repeatable)", collectOption, [])
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = runBugCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        list: Boolean(opts.list),
+        file: opts.file,
+        id: opts.id,
+        title: opts.title,
+        severity: opts.severity,
+        status: opts.status,
+        side: opts.side,
+        cases: opts.cases,
+        reqs: opts.reqs,
+        dimensions: opts.dimensions,
+        impact: opts.impact,
+        prdRef: opts.prdRef,
+        prdExcerpt: opts.prdExcerpt,
+        preconditions: opts.preconditions,
+        roles: opts.roles,
+        routes: opts.route,
+        apis: opts.api,
+        steps: opts.step,
+        dataNote: opts.dataNote,
+        expected: opts.expected,
+        actual: opts.actual,
+        acceptance: opts.acceptance,
+        evidence: opts.evidence,
+        codeHint: opts.codeHint,
+        codeFiles: opts.codeFile,
+      });
+      emitResult(
+        res,
+        (r) =>
+          r.mode === "list"
+            ? r.count === 0
+              ? `No defects recorded for ${r.runId} ${r.round}.`
+              : [
+                  `Defects for ${r.runId} ${r.round} (${r.count}, source=${r.source}):`,
+                  ...r.defects.map(
+                    (d) => `  [${d.severity}] ${d.id} (${d.status}/${d.side}) ${d.title}`,
+                  ),
+                ].join("\n")
+            : `${r.created ? "Added" : "Updated"} ${r.defect.id} (${r.defect.severity}) in ${r.filePath} (total: ${r.totalDefects})`,
+        g.json,
+      );
+    });
+
+  runCmd
+    .command("verdict")
+    .description("Record structured round release verdict (separated from internal tool notes)")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .requiredOption("--recommendation <rec>", "pass | conditional | block")
+    .requiredOption("--headline <text>", "Concise product release conclusion")
+    .option("--reason <text>", "Supporting reason (repeatable)", collectOption, [])
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = runVerdictCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        recommendation: opts.recommendation,
+        headline: opts.headline,
+        reasons: opts.reason,
+      });
+      emitResult(
+        res,
+        (r) => `Saved verdict (${r.verdict.recommendation}) for ${r.runId} ${r.round}: ${r.verdict.headline}`,
         g.json,
       );
     });
@@ -1471,6 +1585,89 @@ export function buildProgram(): Command {
       if (!res.ok) {
         process.exitCode = 1;
       }
+    });
+
+  // --- export ---
+  const exportCmd = program
+    .command("export")
+    .description("Export shareable single-file HTML overview or minimal Dev-Agent bug handoff .zip");
+
+  exportCmd
+    .command("overview")
+    .description("Export standalone offline HTML testing overview or concise IM text summary")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .option("--format <fmt>", "html | text", "html")
+    .option("--images <mode>", "defects | none", "defects")
+    .option("--out <path>", "Output file path (defaults to <runDir>/exports/<name>.html)")
+    .option("--dry-run", "Preview export stats and safety check without writing disk files")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const fmt = opts.format === "text" ? "text" : "html";
+      const images = opts.images === "none" ? "none" : "defects";
+      const res = exportOverviewCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        format: fmt,
+        images,
+        out: opts.out,
+        dryRun: Boolean(opts.dryRun),
+      });
+      emitResult(
+        res,
+        (r) =>
+          r.format === "text"
+            ? r.textSummary
+            : [
+                `${r.dryRun ? "[dry-run] " : ""}Exported overview HTML: ${r.outPath}`,
+                `  Defects: ${r.defectCount} | Pending (collapsed): ${r.pendingCount} | Embedded images: ${r.imageCount} | Size: ${(r.estimatedBytes / 1024).toFixed(1)} KB`,
+                ...(r.imageCount > 0
+                  ? [`  Reminder: includes ${r.imageCount} screenshot(s); visually verify no sensitive info before sharing.`]
+                  : []),
+              ].join("\n"),
+        g.json,
+      );
+    });
+
+  exportCmd
+    .command("bugs")
+    .description("Export minimal Dev-Agent bug handoff .zip (bugs.md + pruned evidence/)")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .option("--bugs <ids>", "Comma-separated bug IDs to include (default: all active defects)")
+    .option("--layout <mode>", "flat | split (default: flat -> bugs.md + evidence/)", "flat")
+    .option("--out <path>", "Output .zip file path")
+    .option("--dry-run", "Preview pruned evidence closure and safety check without writing .zip")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const layout = opts.layout === "split" ? "split" : "flat";
+      const res = exportBugsCommand({
+        cwd: g.cwd,
+        configPath: g.configPath,
+        workspaceRoot: g.workspaceRoot,
+        runId: opts.run,
+        round: opts.round,
+        bugs: opts.bugs,
+        layout,
+        out: opts.out,
+        dryRun: Boolean(opts.dryRun),
+      });
+      emitResult(
+        res,
+        (r) =>
+          [
+            `${r.dryRun ? "[dry-run] " : ""}Exported bug handoff zip: ${r.outPath}`,
+            `  Defects (${r.includedBugs.length}, source=${r.defectSource}): ${r.includedBugs.map((b) => `${b.id}[${b.severity}]`).join(", ")}`,
+            `  Pruned evidence: ${r.evidenceFiles.length} file(s) included (${r.filteredOutCount} unrelated filtered out) | Size: ${(r.zipBytes / 1024).toFixed(1)} KB`,
+            ...(r.safety.imageFiles.length > 0
+              ? [`  Reminder: includes ${r.safety.imageFiles.length} image(s) (${r.safety.imageFiles.join(", ")}); visually verify before sharing.`]
+              : []),
+          ].join("\n"),
+        g.json,
+      );
     });
 
   // --- ui ---

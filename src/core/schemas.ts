@@ -297,6 +297,13 @@ export const RepoSnapshotSchema = z.object({
 });
 export type RepoSnapshot = z.infer<typeof RepoSnapshotSchema>;
 
+export const RoundVerdictSchema = z.object({
+  recommendation: z.enum(["pass", "conditional", "block"]),
+  headline: z.string().min(1),
+  reasons: z.array(z.string().min(1)).default([]),
+});
+export type RoundVerdict = z.infer<typeof RoundVerdictSchema>;
+
 export const RunRoundSchema = z.object({
   round: z.string().regex(/^R[1-9]\d*$/, "Round must match R1, R2, ..."),
   commit: z.string().default("unknown"),
@@ -307,6 +314,7 @@ export const RunRoundSchema = z.object({
   browserDriver: BrowserDriverSchema.optional(),
   status: RoundStatusSchema.default("open"),
   deliveryTiming: z.boolean().optional(),
+  verdict: RoundVerdictSchema.optional(),
   cleanup: z
     .object({
       sqlFile: z.string().nullable().default(null),

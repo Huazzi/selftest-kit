@@ -16,6 +16,10 @@ import { lintCharterMarkdown } from "../core/charter-linter.js";
 import { loadConfig, resolveEffectiveRepoMode } from "../core/config.js";
 import { reportAssets } from "../core/assets.js";
 import { coverageText, reviewCore } from "../core/core-coverage.js";
+import {
+  loadDefectsFile,
+  renderDefectsForReport,
+} from "../core/defect-store.js";
 import { findRunDir, loadRunFile } from "../core/run-store.js";
 import {
   computeRoundPace,
@@ -716,6 +720,29 @@ export function reportRenderCommand(params: {
       : ["暂无待补验证项。"];
 
   const cleanupFile = roundObj.cleanup.sqlFile ?? `cleanup-${params.round}.sql`;
+  const structuredDefectsFile = loadDefectsFile(runDir, params.round);
+  const structuredDefects = structuredDefectsFile?.defects ?? [];
+  const verdictDefault = roundObj.verdict
+    ? [
+        `- **提测建议**：**${
+          roundObj.verdict.recommendation === "pass"
+            ? "建议提测"
+            : roundObj.verdict.recommendation === "conditional"
+              ? "有条件提测"
+              : "不建议提测"
+        }**`,
+        `- **直接理由**：${[roundObj.verdict.headline, ...roundObj.verdict.reasons].filter(Boolean).join("。")}`,
+      ].join("\n")
+    : [
+        `- **提测建议**：**${counts.fail > 0 ? "不建议提测" : review.coreCoverage?.unfinished.length ? "有风险提测" : "可提测"}**（请结合缺陷严重度与未覆盖风险复核）`,
+        "- **直接理由**：<请用 1–2 句写明产品级因果判断>",
+      ].join("\n");
+  const defectsDefault =
+    structuredDefects.length > 0
+      ? renderDefectsForReport(structuredDefects)
+      : counts.fail > 0
+        ? "<存在失败场景，请在此按产品短卡片格式逐项列出独立缺陷 [BUG-01] 及核心证据链接>"
+        : "本轮无已证实违反 PRD / 已确认预期的独立产品缺陷。";
 
   const reportMarkdown = params.timingOnly ? replaceTimingBlock(existingReportMd!, timing) : [
     `# 自测报告：${title} · ${params.round}`,
@@ -731,14 +758,13 @@ export function reportRenderCommand(params: {
     "",
     "## 1. 结论摘要",
     "",
-    ...wrapNarrative(
-      "verdict",
-      preservedReport,
-      [
-        `- **提测建议**：**${counts.fail > 0 ? "不建议提测" : review.coreCoverage?.unfinished.length ? "有风险提测" : "可提测"}**（请结合缺陷严重度与未覆盖风险复核）`,
-        "- **直接理由**：<请用 1–2 句写明产品级因果判断>",
-      ].join("\n"),
-    ),
+    ...(roundObj.verdict
+      ? [
+          "<!-- selftest:narrative:verdict:start -->",
+          verdictDefault,
+          "<!-- selftest:narrative:verdict:end -->",
+        ]
+      : wrapNarrative("verdict", preservedReport, verdictDefault)),
     `- **需求点覆盖**：${reqSummaryDetail}`,
     ...(reqCov?.warnings ?? []).map(warning => "- **覆盖复核** " + warning),
     ...(review.assertionCoverage
@@ -754,13 +780,13 @@ export function reportRenderCommand(params: {
     "",
     "## 2. 待处理问题（产品视角）",
     "",
-    ...wrapNarrative(
-      "defects",
-      preservedReport,
-      counts.fail > 0
-        ? "<存在失败场景，请在此按产品短卡片格式逐项列出独立缺陷 [BUG-01] 及核心证据链接>"
-        : "本轮无已证实违反 PRD / 已确认预期的独立产品缺陷。",
-    ),
+    ...(structuredDefects.length > 0
+      ? [
+          "<!-- selftest:narrative:defects:start -->",
+          defectsDefault,
+          "<!-- selftest:narrative:defects:end -->",
+        ]
+      : wrapNarrative("defects", preservedReport, defectsDefault)),
     "",
     "## 3. 待补验证",
     "",

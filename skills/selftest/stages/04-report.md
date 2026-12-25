@@ -30,12 +30,24 @@
    - 仅针对**已从黑盒实测证实违反 PRD 或已确认预期的产品缺陷**，且仅当 `project.repo_mode !== "none"`（配置了本地代码仓库）时，允许只读查阅相关业务源码，在缺陷短卡片的「排查线索（给研发）」栏补充简短的源码入口与根因假设（显式区分已核实事实与推断）。
    - 若为纯黑盒模式（`repo_mode: none`），该栏写「纯黑盒模式，未接入本地源码」，绝不臆测代码。
    - 已启用项目资产时，在渲染前按 [资产沉淀与复核](00b-bootstrap.md) 处理候选，核对“资产变更”与本轮证据。
-5. **一键渲染数据骨架 + 补全产品结论（减少手算误差与收尾耗时）**：
-   - 先运行确定性渲染命令，从 `charter.md`、`case-results-R<n>.json`、`run.json` 与 `step-log-R<n>.jsonl` 自动生成覆盖矩阵、REQ 覆盖统计（区分完整通过 / 已证实失败 / 部分验证 / 未覆盖）、归并后的待补验证表、DB 精确 ID 账本和单段/多段耗时指标：
+5. **录入结构化缺陷与结论 + 一键渲染数据骨架（减少手算误差与收尾耗时）**：
+   - 若本轮确认了独立产品缺陷，优先使用 `selftest run bug` 将每条缺陷结构化写入 `defects-R<n>.json`（含 `severity`、`side`、`cases`、`reqs`、`prd-ref`、`prd-excerpt`、`route`/`api`/`step`、`expected`/`actual`、`acceptance`、`evidence` 及可选 `code-hint`），并用 `selftest run verdict` 记录产品提测结论（与清理/计时等内部工具备注物理隔离）：
+     ```bash
+     selftest run bug --run <runId> --round <R1> --id BUG-01 --severity P1 --side frontend \
+       --title "<现象>" --cases SC-06 --reqs REQ-07 --prd-ref "PRD §1.1.3" \
+       --prd-excerpt "<PRD 原文要点>" --expected "<预期>" --actual "<实际>" \
+       --acceptance "<验收项>" --evidence "关键截图=evidence/R1/xxx.png" --json
+     selftest run verdict --run <runId> --round <R1> --recommendation block \
+       --headline "<一句话提测结论>" --reason "<直接产品理由>" --json
+     ```
+   - 先运行确定性渲染命令，从 `charter.md`、`case-results-R<n>.json`、`defects-R<n>.json`、`run.json` 与 `step-log-R<n>.jsonl` 自动生成结论、缺陷短卡片、覆盖矩阵、REQ 覆盖统计（区分完整通过 / 已证实失败 / 部分验证 / 未覆盖）、归并后的待补验证表、DB 精确 ID 账本和单段/多段耗时指标：
      ```bash
      selftest report render --run <runId> --round <R1> --write --json
      ```
      若同轮通过 `selftest run resume` 完成了分段续测，更新 `case-results-R<n>.json` 后直接用 `--write --force` 刷新统一报告：**CLI 会自动从 `charter.md` 回填维度标签、保留成对锚点（`<!-- selftest:narrative:...:start/end -->`）中已填写的人工结论与缺陷卡片、只刷新确定性数据块**，不再需要手工拼凑补丁报告或计时 JSON。
+   - 如需将本轮结果发给组长/同事或交接给开发 Agent，可直接导出两类轻量产物（默认写入 `<runDir>/exports/`，外发前自动执行二次脱敏与路径清洗）：
+     - 给人的单文件离线总览：`selftest export overview --run <runId> --round <R1> [--format html|text]`
+     - 给开发 Agent 的极简缺陷包（`bugs.md + evidence/`）：`selftest export bugs --run <runId> --round <R1> [--bugs BUG-01,BUG-02]`
    - 模型只需专注补全主报告的「提测建议与直接理由」、独立缺陷短卡片（`[BUG-01]`）、风险观察及必要的明细文字说明，无需手算 REQ 编号或手抄 DB 主键。
    - **按需增量更新项目经验备忘**：若本轮新发现了账号跨单位约束、已验证入口/接口路径、可复用造数最小参数、共享容器副作用（如发布清空选题篮）或表级联关系，向 `selftest/project-notes.md` 增量补充 2–5 行（脱敏、禁写密码/Cookie/Token，总篇幅保持 ≤ 200 行）。
    - **编写主报告 `<runDir>/report-R<n>.md` 与执行明细 `<runDir>/details-R<n>.md` 规范**：
