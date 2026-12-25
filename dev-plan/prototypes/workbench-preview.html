@@ -1,0 +1,2225 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>selftest 工作台 · UI 重构交互样稿</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #F4F6F7;
+      --surface: #FFFFFF;
+      --surface-subtle: #EBEEF0;
+      --surface-hover: #E3E8EC;
+      --line: #D8DFE4;
+      --line-strong: #B8C4CC;
+
+      --ink: #11181C;
+      --ink-2: #46545E;
+      --ink-3: #5B6B76;
+
+      --accent: #0B5D63;
+      --accent-hover: #08474C;
+      --accent-soft: #E6F2F2;
+
+      --pass: #11693B;
+      --pass-bg: #EAF6EF;
+      --fail: #B42318;
+      --fail-bg: #FDF0EE;
+      --warn: #9A5B00;
+      --warn-bg: #FEF7E6;
+      --info: #3A546D;
+      --info-bg: #EDF2F7;
+
+      --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+      --text-h: 18px;
+      --text-body: 14.5px;
+      --text-sm: 13px;
+
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button, input, select {
+      font-family: inherit;
+    }
+
+    button {
+      cursor: pointer;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+    }
+
+    .num {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* App Shell */
+    .shell {
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+    }
+
+    /* Single-Line Architectural Topbar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      height: 56px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      align-items: center;
+      gap: 16px;
+      padding: 0 24px;
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 3px;
+      background: var(--ink);
+      color: #FFFFFF;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+
+    .brand-wordmark {
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      color: var(--ink);
+      white-space: nowrap;
+    }
+
+    .brand-sep {
+      color: var(--line-strong);
+    }
+
+    .brand-project {
+      font-size: var(--text-body);
+      color: var(--ink-2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .topnav {
+      display: flex;
+      align-items: stretch;
+      height: 56px;
+      gap: 6px;
+    }
+
+    .topnav-tab {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      padding: 0 16px;
+      border: none;
+      background: transparent;
+      color: var(--ink-2);
+      font-size: var(--text-body);
+      font-weight: 500;
+      white-space: nowrap;
+      transition: color 160ms var(--ease);
+    }
+
+    .topnav-tab:hover {
+      color: var(--ink);
+    }
+
+    .topnav-tab[aria-current="page"] {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .topnav-tab[aria-current="page"]::after {
+      content: "";
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      bottom: 0;
+      height: 2px;
+      background: var(--accent);
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 16px;
+      min-width: 0;
+    }
+
+    .workspace-link {
+      border: none;
+      background: transparent;
+      padding: 4px 6px;
+      color: var(--ink-3);
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: color 160ms var(--ease);
+    }
+
+    .workspace-link:hover {
+      color: var(--accent);
+    }
+
+    /* Buttons: Strict Hierarchy */
+    .btn-primary {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 16px;
+      border: 1px solid var(--accent);
+      border-radius: 4px;
+      background: var(--accent);
+      color: #FFFFFF;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      white-space: nowrap;
+      transition: background-color 160ms var(--ease), border-color 160ms var(--ease);
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .btn-quiet {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 12px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--ink-2);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      white-space: nowrap;
+      transition: background-color 160ms var(--ease), color 160ms var(--ease);
+    }
+
+    .btn-quiet:hover {
+      background: var(--surface-subtle);
+      color: var(--ink);
+    }
+
+    .btn-accent-text {
+      border: none;
+      background: transparent;
+      padding: 6px 10px;
+      border-radius: 4px;
+      color: var(--accent);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      white-space: nowrap;
+      transition: background-color 160ms var(--ease), color 160ms var(--ease);
+    }
+
+    .btn-accent-text:hover {
+      background: var(--accent-soft);
+      color: var(--accent-hover);
+    }
+
+    /* Connected Segmented Control */
+    .segmented {
+      display: inline-flex;
+      align-items: center;
+      background: var(--surface-subtle);
+      padding: 3px;
+      border-radius: 4px;
+      border: 1px solid var(--line);
+    }
+
+    .segmented-item {
+      border: none;
+      background: transparent;
+      color: var(--ink-2);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      padding: 5px 12px;
+      border-radius: 3px;
+      white-space: nowrap;
+      transition: background-color 160ms var(--ease), color 160ms var(--ease);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .segmented-item:hover {
+      color: var(--ink);
+    }
+
+    .segmented-item[aria-pressed="true"] {
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(17, 24, 28, 0.08);
+    }
+
+    /* Page Switching */
+    .page-view {
+      display: none;
+      flex: 1;
+    }
+
+    .page-view.active {
+      display: block;
+    }
+
+    /* ============================================================
+       PAGE 1: REPORTS & EVIDENCE (Master-Detail Editorial Workbench)
+       ============================================================ */
+    .reports-layout {
+      display: grid;
+      grid-template-columns: 280px minmax(0, 1fr);
+      min-height: calc(100vh - 56px);
+    }
+
+    .segmented.segmented-full {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      width: 100%;
+    }
+
+    .segmented.segmented-full .segmented-item {
+      text-align: center;
+    }
+
+    .run-rail {
+      background: var(--surface-subtle);
+      border-right: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .rail-search-wrap {
+      padding: 16px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .field-input {
+      width: 100%;
+      padding: 8px 12px;
+      border: 1px solid var(--line-strong);
+      border-radius: 4px;
+      background: var(--surface);
+      color: var(--ink);
+      font-size: var(--text-body);
+      transition: border-color 160ms var(--ease);
+    }
+
+    .field-input:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px var(--accent-soft);
+    }
+
+    .rail-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .rail-item {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      width: 100%;
+      padding: 14px 16px;
+      border: none;
+      border-bottom: 1px solid var(--line);
+      border-left: 3px solid transparent;
+      background: transparent;
+      text-align: left;
+      transition: background-color 160ms var(--ease), border-color 160ms var(--ease);
+    }
+
+    .rail-item:hover {
+      background: var(--surface-hover);
+    }
+
+    .rail-item[aria-selected="true"] {
+      background: var(--surface);
+      border-left-color: var(--accent);
+    }
+
+    .rail-item-title {
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--ink);
+      line-height: 1.38;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .rail-item-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: var(--text-sm);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .rail-status {
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .rail-status.fail { color: var(--fail); }
+    .rail-status.pass { color: var(--pass); }
+    .rail-status.warn { color: var(--warn); }
+
+    .rail-time {
+      color: var(--ink-3);
+      white-space: nowrap;
+    }
+
+    /* Main Reading Area */
+    .report-canvas {
+      background: var(--surface);
+      min-width: 0;
+    }
+
+    .report-inner {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 32px 40px 64px;
+    }
+
+    .report-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px 24px;
+      margin-bottom: 20px;
+    }
+
+    .report-head-left {
+      min-width: 0;
+      flex: 1 1 360px;
+    }
+
+    .page-h1 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      font-weight: 700;
+      line-height: 1.22;
+      letter-spacing: -0.025em;
+      color: var(--ink);
+    }
+
+    .report-meta-line {
+      margin: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 16px;
+      font-size: var(--text-sm);
+      color: var(--ink-3);
+    }
+
+    .report-meta-line code {
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      color: var(--ink-2);
+      overflow-wrap: anywhere;
+    }
+
+    .report-head-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    /* Verdict Summary Strip */
+    .verdict-strip {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+      gap: 28px;
+      padding: 20px 24px;
+      margin-bottom: 24px;
+      background: var(--fail-bg);
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .verdict-strip.is-pass {
+      background: var(--pass-bg);
+    }
+
+    .verdict-strip-copy {
+      padding-left: 16px;
+      border-left: 3px solid var(--fail);
+      max-width: 60ch;
+    }
+
+    .verdict-strip.is-pass .verdict-strip-copy {
+      border-left-color: var(--pass);
+    }
+
+    .verdict-strip-title {
+      margin: 0 0 4px;
+      font-size: var(--text-h);
+      font-weight: 700;
+      color: var(--fail);
+    }
+
+    .verdict-strip.is-pass .verdict-strip-title {
+      color: var(--pass);
+    }
+
+    .verdict-strip-copy p {
+      margin: 0;
+      font-size: var(--text-body);
+      color: var(--ink);
+    }
+
+    .verdict-strip-nums {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 4px;
+    }
+
+    .stat-col {
+      padding: 12px 14px;
+    }
+
+    .stat-col + .stat-col {
+      border-left: 1px solid var(--line);
+    }
+
+    .stat-val {
+      font-size: var(--text-h);
+      font-weight: 700;
+      line-height: 1.2;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stat-val.is-fail { color: var(--fail); }
+    .stat-val.is-pass { color: var(--pass); }
+
+    .stat-lbl {
+      margin-top: 4px;
+      font-size: var(--text-sm);
+      color: var(--ink-3);
+    }
+
+    /* Sub-tabs */
+    .subtabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 28px;
+      overflow-x: auto;
+    }
+
+    .subtab {
+      position: relative;
+      padding: 10px 16px;
+      border: none;
+      background: transparent;
+      color: var(--ink-2);
+      font-size: var(--text-body);
+      font-weight: 500;
+      white-space: nowrap;
+      transition: color 160ms var(--ease);
+    }
+
+    .subtab:hover {
+      color: var(--ink);
+    }
+
+    .subtab[aria-selected="true"] {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .subtab[aria-selected="true"]::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: -1px;
+      height: 2px;
+      background: var(--accent);
+    }
+
+    .subpanel {
+      display: none;
+    }
+
+    .subpanel.active {
+      display: block;
+    }
+
+    /* Section Header */
+    .sec-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .sec-h2 {
+      margin: 0;
+      font-size: var(--text-h);
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+    }
+
+    /* Defect Entries */
+    .defect-entry {
+      padding: 20px 0 20px 18px;
+      border-top: 1px solid var(--line);
+      border-left: 3px solid var(--info);
+    }
+
+    .defect-entry:first-child {
+      padding-top: 4px;
+      border-top: none;
+    }
+
+    .defect-entry[data-sev="P1"] { border-left-color: var(--fail); }
+    .defect-entry[data-sev="P2"] { border-left-color: var(--warn); }
+    .defect-entry[data-sev="P3"] { border-left-color: var(--info); }
+    .defect-entry.hidden { display: none; }
+
+    .defect-row-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px 16px;
+      margin-bottom: 6px;
+    }
+
+    .defect-title-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 8px 10px;
+    }
+
+    .sev-text {
+      font-size: var(--text-sm);
+      font-weight: 700;
+    }
+
+    .sev-text.p1 { color: var(--fail); }
+    .sev-text.p2 { color: var(--warn); }
+    .sev-text.p3 { color: var(--info); }
+
+    .defect-code {
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-2);
+    }
+
+    .defect-h3 {
+      margin: 0;
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .defect-sub {
+      margin: 0 0 12px;
+      font-size: var(--text-sm);
+      color: var(--ink-3);
+    }
+
+    .compare-box {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 20px;
+      padding: 14px 16px;
+      margin-bottom: 12px;
+      background: var(--bg);
+      border-radius: 4px;
+    }
+
+    .compare-lbl {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-2);
+      margin-bottom: 4px;
+    }
+
+    .compare-lbl.actual { color: var(--fail); }
+
+    .compare-box p {
+      margin: 0;
+      font-size: var(--text-body);
+      max-width: 60ch;
+    }
+
+    .evidence-inline {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 16px;
+      margin-top: 8px;
+      font-size: var(--text-sm);
+      color: var(--ink-2);
+    }
+
+    .ev-link {
+      border: none;
+      background: transparent;
+      padding: 2px 0;
+      color: var(--accent);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .ev-link:hover {
+      color: var(--accent-hover);
+    }
+
+    /* Folded Pending Disclosure */
+    .folded-block {
+      margin-top: 28px;
+      border-top: 1px solid var(--line);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .folded-block summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px 0;
+      cursor: pointer;
+      list-style: none;
+    }
+
+    .folded-block summary::-webkit-details-marker { display: none; }
+
+    .folded-block-title {
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .folded-block-sub {
+      margin-left: 12px;
+      font-size: var(--text-sm);
+      color: var(--ink-3);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .folded-cue {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .folded-block[open] .cue-closed { display: none; }
+    .folded-block:not([open]) .cue-open { display: none; }
+
+    .folded-body {
+      padding-bottom: 20px;
+    }
+
+    /* Clean Tables */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    table.clean-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--text-body);
+    }
+
+    table.clean-table th {
+      text-align: left;
+      padding: 10px 12px;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-2);
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--line-strong);
+      white-space: nowrap;
+    }
+
+    table.clean-table td {
+      padding: 12px;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+    }
+
+    .st-pass { color: var(--pass); font-weight: 600; font-size: var(--text-sm); }
+    .st-fail { color: var(--fail); font-weight: 600; font-size: var(--text-sm); }
+    .st-partial { color: var(--warn); font-weight: 600; font-size: var(--text-sm); }
+
+    /* Evidence Gallery */
+    .gallery-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+      gap: 16px;
+      margin-bottom: 28px;
+    }
+
+    .gallery-tile {
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: var(--surface);
+      overflow: hidden;
+      padding: 0;
+      text-align: left;
+      transition: border-color 160ms var(--ease);
+    }
+
+    .gallery-tile:hover {
+      border-color: var(--accent);
+    }
+
+    .gallery-tile-art {
+      display: block;
+      aspect-ratio: 16 / 10;
+      background: var(--surface-subtle);
+    }
+
+    .gallery-tile-art svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .gallery-tile-foot {
+      padding: 10px 12px;
+      border-top: 1px solid var(--line);
+      font-size: var(--text-sm);
+      color: var(--ink-2);
+    }
+
+    /* Code Block with sql -> hover Copy Button */
+    .sql-box {
+      position: relative;
+      margin: 12px 0 0;
+    }
+
+    .sql-block {
+      margin: 0;
+      padding: 16px 72px 16px 16px;
+      border-radius: 4px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      line-height: 1.6;
+      color: var(--ink);
+      overflow-x: auto;
+    }
+
+    .sql-corner-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      padding: 3px 9px;
+      border-radius: 4px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-3);
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      line-height: 1.3;
+      transition: background-color 160ms var(--ease), color 160ms var(--ease), border-color 160ms var(--ease);
+    }
+
+    .sql-corner-btn .lbl-copy {
+      display: none;
+      font-family: var(--font-sans);
+      font-weight: 600;
+    }
+
+    .sql-box:hover .sql-corner-btn,
+    .sql-corner-btn:focus-visible,
+    .sql-corner-btn.copied {
+      background: var(--surface);
+      border-color: var(--line-strong);
+      color: var(--accent);
+    }
+
+    .sql-box:hover .sql-corner-btn .lbl-lang,
+    .sql-corner-btn:focus-visible .lbl-lang,
+    .sql-corner-btn.copied .lbl-lang {
+      display: none;
+    }
+
+    .sql-box:hover .sql-corner-btn .lbl-copy,
+    .sql-corner-btn:focus-visible .lbl-copy,
+    .sql-corner-btn.copied .lbl-copy {
+      display: inline;
+    }
+
+    /* ============================================================
+       PAGE 2: CONFIG & PREFLIGHT (Fluid 2-Column, Zero Middle Void)
+       ============================================================ */
+    .config-wrap {
+      max-width: 1240px;
+      margin: 0 auto;
+      padding: 32px 32px 64px;
+    }
+
+    .config-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    .config-header-sub {
+      margin: 4px 0 0;
+      font-size: var(--text-sm);
+      color: var(--ink-3);
+    }
+
+    .config-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .config-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 360px;
+      gap: 36px;
+      align-items: start;
+    }
+
+    /* Single Continuous Document Sheet for Form */
+    .config-sheet {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 4px;
+    }
+
+    .config-sec {
+      padding: 28px 32px;
+    }
+
+    .config-sec + .config-sec {
+      border-top: 1px solid var(--line);
+    }
+
+    .config-sec-title {
+      margin: 0 0 18px;
+      font-size: var(--text-h);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px 20px;
+    }
+
+    .form-field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .form-field.full {
+      grid-column: 1 / -1;
+    }
+
+    .field-label {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-2);
+    }
+
+    .field-hint {
+      font-size: var(--text-sm);
+      color: var(--ink-3);
+    }
+
+    .field-hint.warn {
+      color: var(--warn);
+    }
+
+    /* Right Sticky Diagnostic Rail */
+    .diag-rail {
+      position: sticky;
+      top: 76px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+
+    .diag-top {
+      padding: 20px;
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .diag-title {
+      margin: 0;
+      font-size: var(--text-h);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .diag-checks-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      font-size: var(--text-sm);
+      color: var(--ink-2);
+    }
+
+    .diag-checks-row label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    .diag-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .diag-row {
+      padding: 12px 20px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .diag-row:last-child {
+      border-bottom: none;
+    }
+
+    .diag-row-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .diag-key {
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .diag-detail {
+      margin: 4px 0 0;
+      font-size: var(--text-sm);
+      color: var(--ink-3);
+    }
+
+    /* ============================================================
+       EXPORT / SHARE MODAL (Unified Dual-Mode)
+       ============================================================ */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(17, 24, 28, 0.56);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal-sheet {
+      width: min(640px, 100%);
+      max-height: 90vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--line-strong);
+      border-radius: 6px;
+    }
+
+    .modal-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 20px 24px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .modal-title {
+      margin: 0;
+      font-size: var(--text-h);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .modal-body {
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .modal-pane {
+      display: none;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .modal-pane.active {
+      display: flex;
+    }
+
+    .preview-strip {
+      padding: 14px 16px;
+      background: var(--bg);
+      border-radius: 4px;
+      font-size: var(--text-sm);
+      color: var(--ink-2);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .preview-strip strong {
+      color: var(--ink);
+    }
+
+    .bug-check-list {
+      border-top: 1px solid var(--line);
+    }
+
+    .bug-check-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--line);
+      cursor: pointer;
+    }
+
+    .bug-check-row input[type="checkbox"] {
+      margin-top: 4px;
+      width: 16px;
+      height: 16px;
+      accent-color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .bug-check-main {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .bug-check-title {
+      font-size: var(--text-body);
+      font-weight: 500;
+      color: var(--ink);
+    }
+
+    .bug-check-meta {
+      font-size: var(--text-sm);
+      color: var(--ink-3);
+      margin-top: 2px;
+    }
+
+    .safety-note {
+      padding: 12px 14px;
+      background: var(--pass-bg);
+      border-left: 3px solid var(--pass);
+      font-size: var(--text-sm);
+      color: var(--ink);
+    }
+
+    .modal-foot {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 12px;
+      padding: 16px 24px;
+      border-top: 1px solid var(--line);
+      background: var(--bg);
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      right: 24px;
+      bottom: 24px;
+      z-index: 200;
+      padding: 12px 18px;
+      border-radius: 4px;
+      background: var(--ink);
+      color: #FFFFFF;
+      font-size: var(--text-sm);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 180ms var(--ease), transform 180ms var(--ease);
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    /* Mobile & Tablet Responsive */
+    @media (max-width: 1024px) {
+      .reports-layout {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .run-rail {
+        border-right: none;
+        border-bottom: 1px solid var(--line);
+        max-width: 100%;
+        overflow: hidden;
+      }
+
+      .rail-list {
+        flex-direction: row;
+        overflow-x: auto;
+        max-width: 100%;
+      }
+
+      .rail-item {
+        flex: 0 0 220px;
+        border-bottom: none;
+        border-right: 1px solid var(--line);
+      }
+
+      .config-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .diag-rail {
+        position: static;
+      }
+    }
+
+    @media (max-width: 768px) {
+      .topbar {
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        padding: 0 12px;
+        gap: 10px;
+      }
+
+      .brand-project, .brand-sep, .workspace-link {
+        display: none;
+      }
+
+      .brand-wordmark {
+        display: none;
+      }
+
+      .topnav {
+        justify-content: center;
+        gap: 2px;
+      }
+
+      .topnav-tab {
+        padding: 0 10px;
+        font-size: var(--text-sm);
+      }
+
+      .topbar .btn-primary {
+        padding: 6px 10px;
+      }
+
+      .report-inner, .config-wrap {
+        padding: 20px 16px 48px;
+      }
+
+      .report-head-left {
+        flex: 1 1 100%;
+      }
+
+      .page-h1 {
+        font-size: 22px;
+      }
+
+      .verdict-strip {
+        grid-template-columns: minmax(0, 1fr);
+        padding: 16px;
+        gap: 16px;
+      }
+
+      .verdict-strip-nums {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .stat-col + .stat-col {
+        border-left: none;
+        border-top: 1px solid var(--line);
+      }
+
+      .compare-box, .form-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .config-sec {
+        padding: 20px 16px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-mark">ST</span>
+        <span class="brand-wordmark">selftest</span>
+        <span class="brand-sep">/</span>
+        <span class="brand-project">precision-teaching</span>
+      </div>
+
+      <nav class="topnav" aria-label="主导航">
+        <button type="button" class="topnav-tab" data-nav="reports" aria-current="page">报告与证据</button>
+        <button type="button" class="topnav-tab" data-nav="config">配置与体检</button>
+      </nav>
+
+      <div class="topbar-right">
+        <button type="button" class="workspace-link" id="wsShortcut" title="打开工作区配置">selftest/config.yaml</button>
+        <button type="button" class="btn-primary" id="newRunBtn">+ 新建自测</button>
+      </div>
+    </header>
+
+    <!-- ============================================================
+         PAGE 1: REPORTS & EVIDENCE
+         ============================================================ -->
+    <main class="page-view active" id="page-reports">
+      <div class="reports-layout">
+        <aside class="run-rail" aria-label="历史自测记录">
+          <div class="rail-search-wrap">
+            <input type="search" class="field-input" id="runSearch" placeholder="搜索需求名称">
+          </div>
+          <div class="rail-list" id="railList">
+            <button type="button" class="rail-item" data-run="vocab" aria-selected="true">
+              <span class="rail-item-title">学生端背单词 V2.0 全需求基线</span>
+              <span class="rail-item-meta">
+                <span class="rail-status fail">不建议提测</span>
+                <span class="rail-time">R1 · 12/25</span>
+              </span>
+            </button>
+            <button type="button" class="rail-item" data-run="perm" aria-selected="false">
+              <span class="rail-item-title">学情分析不同角色可见范围与调整</span>
+              <span class="rail-item-meta">
+                <span class="rail-status fail">不建议提测</span>
+                <span class="rail-time">R1 · 12/18</span>
+              </span>
+            </button>
+            <button type="button" class="rail-item" data-run="share" aria-selected="false">
+              <span class="rail-item-title">教师端间资料共享与已解散定向班权限边界核验</span>
+              <span class="rail-item-meta">
+                <span class="rail-status warn">有条件提测</span>
+                <span class="rail-time">R3 · 12/10</span>
+              </span>
+            </button>
+            <button type="button" class="rail-item" data-run="video" aria-selected="false">
+              <span class="rail-item-title">教辅与任务讲解视频</span>
+              <span class="rail-item-meta">
+                <span class="rail-status pass">建议提测</span>
+                <span class="rail-time">R3 · 12/16</span>
+              </span>
+            </button>
+          </div>
+        </aside>
+
+        <section class="report-canvas">
+          <div class="report-inner">
+            <div class="report-head">
+              <div class="report-head-left">
+                <h1 class="page-h1" id="runTitle">学生端背单词 V2.0 全需求基线</h1>
+                <p class="report-meta-line" id="runMeta">
+                  <span>测试时间：2026-12-25</span>
+                  <span>环境：<code>test-xzt.cxlowcode.com</code></span>
+                  <span>被测版本：<code>frontend:feature_english_write</code> · <code>backend:codex/vocabulary-source-import</code></span>
+                </p>
+              </div>
+
+              <div class="report-head-actions">
+                <div class="segmented" role="group" aria-label="轮次切换">
+                  <button type="button" class="segmented-item" aria-pressed="true">R1</button>
+                </div>
+                <button type="button" class="btn-quiet" id="rerunBtn">发起复测</button>
+                <button type="button" class="btn-primary" id="openExportBtn">导出 / 分享</button>
+              </div>
+            </div>
+
+            <div class="verdict-strip" id="verdictStrip">
+              <div class="verdict-strip-copy">
+                <h2 class="verdict-strip-title" id="verdictTitle">不建议提测</h2>
+                <p id="verdictBody">本轮确认 8 个独立产品缺陷，其中 3 个为高优先级主链路问题。反馈页刷新跳题、错词延迟重排与首页续学定位偏差直接影响核心学习流程。</p>
+              </div>
+              <div class="verdict-strip-nums">
+                <div class="stat-col">
+                  <div class="stat-val" id="statReq">14 / 42</div>
+                  <div class="stat-lbl">需求完整验证</div>
+                </div>
+                <div class="stat-col">
+                  <div class="stat-val" id="statCore">17 / 25</div>
+                  <div class="stat-lbl">核心场景闭环</div>
+                </div>
+                <div class="stat-col">
+                  <div class="stat-val is-fail" id="statBug">8</div>
+                  <div class="stat-lbl">独立缺陷</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="subtabs" role="tablist" aria-label="报告视图">
+              <button type="button" class="subtab" data-subtab="overview" aria-selected="true">决策总览</button>
+              <button type="button" class="subtab" data-subtab="matrix" aria-selected="false">覆盖明细 (36)</button>
+              <button type="button" class="subtab" data-subtab="evidence" aria-selected="false">证据中心 (48)</button>
+              <button type="button" class="subtab" data-subtab="cleanup" aria-selected="false">数据与清理</button>
+            </div>
+
+            <!-- Subtab 1: Overview -->
+            <div class="subpanel active" id="subpanel-overview">
+              <div class="sec-head">
+                <h2 class="sec-h2">发现的问题</h2>
+                <div class="segmented" role="group" aria-label="按严重度筛选">
+                  <button type="button" class="segmented-item" data-wb-sev="all" aria-pressed="true">全部 3</button>
+                  <button type="button" class="segmented-item" data-wb-sev="P1" aria-pressed="false">P1 · 2</button>
+                  <button type="button" class="segmented-item" data-wb-sev="P2" aria-pressed="false">P2 · 1</button>
+                </div>
+              </div>
+
+              <div id="wbDefectList">
+                <div class="defect-entry" data-sev="P1">
+                  <div class="defect-row-top">
+                    <div class="defect-title-wrap">
+                      <span class="sev-text p1">P1 高</span>
+                      <span class="defect-code">BUG-01</span>
+                      <h3 class="defect-h3">反馈页刷新直接跳题，未恢复已提交答案与反馈</h3>
+                    </div>
+                    <button type="button" class="btn-accent-text copy-prompt-btn" data-bug="BUG-01">复制本机修复 Prompt</button>
+                  </div>
+                  <p class="defect-sub">需求：REQ-07、REQ-14、REQ-28、REQ-31 · 归属：前端 · 预期依据：PRD §1.1.3(4)</p>
+                  <div class="compare-box">
+                    <div>
+                      <div class="compare-lbl">PRD 预期</div>
+                      <p>正误反馈页刷新及退出重进均恢复原题、已提交答案和反馈提示，不得自动跳过当前词。</p>
+                    </div>
+                    <div>
+                      <div class="compare-lbl actual">实际表现</div>
+                      <p>刷新后直接进入下一词选择题。数据库已保留答题记录，页面恢复状态丢失。</p>
+                    </div>
+                  </div>
+                  <div class="evidence-inline">
+                    <span>核心证据：</span>
+                    <button type="button" class="ev-link" data-open-tab="evidence">刷新前错误反馈截图</button>
+                    <button type="button" class="ev-link" data-open-tab="evidence">刷新后跳题截图</button>
+                    <button type="button" class="ev-link" data-open-tab="evidence">submit-answer.json</button>
+                  </div>
+                </div>
+
+                <div class="defect-entry" data-sev="P1">
+                  <div class="defect-row-top">
+                    <div class="defect-title-wrap">
+                      <span class="sev-text p1">P1 高</span>
+                      <span class="defect-code">BUG-02</span>
+                      <h3 class="defect-h3">错词等到整轮结束后才重新排入认识卡</h3>
+                    </div>
+                    <button type="button" class="btn-accent-text copy-prompt-btn" data-bug="BUG-02">复制本机修复 Prompt</button>
+                  </div>
+                  <p class="defect-sub">需求：REQ-05 · 归属：后端 · 预期依据：PRD §1.1.3(3)、N-05</p>
+                  <div class="compare-box">
+                    <div>
+                      <div class="compare-lbl">PRD 预期</div>
+                      <p>第二步答错的词应立刻将认识卡排入当前队尾（第一词第三步完成后出现）。</p>
+                    </div>
+                    <div>
+                      <div class="compare-lbl actual">实际表现</div>
+                      <p>先执行完后续各词第三步，直至整轮结束才统一重排错词；无刷新接口序列稳定复现。</p>
+                    </div>
+                  </div>
+                  <div class="evidence-inline">
+                    <span>核心证据：</span>
+                    <button type="button" class="ev-link" data-open-tab="evidence">错词延迟重排截图</button>
+                    <button type="button" class="ev-link" data-open-tab="evidence">offmode-no-refresh-115.json</button>
+                    <button type="button" class="ev-link" data-open-tab="evidence">db-queue-snapshot.json</button>
+                  </div>
+                </div>
+
+                <div class="defect-entry" data-sev="P2">
+                  <div class="defect-row-top">
+                    <div class="defect-title-wrap">
+                      <span class="sev-text p2">P2 中</span>
+                      <span class="defect-code">BUG-03</span>
+                      <h3 class="defect-h3">星星规则卡缺少手动熟记不打卡不发星说明</h3>
+                    </div>
+                    <button type="button" class="btn-accent-text copy-prompt-btn" data-bug="BUG-03">复制本机修复 Prompt</button>
+                  </div>
+                  <p class="defect-sub">需求：REQ-34 · 归属：前端 · 预期依据：PRD §2.7.4</p>
+                  <div class="compare-box">
+                    <div>
+                      <div class="compare-lbl">PRD 预期</div>
+                      <p>规则说明弹窗需写明手动标记熟记不计打卡、不发星。</p>
+                    </div>
+                    <div>
+                      <div class="compare-lbl actual">实际表现</div>
+                      <p>弹窗遗漏该项说明文案。</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <details class="folded-block">
+                <summary>
+                  <div>
+                    <span class="folded-block-title">另有 19 项待补验证与未覆盖</span>
+                    <span class="folded-block-sub">部分覆盖 14 · 未执行 5</span>
+                  </div>
+                  <span class="folded-cue">
+                    <span class="cue-closed">点击展开</span>
+                    <span class="cue-open">收起</span>
+                  </span>
+                </summary>
+                <div class="folded-body">
+                  <div class="table-wrap">
+                    <table class="clean-table">
+                      <thead>
+                        <tr>
+                          <th>关联场景</th>
+                          <th>原因与缺口</th>
+                          <th>建议负责人</th>
+                          <th>下一步动作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td class="mono">SC-11、SC-12</td>
+                          <td>完整 R2 至 R5 跨日复习未闭环</td>
+                          <td>测试</td>
+                          <td>使用可控时间偏移样例补齐多日复习轮次</td>
+                        </tr>
+                        <tr>
+                          <td class="mono">SC-35、SC-36</td>
+                          <td>Pad 横屏真机未覆盖</td>
+                          <td>测试 / 前端</td>
+                          <td>提测后在测试机房 Pad 真机抽检横竖屏</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <!-- Subtab 2: Matrix -->
+            <div class="subpanel" id="subpanel-matrix">
+              <div class="sec-head">
+                <h2 class="sec-h2">业务场景覆盖矩阵</h2>
+              </div>
+              <div class="table-wrap">
+                <table class="clean-table">
+                  <thead>
+                    <tr>
+                      <th>场景</th>
+                      <th>需求点</th>
+                      <th>预期来源</th>
+                      <th>状态</th>
+                      <th>已验证断言与缺口</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td class="mono">SC-06</td>
+                      <td class="mono">REQ-07, REQ-14</td>
+                      <td>PRD §1.1.3</td>
+                      <td><span class="st-fail">失败</span></td>
+                      <td>断言 2/2（✗ 正确反馈刷新恢复、✗ 错误反馈刷新恢复）</td>
+                    </tr>
+                    <tr>
+                      <td class="mono">SC-04</td>
+                      <td class="mono">REQ-05</td>
+                      <td>PRD §1.1.3</td>
+                      <td><span class="st-fail">失败</span></td>
+                      <td>断言 3/3（✓ 错答入库、✗ 错词即时排入队尾）</td>
+                    </tr>
+                    <tr>
+                      <td class="mono">SC-01</td>
+                      <td class="mono">REQ-33</td>
+                      <td>PRD §1.1.1</td>
+                      <td><span class="st-pass">通过</span></td>
+                      <td>断言 4/4 全部通过（5+1 尾组与结算统计一致）</td>
+                    </tr>
+                    <tr>
+                      <td class="mono">SC-11</td>
+                      <td class="mono">REQ-10, REQ-11</td>
+                      <td>PRD §2.2.1</td>
+                      <td><span class="st-partial">部分覆盖</span></td>
+                      <td>断言 2/5（✓ R1 自评、○ R2 至 R5 跨日待补）</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Subtab 3: Evidence Center -->
+            <div class="subpanel" id="subpanel-evidence">
+              <div class="sec-head">
+                <h2 class="sec-h2">核心截图与接口证据</h2>
+              </div>
+              <div class="gallery-grid">
+                <div class="gallery-tile">
+                  <div class="gallery-tile-art">
+                    <svg viewBox="0 0 640 400" xmlns="http://www.w3.org/2000/svg">
+                      <rect width="640" height="400" fill="#F4F6F7"/>
+                      <rect x="64" y="48" width="512" height="304" rx="6" fill="#FFFFFF" stroke="#D8DFE4"/>
+                      <text x="96" y="106" fill="#11181C" font-size="24" font-weight="700" font-family="sans-serif">adult</text>
+                      <rect x="96" y="132" width="448" height="44" rx="4" fill="#FDF0EE" stroke="#B42318"/>
+                      <text x="114" y="159" fill="#B42318" font-size="14" font-weight="600" font-family="sans-serif">✕ 已选 A. 冒险（刷新前停留在反馈页）</text>
+                      <rect x="96" y="192" width="448" height="44" rx="4" fill="#EAF6EF" stroke="#11693B"/>
+                      <text x="114" y="219" fill="#11693B" font-size="14" font-weight="600" font-family="sans-serif">✓ 正确答案 B. 成年人</text>
+                    </svg>
+                  </div>
+                  <div class="gallery-tile-foot">BUG-01 · wrong-before-refresh.png</div>
+                </div>
+                <div class="gallery-tile">
+                  <div class="gallery-tile-art">
+                    <svg viewBox="0 0 640 400" xmlns="http://www.w3.org/2000/svg">
+                      <rect width="640" height="400" fill="#F4F6F7"/>
+                      <rect x="64" y="48" width="512" height="304" rx="6" fill="#FFFFFF" stroke="#B42318"/>
+                      <text x="96" y="106" fill="#11181C" font-size="24" font-weight="700" font-family="sans-serif">adventure</text>
+                      <text x="96" y="152" fill="#B42318" font-size="14" font-weight="600" font-family="sans-serif">刷新后原题反馈消失，直接跳至下一词</text>
+                      <rect x="96" y="178" width="448" height="38" rx="4" fill="#EBEEF0"/>
+                      <text x="114" y="202" fill="#46545E" font-size="13" font-family="sans-serif">A. 冒险；奇遇</text>
+                    </svg>
+                  </div>
+                  <div class="gallery-tile-foot">BUG-01 · wrong-after-refresh.png</div>
+                </div>
+              </div>
+
+              <div class="table-wrap">
+                <table class="clean-table">
+                  <thead>
+                    <tr>
+                      <th>证据文件</th>
+                      <th>类型</th>
+                      <th>关联场景</th>
+                      <th>摘要</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td class="mono">offmode-no-refresh-115.json</td>
+                      <td>API 请求响应</td>
+                      <td class="mono">SC-04</td>
+                      <td><code class="mono">POST /vocabulary/student/task/submit</code> · HTTP 200</td>
+                    </tr>
+                    <tr>
+                      <td class="mono">db-queue-snapshot.json</td>
+                      <td>DB 只读快照</td>
+                      <td class="mono">SC-04</td>
+                      <td>核实错词未入当前队尾，待执行列表仍指向下一词第 3 步</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Subtab 4: Data & Cleanup -->
+            <div class="subpanel" id="subpanel-cleanup">
+              <div class="sec-head">
+                <h2 class="sec-h2">测试数据账本与安全清理脚本</h2>
+              </div>
+              <p class="field-hint">清理 SQL 仅由 CLI 基于已登记主键生成，绝不自动执行；人工核对无误后在测试库执行。</p>
+              <div class="sql-box">
+                <button type="button" class="sql-corner-btn" id="copySqlCornerBtn" aria-label="复制 SQL">
+                  <span class="lbl-lang">sql</span>
+                  <span class="lbl-copy">复制</span>
+                </button>
+                <pre class="sql-block" id="sqlCodeBlock">-- Generated by selftest cleanup gen (READ-ONLY PREVIEW)
+DELETE FROM vocabulary_answer_log WHERE id IN (91021, 91022, 91023);
+DELETE FROM vocabulary_student_task WHERE id IN (1304, 1305);</pre>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <!-- ============================================================
+         PAGE 2: CONFIG & PREFLIGHT (Zero-Void Fluid 2-Column)
+         ============================================================ -->
+    <main class="page-view" id="page-config">
+      <div class="config-wrap">
+        <div class="config-header">
+          <div>
+            <h1 class="page-h1">项目配置与环境体检</h1>
+            <p class="config-header-sub">配置文件：<code class="mono">precision-teaching/selftest/config.yaml</code> · 修改后点击保存并运行一次预检</p>
+          </div>
+          <div class="config-actions">
+            <button type="button" class="btn-quiet" id="resetCfgBtn">撤销修改</button>
+            <button type="button" class="btn-primary" id="saveCfgBtn">保存配置</button>
+          </div>
+        </div>
+
+        <div class="config-grid">
+          <!-- Left Fluid Form Sheet (Fills 100% of minmax(0, 1fr), Zero White Void) -->
+          <div class="config-sheet">
+            <section class="config-sec">
+              <h2 class="config-sec-title">项目与代码仓库</h2>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label class="field-label" for="cfgProj">项目名称</label>
+                  <input id="cfgProj" class="field-input" value="precision-teaching">
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="cfgBase">默认对比基线分支</label>
+                  <input id="cfgBase" class="field-input mono" value="origin/master">
+                </div>
+                <div class="form-field full">
+                  <span class="field-label">仓库组织模式</span>
+                  <div>
+                    <div class="segmented" role="group" aria-label="仓库组织模式">
+                      <button type="button" class="segmented-item" data-repo-mode="single" aria-pressed="false">单仓库</button>
+                      <button type="button" class="segmented-item" data-repo-mode="multi" aria-pressed="true">前后端双仓库</button>
+                      <button type="button" class="segmented-item" data-repo-mode="none" aria-pressed="false">纯黑盒（无本地仓）</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="cfgBackend">后端仓库路径</label>
+                  <input id="cfgBackend" class="field-input mono" value="../precision-teaching-backend">
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="cfgFrontend">前端仓库路径</label>
+                  <input id="cfgFrontend" class="field-input mono" value="../precision-teaching-frontend">
+                </div>
+                <div class="form-field full">
+                  <label class="field-label" for="cfgWs">工作区目录</label>
+                  <input id="cfgWs" class="field-input mono" value="./selftest">
+                  <span class="field-hint">默认忽略不进 git，也可设为仓外目录防止清理命令误删。</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="config-sec">
+              <h2 class="config-sec-title">测试目标环境</h2>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label class="field-label" for="cfgFeUrl">前端页面地址</label>
+                  <input id="cfgFeUrl" class="field-input mono" value="https://test-xzt.cxlowcode.com">
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="cfgApiUrl">后端接口基址</label>
+                  <input id="cfgApiUrl" class="field-input mono" value="https://test-xzt.cxlowcode.com/api/precision/v1">
+                </div>
+                <div class="form-field full">
+                  <label class="field-label" for="cfgHealth">服务探活地址（可选）</label>
+                  <input id="cfgHealth" class="field-input mono" value="https://test-xzt.cxlowcode.com/front/teacher/task">
+                  <span class="field-hint warn">仅限测试环境地址，严禁填写生产域名。</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="config-sec">
+              <h2 class="config-sec-title">数据库只读对账</h2>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label class="field-label" for="cfgDbId">目标测试库标识（source_id）</label>
+                  <input id="cfgDbId" class="field-input mono" value="precision_test">
+                  <span class="field-hint">锁定允许查询的测试库，防止多库选错。</span>
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="cfgMcp">Codex MCP 别名</label>
+                  <input id="cfgMcp" class="field-input mono" value="dbhub">
+                </div>
+                <div class="form-field full">
+                  <label class="field-label" for="cfgOrder">兜底删表顺序（可选，逗号分隔）</label>
+                  <input id="cfgOrder" class="field-input mono" value="task_topic_explanation, reference_book_question_video, reference_book_share">
+                </div>
+              </div>
+            </section>
+
+            <section class="config-sec">
+              <h2 class="config-sec-title">浏览器与遮罩规则</h2>
+              <div class="form-grid">
+                <div class="form-field">
+                  <span class="field-label">默认浏览器驱动</span>
+                  <div>
+                    <div class="segmented" role="group" aria-label="浏览器驱动">
+                      <button type="button" class="segmented-item" data-drv="agent-browser" aria-pressed="true">agent-browser</button>
+                      <button type="button" class="segmented-item" data-drv="playwright-mcp" aria-pressed="false">playwright-mcp</button>
+                      <button type="button" class="segmented-item" data-drv="ego-browser" aria-pressed="false">ego-browser</button>
+                    </div>
+                  </div>
+                </div>
+                <div class="form-field">
+                  <label class="field-label" for="cfgMask">加载遮罩选择器</label>
+                  <input id="cfgMask" class="field-input mono" value=".arco-spin-mask, .el-loading-mask">
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- Right Sticky Diagnostic Rail -->
+          <aside class="diag-rail" aria-label="环境体检与项目预检">
+            <div class="diag-top">
+              <h2 class="diag-title">环境体检与项目预检</h2>
+              <div class="segmented segmented-full" role="group" aria-label="检查模式">
+                <button type="button" class="segmented-item" data-diag-mode="doctor" aria-pressed="true">本机体检</button>
+                <button type="button" class="segmented-item" data-diag-mode="preflight" aria-pressed="false">项目预检</button>
+              </div>
+              <div class="diag-checks-row">
+                <label><input type="checkbox" checked> 接口 / 构建</label>
+                <label><input type="checkbox" checked> 数据库</label>
+                <label><input type="checkbox" checked> 页面 UI</label>
+              </div>
+              <button type="button" class="btn-primary" id="runDiagBtn">运行本机体检</button>
+            </div>
+
+            <div class="diag-list" id="diagList">
+              <div class="diag-row">
+                <div class="diag-row-head">
+                  <span class="diag-key">runtime.node</span>
+                  <span class="st-pass">通过</span>
+                </div>
+                <p class="diag-detail">Node.js v24.19.0（要求 >= 20）</p>
+              </div>
+              <div class="diag-row">
+                <div class="diag-row-head">
+                  <span class="diag-key">codex.global_skill</span>
+                  <span class="st-pass">通过</span>
+                </div>
+                <p class="diag-detail">全局 selftest Skill 已同步至最新版本</p>
+              </div>
+              <div class="diag-row">
+                <div class="diag-row-head">
+                  <span class="diag-key">browser.agent_browser</span>
+                  <span class="st-pass">通过</span>
+                </div>
+                <p class="diag-detail">已就绪，复用本机 Chrome 实例</p>
+              </div>
+              <div class="diag-row">
+                <div class="diag-row-head">
+                  <span class="diag-key">codex.mcp_servers</span>
+                  <span class="st-pass">通过</span>
+                </div>
+                <p class="diag-detail">已探测 dbhub (precision_test) 与 playwright</p>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- ============================================================
+       EXPORT / SHARE MODAL
+       ============================================================ -->
+  <div class="modal-backdrop" id="exportModal" role="dialog" aria-modal="true" aria-label="导出与分享">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <h2 class="modal-title">导出与分享</h2>
+        <button type="button" class="btn-quiet" id="closeExportBtn">关闭</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="segmented segmented-full" role="group" aria-label="导出产物类型">
+          <button type="button" class="segmented-item" data-export-mode="overview" aria-pressed="true">测试总览 HTML（给人看）</button>
+          <button type="button" class="segmented-item" data-export-mode="bugs" aria-pressed="false">缺陷交接包 .zip（给开发 Agent）</button>
+        </div>
+
+        <!-- Pane 1: Overview HTML -->
+        <div class="modal-pane active" id="pane-overview">
+          <div class="preview-strip">
+            <div><strong>输出文件：</strong><code class="mono">测试总览-学生端背单词V2.0.html</code>（单文件离线可用，支持打印 PDF）</div>
+            <div><strong>内容结构：</strong>提测结论与核心指标、8 个独立缺陷（带截图灯箱）；19 项待补验证默认收起仅显数字；不含本机路径与内部编号。</div>
+            <div><strong>预计体积：</strong><span id="estHtmlSize" class="num">约 1.3 MB（内联 4 张缺陷截图）</span></div>
+          </div>
+
+          <div class="form-field">
+            <span class="field-label">截图内联策略</span>
+            <div>
+              <div class="segmented" role="group" aria-label="截图内联策略">
+                <button type="button" class="segmented-item" data-img-opt="defects" aria-pressed="true">仅含缺陷截图（推荐）</button>
+                <button type="button" class="segmented-item" data-img-opt="none" aria-pressed="false">纯文字无图版（约 45 KB）</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="safety-note" id="overviewSafetyNote">
+            文本脱敏检查通过，已自动清除本机绝对路径与内部工具死链。包含 4 张 PNG 截图，外发前建议快速目检确认无敏感账号信息。
+          </div>
+        </div>
+
+        <!-- Pane 2: Bug Handoff Zip -->
+        <div class="modal-pane" id="pane-bugs">
+          <div class="sec-head" style="margin-bottom: 0;">
+            <span class="field-label">选择要打包交接的缺陷（统一生成 <code class="mono">bugs.md + evidence/</code>）</span>
+            <div class="segmented" role="group" aria-label="按归属快速勾选">
+              <button type="button" class="segmented-item" data-bug-pick="all" aria-pressed="true">全部</button>
+              <button type="button" class="segmented-item" data-bug-pick="frontend" aria-pressed="false">仅前端</button>
+              <button type="button" class="segmented-item" data-bug-pick="backend" aria-pressed="false">仅后端</button>
+              <button type="button" class="segmented-item" data-bug-pick="p1" aria-pressed="false">仅 P1</button>
+            </div>
+          </div>
+
+          <div class="bug-check-list" id="bugCheckList">
+            <label class="bug-check-row">
+              <input type="checkbox" class="bug-cb" value="BUG-01" data-side="frontend" data-sev="P1" data-ev="3" checked>
+              <div class="bug-check-main">
+                <div class="bug-check-title"><span class="sev-text p1">P1</span> <code class="mono">BUG-01</code> 反馈页刷新直接跳题，未恢复已提交答案与反馈</div>
+                <div class="bug-check-meta">前端 · 关联 3 份证据（2 张截图，1 份 API JSON）</div>
+              </div>
+            </label>
+            <label class="bug-check-row">
+              <input type="checkbox" class="bug-cb" value="BUG-02" data-side="backend" data-sev="P1" data-ev="3" checked>
+              <div class="bug-check-main">
+                <div class="bug-check-title"><span class="sev-text p1">P1</span> <code class="mono">BUG-02</code> 错词等到整轮结束后才重新排入认识卡</div>
+                <div class="bug-check-meta">后端 · 关联 3 份证据（1 张截图，1 份 API JSON，1 份 DB 快照）</div>
+              </div>
+            </label>
+            <label class="bug-check-row">
+              <input type="checkbox" class="bug-cb" value="BUG-03" data-side="frontend" data-sev="P2" data-ev="1" checked>
+              <div class="bug-check-main">
+                <div class="bug-check-title"><span class="sev-text p2">P2</span> <code class="mono">BUG-03</code> 星星规则卡缺少手动熟记不打卡不发星说明</div>
+                <div class="bug-check-meta">前端 · 关联 1 份证据（1 张截图）</div>
+              </div>
+            </label>
+          </div>
+
+          <div class="preview-strip" id="zipPreviewBox">
+            <div><strong>导出包名：</strong><code class="mono" id="zipFileName">缺陷包-学生端背单词V2.0.zip</code></div>
+            <div><strong>精准剪枝：</strong><span id="zipPruneInfo">已选 3 个缺陷，打包 7 份关联证据（自动过滤 41 份无关证据）</span></div>
+            <div><strong>包内结构：</strong><code class="mono">bugs.md</code>（含 PRD 依据、测试服复现参考、零凭据）+ <code class="mono">evidence/</code></div>
+          </div>
+
+          <div class="safety-note">
+            外发安全门禁通过：零凭据泄漏，已剥离本机路径与内部标识。
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-foot" id="modalFootOverview">
+        <button type="button" class="btn-quiet" id="copySummaryBtn">复制群简报</button>
+        <button type="button" class="btn-primary" id="downloadOverviewBtn">下载总览 HTML</button>
+      </div>
+      <div class="modal-foot" id="modalFootBugs" style="display: none;">
+        <button type="button" class="btn-primary" id="downloadBugsBtn">下载缺陷包 (.zip · 已选 3 项)</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const toastEl = document.getElementById("toast");
+    let toastTimer = null;
+    function notify(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
+    }
+
+    // Top Navigation Switch
+    function switchPage(target) {
+      document.querySelectorAll("[data-nav]").forEach((btn) => {
+        if (btn.getAttribute("data-nav") === target) {
+          btn.setAttribute("aria-current", "page");
+        } else {
+          btn.removeAttribute("aria-current");
+        }
+      });
+      document.querySelectorAll(".page-view").forEach((p) => {
+        p.classList.toggle("active", p.id === "page-" + target);
+      });
+    }
+
+    document.querySelectorAll("[data-nav]").forEach((btn) => {
+      btn.addEventListener("click", () => switchPage(btn.getAttribute("data-nav")));
+    });
+    document.getElementById("wsShortcut").addEventListener("click", () => switchPage("config"));
+    document.getElementById("newRunBtn").addEventListener("click", () => notify("此处将打开“新建自测”任务弹窗"));
+    document.getElementById("rerunBtn").addEventListener("click", () => notify("此处将发起当前需求的 R2 复测"));
+
+    // Run Selector
+    const RUN_DATA = {
+      vocab: {
+        title: "学生端背单词 V2.0 全需求基线",
+        meta: '<span>测试时间：2026-12-25</span><span>环境：<code>test-xzt.cxlowcode.com</code></span><span>被测版本：<code>frontend:feature_english_write</code> · <code>backend:codex/vocabulary-source-import</code></span>',
+        pass: false,
+        verdict: "不建议提测",
+        reason: "本轮确认 8 个独立产品缺陷，其中 3 个为高优先级主链路问题。反馈页刷新跳题、错词延迟重排与首页续学定位偏差直接影响核心学习流程。",
+        req: "14 / 42", core: "17 / 25", bug: "8"
+      },
+      perm: {
+        title: "学情分析不同角色可见范围与调整",
+        meta: '<span>测试时间：2026-12-18</span><span>环境：<code>test-xzt.cxlowcode.com</code></span><span>被测版本：<code>feature/study-permission</code></span>',
+        pass: false,
+        verdict: "不建议提测",
+        reason: "确认 2 个高优先级权限缺陷：班主任全科职责未生效，且已确认在班学生无法打开学情画像与合法个人回顾。",
+        req: "7 / 35", core: "10 / 15", bug: "2"
+      },
+      share: {
+        title: "教师端间资料共享与已解散定向班权限边界核验",
+        meta: '<span>测试时间：2026-12-10</span><span>环境：<code>test-xzt.cxlowcode.com</code></span><span>被测版本：<code>feature/disband-class-task</code></span>',
+        pass: false,
+        verdict: "有条件提测",
+        reason: "主链路与跨班失权保护均已复测通过；另有 2 项需第三名教师账号的边界场景暂缓。",
+        req: "19 / 23", core: "12 / 12", bug: "0"
+      },
+      video: {
+        title: "教辅与任务讲解视频",
+        meta: '<span>测试时间：2026-12-16</span><span>环境：<code>test-xzt.cxlowcode.com</code></span><span>被测版本：<code>feature/teaching-task-video</code></span>',
+        pass: true,
+        verdict: "建议提测",
+        reason: "前两轮确认缺陷已全部修复并通过回归验证，核心场景与跨入口一致性全部闭环。",
+        req: "74 / 79", core: "24 / 24", bug: "0"
+      }
+    };
+
+    document.querySelectorAll(".rail-item").forEach((item) => {
+      item.addEventListener("click", () => {
+        document.querySelectorAll(".rail-item").forEach((el) => el.setAttribute("aria-selected", String(el === item)));
+        const d = RUN_DATA[item.getAttribute("data-run")];
+        if (!d) return;
+        document.getElementById("runTitle").textContent = d.title;
+        document.getElementById("runMeta").innerHTML = d.meta;
+        const strip = document.getElementById("verdictStrip");
+        strip.classList.toggle("is-pass", d.pass);
+        document.getElementById("verdictTitle").textContent = d.verdict;
+        document.getElementById("verdictBody").textContent = d.reason;
+        document.getElementById("statReq").textContent = d.req;
+        document.getElementById("statCore").textContent = d.core;
+        const bugEl = document.getElementById("statBug");
+        bugEl.textContent = d.bug;
+        bugEl.classList.toggle("is-fail", d.bug !== "0");
+        bugEl.classList.toggle("is-pass", d.bug === "0");
+      });
+    });
+
+    // Report Sub-tabs
+    function openSubtab(key) {
+      document.querySelectorAll(".subtab").forEach((t) => {
+        t.setAttribute("aria-selected", String(t.getAttribute("data-subtab") === key));
+      });
+      document.querySelectorAll(".subpanel").forEach((p) => {
+        p.classList.toggle("active", p.id === "subpanel-" + key);
+      });
+    }
+    document.querySelectorAll(".subtab").forEach((t) => {
+      t.addEventListener("click", () => openSubtab(t.getAttribute("data-subtab")));
+    });
+    document.querySelectorAll("[data-open-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => openSubtab(btn.getAttribute("data-open-tab")));
+    });
+
+    // Workbench defect severity filter
+    document.querySelectorAll("[data-wb-sev]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const val = btn.getAttribute("data-wb-sev");
+        document.querySelectorAll("[data-wb-sev]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+        document.querySelectorAll("#wbDefectList .defect-entry").forEach((row) => {
+          row.classList.toggle("hidden", val !== "all" && row.getAttribute("data-sev") !== val);
+        });
+      });
+    });
+
+    // Copy Local Fix Prompt (Zero Extra Disk Files)
+    document.querySelectorAll(".copy-prompt-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-bug");
+        notify("已复制 " + id + " 本机修复 Prompt（直接指向本机报告与证据，未创建额外目录）");
+      });
+    });
+
+    // Config Segmented Controls & Diagnostic Runner
+    document.querySelectorAll("[data-repo-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("[data-repo-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      });
+    });
+    document.querySelectorAll("[data-drv]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("[data-drv]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+      });
+    });
+
+    let diagMode = "doctor";
+    document.querySelectorAll("[data-diag-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        diagMode = btn.getAttribute("data-diag-mode");
+        document.querySelectorAll("[data-diag-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+        document.getElementById("runDiagBtn").textContent = diagMode === "doctor" ? "运行本机体检" : "运行项目预检";
+      });
+    });
+    document.getElementById("runDiagBtn").addEventListener("click", () => {
+      notify(diagMode === "doctor" ? "本机体检完成：4 / 4 项通过" : "项目预检完成：环境、DB 与浏览器均就绪");
+    });
+    document.getElementById("saveCfgBtn").addEventListener("click", () => notify("配置已保存到 selftest/config.yaml"));
+    document.getElementById("resetCfgBtn").addEventListener("click", () => notify("已撤销未保存修改"));
+
+    // Export Modal
+    const modal = document.getElementById("exportModal");
+    document.getElementById("openExportBtn").addEventListener("click", () => modal.classList.add("open"));
+    document.getElementById("closeExportBtn").addEventListener("click", () => modal.classList.remove("open"));
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) modal.classList.remove("open");
+    });
+
+    document.querySelectorAll("[data-export-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.getAttribute("data-export-mode");
+        document.querySelectorAll("[data-export-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+        document.getElementById("pane-overview").classList.toggle("active", mode === "overview");
+        document.getElementById("pane-bugs").classList.toggle("active", mode === "bugs");
+        document.getElementById("modalFootOverview").style.display = mode === "overview" ? "flex" : "none";
+        document.getElementById("modalFootBugs").style.display = mode === "bugs" ? "flex" : "none";
+      });
+    });
+
+    document.querySelectorAll("[data-img-opt]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const opt = btn.getAttribute("data-img-opt");
+        document.querySelectorAll("[data-img-opt]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+        document.getElementById("estHtmlSize").textContent =
+          opt === "defects" ? "约 1.3 MB（内联 4 张缺陷截图）" : "约 45 KB（纯文字无图版）";
+        document.getElementById("overviewSafetyNote").textContent =
+          opt === "defects"
+            ? "文本脱敏检查通过，已自动清除本机绝对路径与内部工具死链。包含 4 张 PNG 截图，外发前建议快速目检确认无敏感账号信息。"
+            : "文本脱敏检查通过，无内联图片，已自动清除本机绝对路径与内部工具死链。";
+      });
+    });
+
+    function refreshZipSummary() {
+      const checked = Array.from(document.querySelectorAll(".bug-cb:checked"));
+      const count = checked.length;
+      const evTotal = checked.reduce((sum, el) => sum + Number(el.getAttribute("data-ev") || 0), 0);
+      const filteredOut = Math.max(0, 48 - evTotal);
+      const zipName = count === 1
+        ? checked[0].value + "-缺陷交接.zip"
+        : "缺陷包-学生端背单词V2.0.zip";
+      document.getElementById("zipFileName").textContent = zipName;
+      document.getElementById("zipPruneInfo").textContent =
+        count > 0
+          ? "已选 " + count + " 个缺陷，打包 " + evTotal + " 份关联证据（自动过滤 " + filteredOut + " 份无关证据）"
+          : "请至少勾选 1 个缺陷";
+      const dlBtn = document.getElementById("downloadBugsBtn");
+      dlBtn.textContent = "下载缺陷包 (.zip · 已选 " + count + " 项)";
+      dlBtn.disabled = count === 0;
+    }
+
+    document.querySelectorAll(".bug-cb").forEach((cb) => cb.addEventListener("change", refreshZipSummary));
+    document.querySelectorAll("[data-bug-pick]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pick = btn.getAttribute("data-bug-pick");
+        document.querySelectorAll("[data-bug-pick]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+        document.querySelectorAll(".bug-cb").forEach((cb) => {
+          const side = cb.getAttribute("data-side");
+          const sev = cb.getAttribute("data-sev");
+          cb.checked = pick === "all" || (pick === "p1" ? sev === "P1" : side === pick);
+        });
+        refreshZipSummary();
+      });
+    });
+
+    document.getElementById("copySummaryBtn").addEventListener("click", () => {
+      notify("已复制飞书群简报文本到剪贴板");
+    });
+    document.getElementById("downloadOverviewBtn").addEventListener("click", () => {
+      window.open("overview-export-preview.html", "_blank");
+      notify("已在新标签页打开测试总览 HTML 预览");
+    });
+    document.getElementById("downloadBugsBtn").addEventListener("click", () => {
+      notify("实际落地后将直接下载 " + document.getElementById("zipFileName").textContent);
+      modal.classList.remove("open");
+    });
+
+    const sqlCornerBtn = document.getElementById("copySqlCornerBtn");
+    if (sqlCornerBtn) {
+      sqlCornerBtn.addEventListener("click", () => {
+        const sqlText = document.getElementById("sqlCodeBlock")?.textContent || "";
+        navigator.clipboard?.writeText(sqlText).catch(() => {});
+        const copyLbl = sqlCornerBtn.querySelector(".lbl-copy");
+        sqlCornerBtn.classList.add("copied");
+        if (copyLbl) copyLbl.textContent = "已复制";
+        notify("清理 SQL 已复制到剪贴板");
+        setTimeout(() => {
+          sqlCornerBtn.classList.remove("copied");
+          if (copyLbl) copyLbl.textContent = "复制";
+        }, 1800);
+      });
+    }
+  </script>
+</body>
+</html>

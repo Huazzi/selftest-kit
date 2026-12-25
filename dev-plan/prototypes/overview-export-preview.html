@@ -1,0 +1,1418 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>学生端背单词 V2.0 · 测试总览</title>
+  <style>
+    :root {
+      --bg: #F4F6F7;
+      --surface: #FFFFFF;
+      --surface-subtle: #EBEEF0;
+      --surface-hover: #E3E8EC;
+      --line: #D8DFE4;
+      --line-strong: #B8C4CC;
+
+      --ink: #11181C;
+      --ink-2: #46545E;
+      --ink-3: #5B6B76;
+
+      --accent: #0B5D63;
+      --accent-hover: #08474C;
+      --accent-soft: #E6F2F2;
+
+      --pass: #11693B;
+      --pass-bg: #EAF6EF;
+      --fail: #B42318;
+      --fail-bg: #FDF0EE;
+      --warn: #9A5B00;
+      --warn-bg: #FEF7E6;
+      --info: #3A546D;
+      --info-bg: #EDF2F7;
+
+      --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+      /* Strict 3-size body scale (+ exempt H1 & wordmark) */
+      --text-h: 18px;
+      --text-body: 14.5px;
+      --text-sm: 13px;
+
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    button {
+      font-family: inherit;
+      cursor: pointer;
+    }
+
+    .mono {
+      font-family: var(--font-mono);
+    }
+
+    .num {
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Page Container: Single Editorial Sheet */
+    .page-wrap {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 32px 24px 64px;
+    }
+
+    .sheet {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-top: 4px solid var(--fail);
+      border-radius: 4px;
+      overflow: hidden;
+    }
+
+    /* Compact Masthead */
+    .masthead {
+      padding: 28px 40px 24px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .masthead-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 16px;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--ink);
+    }
+
+    .brand-mark {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 3px;
+      background: var(--ink);
+      color: #FFFFFF;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-wordmark {
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      color: var(--ink);
+    }
+
+    .brand-sep {
+      color: var(--line-strong);
+      font-size: var(--text-body);
+    }
+
+    .brand-doc {
+      font-size: var(--text-body);
+      color: var(--ink-2);
+    }
+
+    .text-action {
+      border: none;
+      background: transparent;
+      color: var(--accent);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 4px;
+      transition: background-color 180ms var(--ease), color 180ms var(--ease);
+    }
+
+    .text-action:hover {
+      background: var(--accent-soft);
+      color: var(--accent-hover);
+    }
+
+    .doc-title {
+      margin: 0 0 10px;
+      font-size: 26px;
+      font-weight: 700;
+      line-height: 1.22;
+      letter-spacing: -0.025em;
+      color: var(--ink);
+    }
+
+    .doc-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 18px;
+      margin: 0;
+      font-size: var(--text-sm);
+      color: var(--ink-3);
+    }
+
+    .doc-meta code {
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      color: var(--ink-2);
+    }
+
+    /* Executive Verdict Band (Open Architectural Grid, Zero Nested Cards) */
+    .verdict-band {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(380px, 1fr);
+      gap: 28px;
+      padding: 24px 40px;
+      background: var(--fail-bg);
+      border-bottom: 1px solid var(--line);
+      align-items: center;
+    }
+
+    .verdict-copy {
+      padding-left: 16px;
+      border-left: 3px solid var(--fail);
+      max-width: 60ch;
+    }
+
+    .verdict-label {
+      margin: 0 0 6px;
+      font-size: var(--text-h);
+      font-weight: 700;
+      color: var(--fail);
+      letter-spacing: -0.015em;
+    }
+
+    .verdict-reason {
+      margin: 0;
+      font-size: var(--text-body);
+      color: var(--ink);
+    }
+
+    .verdict-metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      align-items: center;
+      gap: 0;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 4px;
+    }
+
+    .metric-cell {
+      padding: 14px 12px;
+    }
+
+    .metric-cell + .metric-cell {
+      border-left: 1px solid var(--line);
+    }
+
+    .metric-value {
+      font-size: var(--text-h);
+      font-weight: 700;
+      line-height: 1.15;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .metric-value.is-fail {
+      color: var(--fail);
+    }
+
+    .metric-label {
+      margin-top: 4px;
+      font-size: var(--text-sm);
+      color: var(--ink-3);
+      white-space: nowrap;
+    }
+
+    .metric-sub {
+      margin-top: 2px;
+      font-size: var(--text-sm);
+      color: var(--ink-2);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    /* Content Sections */
+    .section {
+      padding: 32px 40px;
+    }
+
+    .section + .section {
+      border-top: 1px solid var(--line);
+    }
+
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+
+    .section-title {
+      margin: 0;
+      font-size: var(--text-h);
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+    }
+
+    /* Connected Segmented Control (Replaces Button Walls) */
+    .segmented {
+      display: inline-flex;
+      align-items: center;
+      background: var(--surface-subtle);
+      padding: 3px;
+      border-radius: 4px;
+      border: 1px solid var(--line);
+    }
+
+    .segmented-item {
+      border: none;
+      background: transparent;
+      color: var(--ink-2);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      padding: 5px 12px;
+      border-radius: 3px;
+      transition: background-color 160ms var(--ease), color 160ms var(--ease);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .segmented-item:hover {
+      color: var(--ink);
+    }
+
+    .segmented-item[aria-pressed="true"] {
+      background: var(--surface);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(17, 24, 28, 0.08);
+    }
+
+    /* Defect Entries: Editorial Rules + Left Severity Accent (Zero Nested Boxes) */
+    .defect-list {
+      display: flex;
+      flex-direction: column;
+    }
+
+    .defect-entry {
+      padding: 24px 0 24px 18px;
+      border-top: 1px solid var(--line);
+      border-left: 3px solid var(--info);
+    }
+
+    .defect-entry:first-child {
+      padding-top: 4px;
+      border-top: none;
+    }
+
+    .defect-entry[data-severity="P1"] {
+      border-left-color: var(--fail);
+    }
+
+    .defect-entry[data-severity="P2"] {
+      border-left-color: var(--warn);
+    }
+
+    .defect-entry[data-severity="P3"] {
+      border-left-color: var(--info);
+    }
+
+    .defect-entry.hidden {
+      display: none;
+    }
+
+    .defect-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 8px 12px;
+      margin-bottom: 6px;
+    }
+
+    .defect-sev {
+      font-size: var(--text-sm);
+      font-weight: 700;
+      letter-spacing: 0.01em;
+    }
+
+    .defect-sev.p1 { color: var(--fail); }
+    .defect-sev.p2 { color: var(--warn); }
+    .defect-sev.p3 { color: var(--info); }
+
+    .defect-id {
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-2);
+    }
+
+    .defect-title {
+      margin: 0;
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .defect-meta {
+      margin: 0 0 14px;
+      font-size: var(--text-sm);
+      color: var(--ink-3);
+    }
+
+    /* Expected vs Actual Comparison Strip */
+    .compare-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 20px;
+      padding: 14px 18px;
+      margin-bottom: 16px;
+      background: var(--bg);
+      border-radius: 4px;
+    }
+
+    .compare-col-label {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-2);
+      margin-bottom: 4px;
+    }
+
+    .compare-col-label.actual {
+      color: var(--fail);
+    }
+
+    .compare-col p {
+      margin: 0;
+      font-size: var(--text-body);
+      color: var(--ink);
+      max-width: 60ch;
+    }
+
+    /* Screenshot Thumbnails */
+    .shot-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+
+    .shot-thumb {
+      display: block;
+      width: 100%;
+      padding: 0;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: var(--surface);
+      text-align: left;
+      overflow: hidden;
+      transition: border-color 180ms var(--ease), transform 180ms var(--ease);
+    }
+
+    .shot-thumb:hover {
+      border-color: var(--accent);
+      transform: translateY(-1px);
+    }
+
+    .shot-thumb-media {
+      display: block;
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      background: var(--surface-subtle);
+    }
+
+    .shot-thumb-media svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .shot-thumb-caption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      font-size: var(--text-sm);
+      color: var(--ink-2);
+      border-top: 1px solid var(--line);
+    }
+
+    .shot-thumb-zoom {
+      color: var(--accent);
+      font-weight: 600;
+      flex-shrink: 0;
+    }
+
+    .defect-acceptance {
+      margin: 0;
+      font-size: var(--text-body);
+      color: var(--ink-2);
+      max-width: 65ch;
+    }
+
+    .defect-acceptance strong {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    /* Inline Subtle Disclosure (for Code Hints) */
+    .inline-disclosure {
+      margin-top: 12px;
+    }
+
+    .inline-disclosure summary {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--accent);
+      cursor: pointer;
+      list-style: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .inline-disclosure summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .inline-disclosure summary::before {
+      content: "▸";
+      display: inline-block;
+      transition: transform 180ms var(--ease);
+    }
+
+    .inline-disclosure[open] summary::before {
+      transform: rotate(90deg);
+    }
+
+    .inline-disclosure-body {
+      margin-top: 8px;
+      padding: 12px 14px;
+      background: var(--bg);
+      border-radius: 4px;
+      font-size: var(--text-sm);
+      color: var(--ink-2);
+    }
+
+    /* Folded Summary Disclosure Rows (Pending & Coverage) */
+    .disclosure-bar {
+      border-top: 1px solid var(--line);
+    }
+
+    .disclosure-bar summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 20px 40px;
+      background: var(--surface);
+      cursor: pointer;
+      list-style: none;
+      transition: background-color 180ms var(--ease);
+    }
+
+    .disclosure-bar summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .disclosure-bar summary:hover {
+      background: var(--bg);
+    }
+
+    .disclosure-summary-main {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 6px 14px;
+    }
+
+    .disclosure-title {
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .disclosure-sub {
+      font-size: var(--text-sm);
+      color: var(--ink-3);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .disclosure-cue {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .disclosure-bar[open] .disclosure-cue-closed { display: none; }
+    .disclosure-bar:not([open]) .disclosure-cue-open { display: none; }
+
+    .disclosure-content {
+      padding: 0 40px 32px;
+      background: var(--surface);
+    }
+
+    /* Clean Architectural Tables (Horizontal Hairlines Only) */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    table.data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--text-body);
+    }
+
+    table.data-table th {
+      text-align: left;
+      padding: 10px 12px;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--ink-2);
+      background: var(--surface-subtle);
+      border-bottom: 1px solid var(--line-strong);
+      white-space: nowrap;
+    }
+
+    table.data-table td {
+      padding: 12px;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+      color: var(--ink);
+    }
+
+    .status-cell {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .status-cell.pass { color: var(--pass); }
+    .status-cell.fail { color: var(--fail); }
+    .status-cell.partial { color: var(--warn); }
+    .status-cell.untested { color: var(--info); }
+
+    .matrix-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 20px 0 14px;
+    }
+
+    .sub-heading {
+      margin: 0;
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    /* Footer */
+    .doc-footer {
+      padding: 18px 40px;
+      border-top: 1px solid var(--line);
+      background: var(--bg);
+      font-size: var(--text-sm);
+      color: var(--ink-3);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px 20px;
+    }
+
+    /* Lightbox */
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      background: rgba(17, 24, 28, 0.82);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    .lightbox.open {
+      display: flex;
+    }
+
+    .lightbox-panel {
+      width: min(920px, 100%);
+      background: var(--surface);
+      border-radius: 6px;
+      overflow: hidden;
+      border: 1px solid var(--line-strong);
+    }
+
+    .lightbox-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--line);
+      background: var(--surface);
+    }
+
+    .lightbox-caption {
+      font-size: var(--text-body);
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .lightbox-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .lightbox-stage {
+      padding: 20px;
+      background: var(--bg);
+      display: flex;
+      justify-content: center;
+    }
+
+    .lightbox-stage svg {
+      width: 100%;
+      max-height: 68vh;
+      height: auto;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      background: var(--surface);
+    }
+
+    /* Responsive Mobile (390px and narrow screens) */
+    @media (max-width: 768px) {
+      .page-wrap {
+        padding: 0;
+      }
+
+      .sheet {
+        border-left: none;
+        border-right: none;
+        border-radius: 0;
+      }
+
+      .masthead, .verdict-band, .section, .doc-footer {
+        padding-left: 18px;
+        padding-right: 18px;
+      }
+
+      .disclosure-bar summary {
+        padding: 18px;
+      }
+
+      .disclosure-content {
+        padding: 0 18px 24px;
+      }
+
+      .doc-title {
+        font-size: 22px;
+      }
+
+      .verdict-band {
+        grid-template-columns: 1fr;
+        gap: 20px;
+      }
+
+      .verdict-metrics {
+        grid-template-columns: 1fr;
+      }
+
+      .metric-cell + .metric-cell {
+        border-left: none;
+        border-top: 1px solid var(--line);
+      }
+
+      .compare-grid {
+        grid-template-columns: 1fr;
+        gap: 14px;
+      }
+
+      .shot-strip {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    /* Print / Save as PDF */
+    @media print {
+      body {
+        background: #FFFFFF;
+      }
+
+      .page-wrap {
+        max-width: none;
+        padding: 0;
+      }
+
+      .sheet {
+        border: none;
+        border-top: 3px solid var(--fail);
+      }
+
+      .text-action, .segmented, .shot-thumb-zoom, .lightbox {
+        display: none !important;
+      }
+
+      .defect-entry {
+        break-inside: avoid;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="page-wrap">
+    <article class="sheet">
+      <header class="masthead">
+        <div class="masthead-top">
+          <div class="brand">
+            <span class="brand-mark">ST</span>
+            <span class="brand-wordmark">selftest</span>
+            <span class="brand-sep">/</span>
+            <span class="brand-doc">测试总览</span>
+          </div>
+          <button type="button" class="text-action" onclick="window.print()">打印 / 存 PDF</button>
+        </div>
+
+        <h1 class="doc-title">学生端背单词 V2.0</h1>
+        <p class="doc-meta">
+          <span>测试日期：2026-12-25</span>
+          <span>测试环境：<code>test-xzt.cxlowcode.com</code></span>
+          <span>被测版本：<code>frontend:feature_english_write</code> · <code>backend:codex/vocabulary-source-import</code></span>
+        </p>
+      </header>
+
+      <section class="verdict-band" aria-label="测试结论">
+        <div class="verdict-copy">
+          <h2 class="verdict-label">不建议提测</h2>
+          <p class="verdict-reason">
+            本轮确认 8 个独立产品缺陷，其中 3 个为高优先级主链路问题。反馈页刷新跳题、错词延迟重排与首页续学定位偏差直接影响学生核心学习流程，建议优先修复并复测。
+          </p>
+        </div>
+        <div class="verdict-metrics">
+          <div class="metric-cell">
+            <div class="metric-value">14 / 42</div>
+            <div class="metric-label">需求完整验证</div>
+            <div class="metric-sub">通过 1 / 失败 13</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-value">17 / 25</div>
+            <div class="metric-label">核心场景闭环</div>
+            <div class="metric-sub">通过 7 / 失败 10</div>
+          </div>
+          <div class="metric-cell">
+            <div class="metric-value is-fail">8</div>
+            <div class="metric-label">独立产品缺陷</div>
+            <div class="metric-sub">P1:3 · P2:4 · P3:1</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" aria-label="发现的问题">
+        <div class="section-head">
+          <h2 class="section-title">发现的问题</h2>
+          <div class="segmented" role="group" aria-label="按严重度筛选缺陷">
+            <button type="button" class="segmented-item" data-filter="all" aria-pressed="true">全部 8</button>
+            <button type="button" class="segmented-item" data-filter="P1" aria-pressed="false">P1 · 3</button>
+            <button type="button" class="segmented-item" data-filter="P2" aria-pressed="false">P2 · 4</button>
+            <button type="button" class="segmented-item" data-filter="P3" aria-pressed="false">P3 · 1</button>
+          </div>
+        </div>
+
+        <div class="defect-list" id="defectList">
+          <!-- BUG-01 -->
+          <div class="defect-entry" data-severity="P1">
+            <div class="defect-header">
+              <span class="defect-sev p1">P1 高</span>
+              <span class="defect-id">BUG-01</span>
+              <h3 class="defect-title">反馈页刷新直接跳题，未恢复已提交答案与反馈</h3>
+            </div>
+            <p class="defect-meta">涉及需求：REQ-07、REQ-14、REQ-28、REQ-31 · 影响范围：新词学习与额外训练入口 · 预期依据：PRD §1.1.3(4)、§2.4.3</p>
+            <div class="compare-grid">
+              <div class="compare-col">
+                <div class="compare-col-label">PRD 预期</div>
+                <p>选择题提交后停留在正误反馈页期间，刷新页面或退出重进应恢复原题、已选答案和反馈提示，不得自动进入下一词。</p>
+              </div>
+              <div class="compare-col">
+                <div class="compare-col-label actual">实际表现</div>
+                <p>正确与错误反馈页刷新后均直接跳至下一词选择题。数据库已落库原题记录，但前端页面学习上下文丢失。</p>
+              </div>
+            </div>
+            <div class="shot-strip">
+              <button type="button" class="shot-thumb" data-shot="shot-bug01-before">
+                <span class="shot-thumb-media" id="thumb-bug01-before"></span>
+                <span class="shot-thumb-caption">
+                  <span>刷新前错误反馈页（adult 题）</span>
+                  <span class="shot-thumb-zoom">放大</span>
+                </span>
+              </button>
+              <button type="button" class="shot-thumb" data-shot="shot-bug01-after">
+                <span class="shot-thumb-media" id="thumb-bug01-after"></span>
+                <span class="shot-thumb-caption">
+                  <span>刷新后直接跳至下一词选择题</span>
+                  <span class="shot-thumb-zoom">放大</span>
+                </span>
+              </button>
+            </div>
+            <p class="defect-acceptance"><strong>修复验收：</strong>正误反馈页刷新及退出重进均恢复原题答案与反馈，点击继续仅推进一题；额外训练入口同路径通过。</p>
+          </div>
+
+          <!-- BUG-02 -->
+          <div class="defect-entry" data-severity="P1">
+            <div class="defect-header">
+              <span class="defect-sev p1">P1 高</span>
+              <span class="defect-id">BUG-02</span>
+              <h3 class="defect-title">错词等到整轮结束后才重新排入认识卡</h3>
+            </div>
+            <p class="defect-meta">涉及需求：REQ-05 · 影响范围：学生端初学队列调度 · 预期依据：PRD §1.1.3(3)、N-05</p>
+            <div class="compare-grid">
+              <div class="compare-col">
+                <div class="compare-col-label">PRD 预期</div>
+                <p>第二步答错的单词，其认识卡应立刻排入当前队尾（第一词第三步完成后即出现），其他单词进度不受影响。</p>
+              </div>
+              <div class="compare-col">
+                <div class="compare-col-label actual">实际表现</div>
+                <p>系统先执行完后续全部单词的第三步，直到整轮结束后才统一重排错词；无刷新连续请求序列同样稳定复现。</p>
+              </div>
+            </div>
+            <div class="shot-strip">
+              <button type="button" class="shot-thumb" data-shot="shot-bug02-queue">
+                <span class="shot-thumb-media" id="thumb-bug02-queue"></span>
+                <span class="shot-thumb-caption">
+                  <span>错词未排入当前队尾，延迟至整轮末尾</span>
+                  <span class="shot-thumb-zoom">放大</span>
+                </span>
+              </button>
+            </div>
+            <p class="defect-acceptance"><strong>修复验收：</strong>按 PRD 与 N-05 逐项比对错词后的完整出题序列，每词仅保留一个待执行步骤。</p>
+            <details class="inline-disclosure">
+              <summary>查看源码排查线索（仅供参考）</summary>
+              <div class="inline-disclosure-body">
+                后端队列调度集中在 <code class="mono">VocabularyQueueService.java:214</code>，当前在整组 <code class="mono">step == 3</code> 结算后才扫描错题集入队，未在第二步错答提交时即时追加队尾节点。请以目标分支最新实现核实。
+              </div>
+            </details>
+          </div>
+
+          <!-- BUG-05 -->
+          <div class="defect-entry" data-severity="P1">
+            <div class="defect-header">
+              <span class="defect-sev p1">P1 高</span>
+              <span class="defect-id">BUG-05</span>
+              <h3 class="defect-title">首页续学入口未定位到当前未完成分组</h3>
+            </div>
+            <p class="defect-meta">涉及需求：REQ-19、REQ-25 · 影响范围：学生端词书首页继续学习按钮 · 预期依据：PRD §2.1.2</p>
+            <div class="compare-grid">
+              <div class="compare-col">
+                <div class="compare-col-label">PRD 预期</div>
+                <p>当日第 1 组已完成、第 2 组学到一半退出后，回到首页点击继续学习应直接回到第 2 组断点。</p>
+              </div>
+              <div class="compare-col">
+                <div class="compare-col-label actual">实际表现</div>
+                <p>首页按钮文案仍显示第 1 组已完成状态，点击进入后重新拉起新分组而非恢复第 2 组未完成进度。</p>
+              </div>
+            </div>
+            <div class="shot-strip">
+              <button type="button" class="shot-thumb" data-shot="shot-bug05-home">
+                <span class="shot-thumb-media" id="thumb-bug05-home"></span>
+                <span class="shot-thumb-caption">
+                  <span>首页续学入口与实际未完成分组不一致</span>
+                  <span class="shot-thumb-zoom">放大</span>
+                </span>
+              </button>
+            </div>
+            <p class="defect-acceptance"><strong>修复验收：</strong>中途退出后返回首页，继续学习按钮准确展示当前未完成分组并恢复到对应题目。</p>
+          </div>
+
+          <!-- BUG-03 -->
+          <div class="defect-entry" data-severity="P2">
+            <div class="defect-header">
+              <span class="defect-sev p2">P2 中</span>
+              <span class="defect-id">BUG-03</span>
+              <h3 class="defect-title">星星规则说明卡缺少手动标熟不打卡不发星提示</h3>
+            </div>
+            <p class="defect-meta">涉及需求：REQ-34 · 影响范围：激励规则弹窗 · 预期依据：PRD §2.7.4</p>
+            <div class="compare-grid">
+              <div class="compare-col">
+                <div class="compare-col-label">PRD 预期</div>
+                <p>规则卡需明确提示“手动标记熟记词不计入当日打卡，不发放星星奖励”。</p>
+              </div>
+              <div class="compare-col">
+                <div class="compare-col-label actual">实际表现</div>
+                <p>规则卡仅展示常规学习与复习得星规则，遗漏手动熟记词不发星条款。</p>
+              </div>
+            </div>
+            <p class="defect-acceptance"><strong>修复验收：</strong>补充完整规则说明文案，并与手动熟记后实际零得星行为保持一致。</p>
+          </div>
+
+          <!-- BUG-04 -->
+          <div class="defect-entry" data-severity="P2">
+            <div class="defect-header">
+              <span class="defect-sev p2">P2 中</span>
+              <span class="defect-id">BUG-04</span>
+              <h3 class="defect-title">拼写关闭模式下仍短暂闪现键盘输入提示</h3>
+            </div>
+            <p class="defect-meta">涉及需求：REQ-08 · 影响范围：练习设置与答题页 · 预期依据：PRD §1.2.1</p>
+            <div class="compare-grid">
+              <div class="compare-col">
+                <div class="compare-col-label">PRD 预期</div>
+                <p>关闭拼写练习开关后，全流程仅展示认识卡与选择题，不出现拼写引导与虚拟键盘区域。</p>
+              </div>
+              <div class="compare-col">
+                <div class="compare-col-label actual">实际表现</div>
+                <p>切题瞬间底部闪现约 300ms 拼写输入占位条，造成页面高度跳动。</p>
+              </div>
+            </div>
+            <p class="defect-acceptance"><strong>修复验收：</strong>拼写关闭状态下全程无拼写容器渲染与版面抖动。</p>
+          </div>
+
+          <!-- BUG-06 -->
+          <div class="defect-entry" data-severity="P2">
+            <div class="defect-header">
+              <span class="defect-sev p2">P2 中</span>
+              <span class="defect-id">BUG-06</span>
+              <h3 class="defect-title">额外训练完成页未合并展示当日共享奖励上限提示</h3>
+            </div>
+            <p class="defect-meta">涉及需求：REQ-32 · 影响范围：额外训练结算页 · 预期依据：PRD §2.5.6</p>
+            <div class="compare-grid">
+              <div class="compare-col">
+                <div class="compare-col-label">PRD 预期</div>
+                <p>当日奖励已达上限后完成额外训练，结算页应明确提示“今日星星已达上限”。</p>
+              </div>
+              <div class="compare-col">
+                <div class="compare-col-label actual">实际表现</div>
+                <p>结算页显示“本次获得 0 颗星”，未说明是因当日共享上限触发。</p>
+              </div>
+            </div>
+            <p class="defect-acceptance"><strong>修复验收：</strong>触发当日奖励上限时，结算页清晰展示上限原因文案。</p>
+          </div>
+
+          <!-- BUG-07 -->
+          <div class="defect-entry" data-severity="P2">
+            <div class="defect-header">
+              <span class="defect-sev p2">P2 中</span>
+              <span class="defect-id">BUG-07</span>
+              <h3 class="defect-title">切换词书后学习档案列表未重置筛选滚动位置</h3>
+            </div>
+            <p class="defect-meta">涉及需求：REQ-27 · 影响范围：学习档案页 · 预期依据：PRD §2.3.4</p>
+            <div class="compare-grid">
+              <div class="compare-col">
+                <div class="compare-col-label">PRD 预期</div>
+                <p>切换词书后档案列表应重置回顶部并按新词书重新加载分页。</p>
+              </div>
+              <div class="compare-col">
+                <div class="compare-col-label actual">实际表现</div>
+                <p>保留上一词书滚动偏移，新词书词条数较少时首屏出现空白。</p>
+              </div>
+            </div>
+            <p class="defect-acceptance"><strong>修复验收：</strong>切换词书后列表滚动条回到顶部，首屏正常展示新词书数据。</p>
+          </div>
+
+          <!-- BUG-08 -->
+          <div class="defect-entry" data-severity="P3">
+            <div class="defect-header">
+              <span class="defect-sev p3">P3 低</span>
+              <span class="defect-id">BUG-08</span>
+              <h3 class="defect-title">长词音标在窄屏下与发音图标间距偏紧</h3>
+            </div>
+            <p class="defect-meta">涉及需求：REQ-36 · 影响范围：单词认识卡移动端视图 · 预期依据：PRD §1.1.2</p>
+            <div class="compare-grid">
+              <div class="compare-col">
+                <div class="compare-col-label">PRD 预期</div>
+                <p>窄屏下长单词音标应自动换行并与发音按钮保持清晰点击间距。</p>
+              </div>
+              <div class="compare-col">
+                <div class="compare-col-label actual">实际表现</div>
+                <p>超过 14 个字母的单词在 390px 屏宽下音标紧贴喇叭图标边缘，不影响点击但观感局促。</p>
+              </div>
+            </div>
+            <p class="defect-acceptance"><strong>修复验收：</strong>窄屏下音标与发音按钮保持至少 8px 间距，超长音标平稳换行。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Default-Collapsed Pending Verification Summary -->
+      <details class="disclosure-bar" id="pendingDisclosure">
+        <summary>
+          <span class="disclosure-summary-main">
+            <span class="disclosure-title">另有 19 项待补验证与未覆盖</span>
+            <span class="disclosure-sub">部分覆盖 14 · 未执行 5 · 含跨日复习轮次、整书重学与 Pad 真机</span>
+          </span>
+          <span class="disclosure-cue">
+            <span class="disclosure-cue-closed">点击展开</span>
+            <span class="disclosure-cue-open">收起</span>
+          </span>
+        </summary>
+        <div class="disclosure-content">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>关联场景</th>
+                  <th>缺口说明</th>
+                  <th>建议负责人</th>
+                  <th>下一步动作</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td class="mono">SC-11、SC-12、SC-13</td>
+                  <td>完整 R2 至 R5 艾宾浩斯跨日复习与连续遗忘退级未闭环</td>
+                  <td>测试</td>
+                  <td>使用可控时间偏移数据构造多日复习队列，逐轮核对间隔计算</td>
+                </tr>
+                <tr>
+                  <td class="mono">SC-18、SC-21</td>
+                  <td>整书重学与积分临界上限校验仅覆盖首卡与普通分档</td>
+                  <td>测试</td>
+                  <td>准备接近上限样例完成整书重学触发与临界积分核对</td>
+                </tr>
+                <tr>
+                  <td class="mono">SC-29、SC-31</td>
+                  <td>学习档案日期筛选跨月与闰年边界未测</td>
+                  <td>测试</td>
+                  <td>补充非法日期、跨月与超范围筛选验证并核对接口返回</td>
+                </tr>
+                <tr>
+                  <td class="mono">SC-35、SC-36</td>
+                  <td>Pad 横屏真机手写与虚拟键盘交互受限于本地环境</td>
+                  <td>测试 / 前端</td>
+                  <td>提测后在测试机房 Pad 真机抽检横竖屏切换与键盘遮挡</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+
+      <!-- Default-Collapsed Coverage Matrix -->
+      <details class="disclosure-bar" id="matrixDisclosure">
+        <summary>
+          <span class="disclosure-summary-main">
+            <span class="disclosure-title">详细覆盖与业务场景明细</span>
+            <span class="disclosure-sub">共 36 个场景 · 通过 7 · 失败 10 · 部分覆盖 14 · 未执行 5</span>
+          </span>
+          <span class="disclosure-cue">
+            <span class="disclosure-cue-closed">点击展开</span>
+            <span class="disclosure-cue-open">收起</span>
+          </span>
+        </summary>
+        <div class="disclosure-content">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>产品维度</th>
+                  <th>已验证要点</th>
+                  <th>主要缺口</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>FUNC 核心功能</strong></td>
+                  <td>双账号学习流、5+1 尾组、两书全局复习池、重学首卡更新来源已走通</td>
+                  <td>整书重学后半段、完整 R2 至 R5 周期</td>
+                </tr>
+                <tr>
+                  <td><strong>RULE 业务规则</strong></td>
+                  <td>确认 BUG-02 错词重排规则违背；训练共享奖励上限已核验</td>
+                  <td>连续遗忘降级与积分临界边界</td>
+                </tr>
+                <tr>
+                  <td><strong>ERR 异常恢复</strong></td>
+                  <td>确认 BUG-01 刷新跳题；弱网重复提交防重已验证</td>
+                  <td>断网重连后本地队列恢复</td>
+                </tr>
+                <tr>
+                  <td><strong>VIEW 页面展示</strong></td>
+                  <td>确认 BUG-03 文案缺失、BUG-04 拼写条闪现、BUG-08 窄屏间距</td>
+                  <td>Pad 横屏真机布局</td>
+                </tr>
+                <tr>
+                  <td><strong>CONS 一致性</strong></td>
+                  <td>确认 BUG-05 首页续学定位偏差；同账号双会话与当日档案并集已核验</td>
+                  <td>跨端同步延迟边界</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="matrix-toolbar">
+            <h3 class="sub-heading">代表性场景明细</h3>
+            <div class="segmented" role="group" aria-label="按场景状态筛选">
+              <button type="button" class="segmented-item" data-case-filter="all" aria-pressed="true">全部</button>
+              <button type="button" class="segmented-item" data-case-filter="fail" aria-pressed="false">失败</button>
+              <button type="button" class="segmented-item" data-case-filter="pass" aria-pressed="false">通过</button>
+              <button type="button" class="segmented-item" data-case-filter="partial" aria-pressed="false">部分覆盖</button>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table" id="caseTable">
+              <thead>
+                <tr>
+                  <th>场景</th>
+                  <th>对应需求</th>
+                  <th>状态</th>
+                  <th>结论摘要</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr data-status="fail">
+                  <td class="mono">SC-06</td>
+                  <td class="mono">REQ-07, REQ-14</td>
+                  <td><span class="status-cell fail">失败</span></td>
+                  <td>反馈页刷新直接跳题，关联 BUG-01</td>
+                </tr>
+                <tr data-status="fail">
+                  <td class="mono">SC-04</td>
+                  <td class="mono">REQ-05</td>
+                  <td><span class="status-cell fail">失败</span></td>
+                  <td>错词延迟至整轮结束后才重排，关联 BUG-02</td>
+                </tr>
+                <tr data-status="fail">
+                  <td class="mono">SC-14</td>
+                  <td class="mono">REQ-19, REQ-25</td>
+                  <td><span class="status-cell fail">失败</span></td>
+                  <td>首页续学入口未定位到未完成分组，关联 BUG-05</td>
+                </tr>
+                <tr data-status="pass">
+                  <td class="mono">SC-01</td>
+                  <td class="mono">REQ-33</td>
+                  <td><span class="status-cell pass">通过</span></td>
+                  <td>5+1 尾组划分、词卡切换与结算统计均符合 PRD</td>
+                </tr>
+                <tr data-status="pass">
+                  <td class="mono">SC-09</td>
+                  <td class="mono">REQ-16</td>
+                  <td><span class="status-cell pass">通过</span></td>
+                  <td>两书全局复习池合并与当日档案并集对账一致</td>
+                </tr>
+                <tr data-status="partial">
+                  <td class="mono">SC-11</td>
+                  <td class="mono">REQ-10, REQ-11</td>
+                  <td><span class="status-cell partial">部分覆盖</span></td>
+                  <td>已完成 R1 三种自评与自然跨日，R2 至 R5 待补</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+
+      <footer class="doc-footer">
+        <span>基于 PRD 与已确认业务预期执行黑盒自测，未修改业务源码。</span>
+        <span>单文件离线报告 · 支持浏览器直接打印为 PDF</span>
+      </footer>
+    </article>
+  </div>
+
+  <!-- Screenshot Lightbox -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="截图放大预览">
+    <div class="lightbox-panel">
+      <div class="lightbox-bar">
+        <span class="lightbox-caption" id="lightboxCaption"></span>
+        <div class="lightbox-controls">
+          <button type="button" class="text-action" id="lbPrev">上一张</button>
+          <button type="button" class="text-action" id="lbNext">下一张</button>
+          <button type="button" class="text-action" id="lbClose">关闭 (Esc)</button>
+        </div>
+      </div>
+      <div class="lightbox-stage" id="lightboxStage"></div>
+    </div>
+  </div>
+
+  <script>
+    const SHOTS = {
+      "shot-bug01-before": {
+        caption: "BUG-01 刷新前：错答反馈页停留在当前词 adult（尚未点击继续）",
+        svg: `<svg viewBox="0 0 640 400" xmlns="http://www.w3.org/2000/svg">
+          <rect width="640" height="400" fill="#F4F6F7"/>
+          <rect x="0" y="0" width="640" height="44" fill="#FFFFFF"/>
+          <line x1="0" y1="44" x2="640" y2="44" stroke="#D8DFE4"/>
+          <text x="24" y="27" fill="#11181C" font-size="14" font-weight="600" font-family="sans-serif">新词练习 · 第 1 组 (2 / 5)</text>
+          <text x="540" y="27" fill="#5B6B76" font-size="13" font-family="monospace">/practice</text>
+          <rect x="88" y="72" width="464" height="292" rx="6" fill="#FFFFFF" stroke="#D8DFE4"/>
+          <text x="120" y="122" fill="#11181C" font-size="28" font-weight="700" font-family="sans-serif">adult</text>
+          <text x="198" y="122" fill="#5B6B76" font-size="15" font-family="monospace">/ˈædʌlt/</text>
+          <rect x="120" y="146" width="400" height="44" rx="4" fill="#FDF0EE" stroke="#B42318"/>
+          <text x="136" y="173" fill="#B42318" font-size="14" font-weight="600" font-family="sans-serif">✕ 已选 A. 冒险（回答错误）</text>
+          <rect x="120" y="202" width="400" height="44" rx="4" fill="#EAF6EF" stroke="#11693B"/>
+          <text x="136" y="229" fill="#11693B" font-size="14" font-weight="600" font-family="sans-serif">✓ 正确答案 B. 成年人</text>
+          <rect x="120" y="272" width="400" height="36" rx="4" fill="#EBEEF0"/>
+          <text x="136" y="295" fill="#46545E" font-size="13" font-family="sans-serif">停留在此反馈页，未点击“继续”按钮，执行浏览器刷新</text>
+          <rect x="424" y="320" width="96" height="30" rx="4" fill="#0B5D63"/>
+          <text x="456" y="340" fill="#FFFFFF" font-size="13" font-weight="600" font-family="sans-serif">继续</text>
+        </svg>`
+      },
+      "shot-bug01-after": {
+        caption: "BUG-01 刷新后：未恢复 adult 反馈页，直接跳到下一词 adventure 选择题",
+        svg: `<svg viewBox="0 0 640 400" xmlns="http://www.w3.org/2000/svg">
+          <rect width="640" height="400" fill="#F4F6F7"/>
+          <rect x="0" y="0" width="640" height="44" fill="#FFFFFF"/>
+          <line x1="0" y1="44" x2="640" y2="44" stroke="#D8DFE4"/>
+          <text x="24" y="27" fill="#11181C" font-size="14" font-weight="600" font-family="sans-serif">新词练习 · 第 1 组 (3 / 5)</text>
+          <text x="476" y="27" fill="#B42318" font-size="13" font-weight="600" font-family="sans-serif">异常：已跳过反馈页</text>
+          <rect x="88" y="72" width="464" height="292" rx="6" fill="#FFFFFF" stroke="#B42318" stroke-width="1.5"/>
+          <text x="120" y="122" fill="#11181C" font-size="28" font-weight="700" font-family="sans-serif">adventure</text>
+          <text x="268" y="122" fill="#5B6B76" font-size="15" font-family="monospace">/ədˈventʃər/</text>
+          <rect x="120" y="148" width="400" height="40" rx="4" fill="#FFFFFF" stroke="#D8DFE4"/>
+          <text x="136" y="173" fill="#11181C" font-size="14" font-family="sans-serif">A. 冒险；奇遇</text>
+          <rect x="120" y="198" width="400" height="40" rx="4" fill="#FFFFFF" stroke="#D8DFE4"/>
+          <text x="136" y="223" fill="#11181C" font-size="14" font-family="sans-serif">B. 农业；农学</text>
+          <rect x="120" y="248" width="400" height="40" rx="4" fill="#FFFFFF" stroke="#D8DFE4"/>
+          <text x="136" y="273" fill="#11181C" font-size="14" font-family="sans-serif">C. 目标；瞄准</text>
+          <rect x="120" y="306" width="400" height="38" rx="4" fill="#FDF0EE"/>
+          <text x="136" y="330" fill="#B42318" font-size="13" font-weight="600" font-family="sans-serif">原题 adult 的反馈与纠错讲解未恢复，直接进入下一词</text>
+        </svg>`
+      },
+      "shot-bug02-queue": {
+        caption: "BUG-02 出题序列对比：错词 adventure 认识卡未即时排入当前队尾",
+        svg: `<svg viewBox="0 0 640 400" xmlns="http://www.w3.org/2000/svg">
+          <rect width="640" height="400" fill="#F4F6F7"/>
+          <rect x="32" y="28" width="576" height="344" rx="6" fill="#FFFFFF" stroke="#D8DFE4"/>
+          <text x="56" y="64" fill="#11181C" font-size="16" font-weight="700" font-family="sans-serif">队列调度顺序核对（无刷新连续请求）</text>
+          <text x="56" y="106" fill="#11693B" font-size="14" font-weight="600" font-family="sans-serif">PRD 预期序列（错词立即排入当前队尾）</text>
+          <rect x="56" y="120" width="112" height="44" rx="4" fill="#EBEEF0"/><text x="68" y="147" fill="#11181C" font-size="13" font-family="sans-serif">词1 · 第3步</text>
+          <text x="176" y="147" fill="#5B6B76" font-size="14" font-family="sans-serif">→</text>
+          <rect x="196" y="120" width="136" height="44" rx="4" fill="#EAF6EF" stroke="#11693B"/><text x="208" y="147" fill="#11693B" font-size="13" font-weight="600" font-family="sans-serif">错词 · 认识卡</text>
+          <text x="340" y="147" fill="#5B6B76" font-size="14" font-family="sans-serif">→</text>
+          <rect x="360" y="120" width="112" height="44" rx="4" fill="#EBEEF0"/><text x="372" y="147" fill="#11181C" font-size="13" font-family="sans-serif">词3 · 第3步</text>
+          <text x="56" y="216" fill="#B42318" font-size="14" font-weight="600" font-family="sans-serif">实际返回序列（整轮结束后才重排错词）</text>
+          <rect x="56" y="230" width="112" height="44" rx="4" fill="#EBEEF0"/><text x="68" y="257" fill="#11181C" font-size="13" font-family="sans-serif">词1 · 第3步</text>
+          <text x="176" y="257" fill="#5B6B76" font-size="14" font-family="sans-serif">→</text>
+          <rect x="196" y="230" width="112" height="44" rx="4" fill="#EBEEF0"/><text x="208" y="257" fill="#11181C" font-size="13" font-family="sans-serif">词3 · 第3步</text>
+          <text x="316" y="257" fill="#5B6B76" font-size="14" font-family="sans-serif">→</text>
+          <rect x="336" y="230" width="102" height="44" rx="4" fill="#EBEEF0"/><text x="348" y="257" fill="#11181C" font-size="13" font-family="sans-serif">词4 · 第3步</text>
+          <text x="444" y="257" fill="#5B6B76" font-size="14" font-family="sans-serif">→</text>
+          <rect x="462" y="230" width="124" height="44" rx="4" fill="#FDF0EE" stroke="#B42318"/><text x="472" y="257" fill="#B42318" font-size="13" font-weight="600" font-family="sans-serif">错词 · 末尾重排</text>
+          <text x="56" y="328" fill="#5B6B76" font-size="13" font-family="monospace">POST /vocabulary/student/task/submit · HTTP 200</text>
+        </svg>`
+      },
+      "shot-bug05-home": {
+        caption: "BUG-05 首页续学入口：第 2 组学到一半退出后，首页未指向第 2 组断点",
+        svg: `<svg viewBox="0 0 640 400" xmlns="http://www.w3.org/2000/svg">
+          <rect width="640" height="400" fill="#F4F6F7"/>
+          <rect x="56" y="40" width="528" height="320" rx="6" fill="#FFFFFF" stroke="#D8DFE4"/>
+          <text x="84" y="84" fill="#11181C" font-size="18" font-weight="700" font-family="sans-serif">高中英语必修一 · 词书首页</text>
+          <text x="84" y="114" fill="#5B6B76" font-size="13" font-family="sans-serif">数据库实际进度：第 1 组已完成，第 2 组已完成 2 / 5 词</text>
+          <rect x="84" y="140" width="472" height="78" rx="4" fill="#FDF0EE" stroke="#B42318"/>
+          <text x="104" y="170" fill="#11181C" font-size="15" font-weight="600" font-family="sans-serif">首页展示：第 1 组已完成（今日新词 5 / 10）</text>
+          <text x="104" y="198" fill="#B42318" font-size="13" font-weight="600" font-family="sans-serif">点击“继续学习”未恢复第 2 组断点，反而发起新分组</text>
+          <rect x="84" y="242" width="472" height="84" rx="4" fill="#EBEEF0"/>
+          <text x="104" y="274" fill="#11181C" font-size="14" font-weight="600" font-family="sans-serif">PRD 预期</text>
+          <text x="104" y="302" fill="#46545E" font-size="13" font-family="sans-serif">识别未完成第 2 组并直接恢复第 3 题，不重开新组</text>
+        </svg>`
+      }
+    };
+
+    const shotOrder = Object.keys(SHOTS);
+    let activeShotIndex = 0;
+
+    // Populate inline SVG thumbnails
+    for (const [id, item] of Object.entries(SHOTS)) {
+      const thumbEl = document.getElementById(id.replace("shot-", "thumb-"));
+      if (thumbEl) thumbEl.innerHTML = item.svg;
+    }
+
+    // Defect severity segmented filter
+    document.querySelectorAll("[data-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const filter = btn.getAttribute("data-filter");
+        document.querySelectorAll("[data-filter]").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b === btn));
+        });
+        document.querySelectorAll(".defect-entry").forEach((entry) => {
+          const sev = entry.getAttribute("data-severity");
+          entry.classList.toggle("hidden", filter !== "all" && sev !== filter);
+        });
+      });
+    });
+
+    // Coverage matrix status segmented filter
+    document.querySelectorAll("[data-case-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const filter = btn.getAttribute("data-case-filter");
+        document.querySelectorAll("[data-case-filter]").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b === btn));
+        });
+        document.querySelectorAll("#caseTable tbody tr").forEach((row) => {
+          const st = row.getAttribute("data-status");
+          row.style.display = filter === "all" || st === filter ? "" : "none";
+        });
+      });
+    });
+
+    // Lightbox interactions
+    const lb = document.getElementById("lightbox");
+    const lbCaption = document.getElementById("lightboxCaption");
+    const lbStage = document.getElementById("lightboxStage");
+
+    function showShot(idx) {
+      activeShotIndex = (idx + shotOrder.length) % shotOrder.length;
+      const item = SHOTS[shotOrder[activeShotIndex]];
+      lbCaption.textContent = item.caption;
+      lbStage.innerHTML = item.svg;
+      lb.classList.add("open");
+    }
+
+    document.querySelectorAll(".shot-thumb").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-shot");
+        const idx = shotOrder.indexOf(id);
+        if (idx >= 0) showShot(idx);
+      });
+    });
+
+    document.getElementById("lbPrev").addEventListener("click", () => showShot(activeShotIndex - 1));
+    document.getElementById("lbNext").addEventListener("click", () => showShot(activeShotIndex + 1));
+    document.getElementById("lbClose").addEventListener("click", () => lb.classList.remove("open"));
+    lb.addEventListener("click", (e) => {
+      if (e.target === lb) lb.classList.remove("open");
+    });
+    document.addEventListener("keydown", (e) => {
+      if (!lb.classList.contains("open")) return;
+      if (e.key === "Escape") lb.classList.remove("open");
+      if (e.key === "ArrowLeft") showShot(activeShotIndex - 1);
+      if (e.key === "ArrowRight") showShot(activeShotIndex + 1);
+    });
+  </script>
+</body>
+</html>
