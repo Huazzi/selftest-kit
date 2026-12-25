@@ -38,7 +38,8 @@ function setup(steps: unknown[], page = "ok") {
   browser.mockImplementation((cmd, op) => {
     if (cmd === "get" && op === "url") return "https://demo.test/" + page;
     if (cmd === "get" && op === "text") return page === "blank" ? "" : "Tasks";
-    if (cmd === "get" && op === "count") return page === "ambiguous" ? "2" : "1";
+    if (cmd === "get" && op === "count") return page === "ambiguous" ? "2" : page === "missing" ? "0" : "1";
+    if (cmd === "is" && op === "visible") return page === "hidden" ? "false" : "true";
     if (cmd === "snapshot") return '- button "secret" [ref=e1]';
   });
   return { runId, runDir, configPath, execute: () => actSequence({ cwd, configPath, runId, round: "R1", role: "student",
@@ -46,11 +47,13 @@ function setup(steps: unknown[], page = "ok") {
 }
 
 const click = { action: "click", target: ".card", write: false };
-it.each(["ambiguous", "login", "blank"])("stops on %s before clicking", async page => {
+it.each(["ambiguous", "missing", "hidden", "login", "blank"])("stops on %s before clicking", async page => {
   const { execute } = setup([click, { action: "screenshot" }], page);
   const result = await execute();
   expect(result.failure?.step).toBe(1);
   expect(result.failure?.snapshot).toEqual(["button @e1"]);
+  if (page === "hidden") expect(result.failure?.expected).toBe("visible element");
+  if (page === "missing") expect(result.failure?.candidates).toBe(0);
   if (page === "ambiguous") expect(result.failure?.candidates).toBe(2);
   expect(browser.mock.calls.some(([cmd]) => cmd === "click" || cmd === "screenshot")).toBe(false);
   expect(JSON.stringify(result)).not.toContain("secret");
@@ -98,4 +101,10 @@ it("records structured browser counts only on confirmed success", async () => {
   await query("console");
   expect(JSON.parse(proof("console")).count).toBe(1);
   expect(proof("console")).not.toContain("secret");
+});
+
+it("rejects snapshot references before any action is dispatched", async () => {
+  const { execute } = setup([click, { ...click, target: "@e13" }]);
+  await expect(execute()).rejects.toThrow(/Step 2:.*CSS.*@ref/);
+  expect(browser).not.toHaveBeenCalled();
 });

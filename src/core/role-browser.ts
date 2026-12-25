@@ -621,6 +621,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
         if (opts.verb !== "press") {
           guard.candidates = Number(capture("get", "count", opts.target));
           if (guard.candidates !== 1) throw new Error("Expected exactly one matching element");
+          if (capture("is", "visible", opts.target) !== "true") throw new Error("Element is not visible");
         }
       }
       // 1. Capture network baseline before action (never clears history so `discover` stays intact)

@@ -816,7 +816,7 @@ export function buildProgram(): Command {
   // --- exec ---
   program
     .command("exec")
-    .option("--file <file>", "act-seq JSON array")
+    .option("--file <file>", "act-seq JSON array. click/fill/select require one visible CSS match. Use standalone act for @ref.")
     .option("--params <name=value>", "act-seq parameter (repeatable)", collectOption, [])
     .option("--screenshot-dir <name>", "New act-seq evidence folder name")
     .option("--request-pick <keys>", "JSON request body fields to show with --brief")

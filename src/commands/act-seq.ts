@@ -59,6 +59,9 @@ export async function actSequence(params: StepContext & {
     if ((s.expectHttp || s.allowHttpError) && !s.waitApi) fail("expected waitApi");
     if (s.action === "expectText" && !s.text) fail("expected text");
     if (act !== !!s.target || (["fill","select"].includes(s.action) !== (s.value !== undefined))) fail("invalid target/value");
+    if (interactive && s.action !== "press" && /^@/.test(s.target!)) {
+      fail("act-seq needs a unique visible CSS selector. Use standalone act for a fresh @ref.");
+    }
     const args = act ? ["act", s.action, s.target!] : ["wait-ready"];
     if (s.action === "open") {
       const url = new URL(s.target!, origin);
@@ -100,9 +103,10 @@ export async function actSequence(params: StepContext & {
     steps.push(detail);
     if (!result.entry.ok) {
       const message = result.output ?? "";
-      const reason = /Blank page|Unexpected origin or login page|Expected exactly one matching element|timed out|No network baseline|RECONCILE_REQUIRED|new API request failed|business API returned error status/.exec(message)?.[0];
-      failure = { ...detail, expected: s.expectHttp ?? (guard.candidates !== undefined && guard.candidates !== 1
-        ? "exactly one matching element" : s.text ? "visible text" : "ready page"),
+      const reason = /Blank page|Unexpected origin or login page|Expected exactly one matching element|Element is not visible|timed out|No network baseline|RECONCILE_REQUIRED|new API request failed|business API returned error status/.exec(message)?.[0];
+      failure = { ...detail, expected: guard.candidates !== undefined && guard.candidates !== 1
+        ? "exactly one matching element" : reason === "Element is not visible"
+          ? "visible element" : s.expectHttp ?? (s.text ? "visible text" : "ready page"),
         actual: reason ?? "browser command failed" };
     }
     atomicWriteFile(proof, JSON.stringify({ steps, failure }, null, 2), 0o600);
