@@ -186,6 +186,13 @@ export const StepLogEntrySchema = z.object({
   case: z.string().optional(),
   category: StepCategorySchema.optional(),
   outputBytes: z.number().int().nonnegative().optional(),
+  archive: z.object({
+    actionId: z.string(), role: z.string(), sequenceStep: z.number().int().positive().optional(),
+    scope: z.enum(["new", "request", "since", "history"]),
+    missing: z.number().int().nonnegative(),
+    reason: z.enum(["timeout", "no-baseline", "action-failed", "capture-failed"]).optional(),
+    proofs: z.array(z.object({ id: z.string(), bodyStatus: z.string(), file: z.string().optional() })),
+  }).optional(),
   operationId: z.string().min(1).optional(),
   event: z.enum(["begin", "end"]).optional(),
   driver: BrowserDriverSchema.optional(),

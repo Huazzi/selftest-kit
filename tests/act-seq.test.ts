@@ -150,3 +150,38 @@ it("archives the exact completed request before navigation, without query or hea
   expect(raw).not.toContain("secret");
   expect(JSON.parse(raw).response.list).toEqual([]);
 });
+
+it("keeps a timed-out sequence distinct from a later same-route request", async () => {
+  const {runId,runDir,configPath} = setup([{...click,waitApi:"/tasks",timeoutMs:500},click]);
+  let clicks = 0;
+  const request = {id:"1.4",url:"https://demo.test/tasks",status:200,responseBody:"{}"};
+  browser.mockImplementation((cmd,op,verb)=>{
+    if (cmd==="get") return op==="count"?"1":"https://demo.test/";
+    if (cmd==="is") return "true";
+    if (cmd==="click") clicks++;
+    if (cmd==="--json") return JSON.stringify({success:true,data:verb==="requests"
+      ? {requests:clicks>=2?[request]:[]} : request});
+  });
+  const opts = {cwd,configPath,runId,round:"R1",role:"student",saveNetwork:true};
+  const first = await actSequence({...opts,file:"flow.json"});
+  expect(first.ok).toBe(false);
+  expect(clicks).toBe(1);
+  const next = await runExecCommand({...opts,commandArgs:["agent-browser","act","click",".card","--wait-api","/tasks"]});
+  const logs = readStepLog(runDir,"R1").filter(x=>x.archive);
+  expect(logs).toHaveLength(2);
+  expect(logs[0]?.archive).toMatchObject({role:"student",sequenceStep:1,scope:"new",reason:"timeout",missing:1,proofs:[]});
+  expect(JSON.parse(readFileSync(join(runDir,first.evidence),"utf8")).steps[0].archive).toEqual(logs[0]?.archive);
+  expect(logs[1]?.archive?.proofs[0]).toMatchObject({id:"1.4",bodyStatus:"available",file:expect.stringMatching(/^network\//)});
+  expect(next.entry.archive?.actionId).not.toEqual(logs[0]?.archive?.actionId);
+  const stale = await runExecCommand({...opts,commandArgs:["agent-browser","wait-ready","--wait-api","/tasks","--after-id","gone","--timeout-ms","500"]});
+  expect(stale.entry.archive).toMatchObject({reason:"timeout",proofs:[]});
+  expect(clicks).toBe(2);
+});
+
+it("waits for a unique visible upload marker before the next interaction",async()=>{
+  const {execute}=setup([{action:"expectVisible",target:".question-2 .uploaded",timeoutMs:500},click],"hidden");
+  expect((await execute()).failure?.expected).toBe("unique visible marker");
+  expect(browser.mock.calls.some(([cmd])=>cmd==="click")).toBe(false);
+  const ready=setup([{action:"expectVisible",target:".question-2 .uploaded"},click]);
+  expect((await ready.execute()).ok).toBe(true);
+});

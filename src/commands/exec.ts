@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { NetworkProof } from "../core/role-browser.js";
 import { checkBrief, type BriefOptions } from "../core/receipt.js";
 import { existsSync } from "node:fs";
@@ -53,7 +54,7 @@ export interface ExecCommandResult {
 export function execReceipt(res: ExecCommandResult, json: boolean, role?: string) {
   if (json) return { stdout: "", stderr: JSON.stringify(res, null, 2) + "\n" };
   let stdout = res.routes ? res.routes.join("\n") + "\n" : "";
-  if (res.network) { stdout += JSON.stringify({network:res.network}) + "\n"; }
+  if (res.network) { stdout += JSON.stringify({network:res.network, archive:res.entry.archive}) + "\n"; }
   if (res.output) stdout += res.output + "\n";
   let stderr = role && res.entry.note ? res.entry.note + "\n" : "";
   if (res.pace && (res.pace.action !== "continue" || res.pace.dbRecovery)) {
@@ -89,6 +90,7 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
   note?: string;
   writeTable?: string;
   guard?: SequenceGuard;
+  sequenceStep?: number;
   commandArgs: string[];
 }): Promise<ExecCommandResult> {
   if (params.commandArgs.length === 0) {
@@ -159,7 +161,7 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
   if (params.saveNetwork && (!params.role || !["act","wait-ready"].includes(args[0]!) || !args.includes("--wait-api"))) {
     throw new CliError("--save-network requires role act/wait-ready with --wait-api",2);
   }
-  const archive = params.saveNetwork ? {dir:join(runDir,"evidence",params.round),proofs:[] as NetworkProof[]} : undefined;
+  const archive = params.saveNetwork ? {dir:join(runDir,"evidence",params.round),proofs:[] as NetworkProof[],missing:0} : undefined;
   const startedMs = Date.now();
   const outcome = params.role !== undefined
     ? await runRoleBrowser(loaded, params.cwd, runFile.runId, params.round, params.role, args, beforeWrite, brief, params.guard, archive)
@@ -197,6 +199,14 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
   }
 
   const entry: StepLogEntry = {
+    ...(archive && { archive: {
+      actionId: randomUUID(), role: params.role!, sequenceStep: params.sequenceStep,
+      scope: args[0] === "act" ? "new" : args.includes("--request-id") ? "request"
+        : args.includes("--after-id") || args.includes("--since-count") ? "since" : "history",
+      missing: archive.missing, proofs: archive.proofs,
+      reason: archive.missing ? "timeout" : archive.proofs.some(p => !p.file) ? "capture-failed"
+        : !archive.proofs.length ? (outcome.note?.includes("No network baseline") ? "no-baseline" : "action-failed") : undefined,
+    }}),
     ...context,
     ts: nowIso,
     round: params.round,

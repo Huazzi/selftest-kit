@@ -16,7 +16,7 @@ import { runExecCommand } from "./exec.js";
 
 const arg = z.string().trim().min(1).max(512).refine(s => !s.startsWith("--"));
 const step = z.object({
-  action: z.enum(["open", "click", "fill", "press", "select", "wait", "expectText", "screenshot"]),
+  action: z.enum(["open", "click", "fill", "press", "select", "wait", "expectText", "expectVisible", "screenshot"]),
   target: arg.optional(), value: z.string().optional(), text: arg.optional(),
   waitApi: arg.optional(), allowHttpError: z.boolean().optional(),
   expectHttp: z.number().int().min(100).max(599).optional(),
@@ -66,7 +66,8 @@ export async function actSequence(params: StepContext & {
     if (s.writeTable) writeSeen = true;
     if ((s.expectHttp || s.allowHttpError) && !s.waitApi) fail("expected waitApi");
     if (s.action === "expectText" && !s.text) fail("expected text");
-    if (act !== !!s.target || (["fill","select"].includes(s.action) !== (s.value !== undefined))) fail("invalid target/value");
+    if (s.action === "expectVisible" && s.target?.startsWith("@")) fail("expected a stable readiness selector");
+    if ((act || s.action === "expectVisible") !== !!s.target || (["fill","select"].includes(s.action) !== (s.value !== undefined))) fail("invalid target/value");
     if (interactive && s.action !== "press" && /^@/.test(s.target!)) {
       fail("act-seq needs a unique visible CSS selector. Use standalone act for a fresh @ref.");
     }
@@ -86,7 +87,7 @@ export async function actSequence(params: StepContext & {
       args.push("--no-snapshot");
       parseActArgs(args);
     } else parseWaitReadyArgs(args);
-    const guard: SequenceGuard = { operation: s.action, expectedHttp: s.expectHttp,
+    const guard: SequenceGuard = { operation: s.action, readySelector: s.action === "expectVisible" ? s.target : undefined, expectedHttp: s.expectHttp,
       ...(s.action === "screenshot" ? { screenshot: join(dir, (i+1) + ".png") } : {}) };
     return { s, guard, args };
   });
@@ -98,13 +99,13 @@ export async function actSequence(params: StepContext & {
   let failure;
   for (const [index, { s, args, guard }] of prepared.entries()) {
     const result = await runExecCommand({ ...params, runId: run.runId, guard, saveNetwork: !!params.saveNetwork && !!s.waitApi, writeTable: s.writeTable,
-      commandArgs: ["agent-browser", ...args] });
+      sequenceStep: index + 1, commandArgs: ["agent-browser", ...args] });
     // All identifiers stay in the ledger. Bound the inline receipt even on noisy pages.
     if (result.write) write = { ...result.write, requestIds: result.write.requestIds.slice(-4) };
     if (guard.status) statuses.push(guard.status);
     const detail = {
       step: index + 1, action: s.action, ok: result.entry.ok, durationMs: result.entry.durationMs,
-      network: result.network, http: guard.status, expectedHttp: s.expectHttp, candidates: guard.candidates,
+      archive: result.entry.archive, network: result.network, http: guard.status, expectedHttp: s.expectHttp, candidates: guard.candidates,
       screenshot: guard.screenshot && relative(runDir, guard.screenshot),
       snapshot: guard.snapshot, write: result.write ? write : undefined,
     };
@@ -114,7 +115,7 @@ export async function actSequence(params: StepContext & {
       const reason = /Blank page|Unexpected origin or login page|Expected exactly one matching element|Element is not visible|timed out|No network baseline|RECONCILE_REQUIRED|new API request failed|business API returned error status/.exec(message)?.[0];
       failure = { ...detail, expected: guard.candidates !== undefined && guard.candidates !== 1
         ? "exactly one matching element" : reason === "Element is not visible"
-          ? "visible element" : s.expectHttp ?? (s.text ? "visible text" : "ready page"),
+          ? "visible element" : s.expectHttp ?? (s.action === "expectVisible" ? "unique visible marker" : s.text ? "visible text" : "ready page"),
         actual: reason ?? "browser command failed" };
     }
     atomicWriteFile(proof, JSON.stringify({ ...provenance, steps, failure }, null, 2), 0o600);

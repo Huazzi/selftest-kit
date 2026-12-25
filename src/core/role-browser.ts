@@ -221,7 +221,7 @@ export function sliceRequestsSince(
   }
   if (options?.afterId) {
     const idx = requests.findIndex((req) => extractRequestId(req) === options.afterId);
-    if (idx >= 0) return requests.slice(idx + 1);
+    return idx >= 0 ? requests.slice(idx + 1) : [];
   }
   if (options?.sinceCount !== undefined) {
     return requests.slice(Math.min(options.sinceCount, requests.length));
@@ -416,6 +416,7 @@ function sleepSyncMs(ms: number): void {
 export type NetworkProof = { id: string; bodyStatus: string; file?: string };
 export interface SequenceGuard {
   operation: string;
+  readySelector?: string;
   screenshot?: string;
   expectedHttp?: number;
   candidates?: number;
@@ -424,7 +425,7 @@ export interface SequenceGuard {
 }
 
 export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: string, round: string, role: string, args: string[],
-  beforeWrite?: () => void, brief?: BriefOptions & { file: string }, guard?: SequenceGuard, archive?: {dir:string; proofs:NetworkProof[]}) {
+  beforeWrite?: () => void, brief?: BriefOptions & { file: string }, guard?: SequenceGuard, archive?: {dir:string; proofs:NetworkProof[]; missing:number}) {
   const cfg = loaded.config.browser.roles[role];
   if (!/^[\p{L}\p{N}_-]+$/u.test(role) || !cfg?.state_file) throw new CliError("Expected a configured role with state_file", 2);
   const state = resolvePathFromRepo(loaded.repoRoot, cfg.state_file);
@@ -446,6 +447,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
   // Never turn a capture error into a retry of a dispatched write.
   function archiveMatches(result: WaitApiEvaluation) {
     if (!archive) return;
+    archive.missing = result.missing.length;
     for (const {id,url} of [...result.matched,...result.httpErrors]) {
       if (!id || !/^[\w.:-]{1,128}$/.test(id)) {
         archive.proofs.push({id:"",bodyStatus:"capture-failed"});
@@ -628,6 +630,17 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
         throw new Error(`hit expired_indicator "${cfg.expired_indicator}"`);
       }
       checkPage();
+      if (guard?.readySelector) {
+        const deadline = Date.now() + timeoutMs;
+        while (true) {
+          const count = Number(capture("get", "count", guard.readySelector));
+          if (count > 1) throw new Error("Expected exactly one matching element");
+          if (count === 1 && capture("is", "visible", guard.readySelector) === "true") break;
+          if (Date.now() + 150 > deadline) throw new Error("timed out waiting for visible marker");
+          sleepSyncMs(150);
+        }
+        checkPage();
+      }
       if (guard?.screenshot) capture("screenshot", guard.screenshot);
       const details = [
         matchedApiSummary ? `matched API [${matchedApiSummary}]` : "",
@@ -688,7 +701,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
         }
       }
 
-      if ((beforeWrite || (guard && opts.waitApis.length)) && !baselineReady) throw new Error("No network baseline; write not dispatched");
+      if ((beforeWrite || archive || (guard && opts.waitApis.length)) && !baselineReady) throw new Error("No network baseline; write not dispatched");
       beforeWrite?.();
       // 2. Execute the user action
       if (opts.verb === "fill" || opts.verb === "select") {
