@@ -98,6 +98,7 @@ describe("R3 upgrades: failedReqs, resume segments, charter lint, wait-api, and 
       passedReqs: "REQ-03",
       failedReqs: "REQ-01, REQ-02",
       summary: "收藏夹缺视频入口",
+      reason: "缺视频", owner: "测试", next: "重新检查收藏夹入口", done: "显示视频",
       evidence: ["收藏夹缺陷=evidence/R1/sc02.png"],
     });
 
@@ -129,6 +130,18 @@ describe("R3 upgrades: failedReqs, resume segments, charter lint, wait-api, and 
     });
     const sc02Row = parsedFromMd.rows.find((r) => r.caseId === "SC-02");
     expect(sc02Row?.failedReqs).toEqual(["REQ-01", "REQ-02"]);
+
+    expect(reviewed.reqCoverage?.warnings).toEqual([]);
+    const update = { cwd, runId: started.runId, round: "R1", id: "SC-02",
+      status: "通过", verifiedReqs: "REQ-02,REQ-03", summary: "补测通过",
+      evidence: ["复核=evidence/R1/sc02.png"] };
+    const fixed = runRecordCaseCommand(update);
+    expect(fixed.reqCoverage?.warnings).toEqual([expect.stringMatching(/REQ-02.*SC-02.*SC-01/)]);
+    expect(fixed.reqCoverage?.verified?.passedIds).toContain("REQ-02");
+    expect(fixed.item.followUp).toBeDefined();
+    const report = reportRenderCommand(update);
+    expect(report.reportMarkdown).toContain("覆盖复核");
+    expect(report.reportMarkdown).not.toContain(fixed.item.followUp!.next);
 
     // Sanity check: marking a case "通过" while attaching failedReqs triggers an annotation issue
     runRecordCaseCommand({

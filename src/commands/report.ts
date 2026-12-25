@@ -625,6 +625,7 @@ export function reportRenderCommand(params: {
       (chk) => chk.status === "pending" || chk.status === "blocked",
     );
     const requiresFollowUp = ["部分覆盖", "阻塞", "未执行", "待确认"].includes(c.status);
+    if (c.status === "通过" && !openChecks.length) continue;
     if (!requiresFollowUp && !c.followUp && openChecks.length === 0) continue;
     if (c.followUp) {
       rawFollowUpRows.push([
@@ -695,6 +696,7 @@ export function reportRenderCommand(params: {
       ].join("\n"),
     ),
     `- **需求点覆盖**：${reqSummaryDetail}`,
+    ...(reqCov?.warnings ?? []).map(warning => "- **覆盖复核** " + warning),
     ...(review.assertionCoverage
       ? [
           `- **独立断言进度**：共 ${review.assertionCoverage.total} 条（已闭环 ${review.assertionCoverage.completed}/${review.assertionCoverage.total} = ${review.assertionCoverage.percent}%：通过 ${review.assertionCoverage.passed} / 失败 ${review.assertionCoverage.failed} / 阻塞 ${review.assertionCoverage.blocked} / 待补 ${review.assertionCoverage.pending}）`,

@@ -115,6 +115,7 @@ export function evidenceVerifyCommand(params: {
   }
 
   const assertionIssues: string[] = [];
+  if (reqCoverage) report.warnings.push(...reqCoverage.warnings);
   if (reqCoverage?.issues.length) {
     assertionIssues.push(...reqCoverage.issues);
     report.warnings.push(...reqCoverage.issues);

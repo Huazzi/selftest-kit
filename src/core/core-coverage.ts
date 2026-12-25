@@ -85,6 +85,7 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
   const rate = (count: number) => ({ count, percent: Math.round(1000 * count / total) / 10 });
   const passed = new Set<string>(), failed = new Set<string>(), partial = new Set<string>(), seen = new Set<string>();
   // Track cross-scenario pending/blocked assertions bound to a REQ so partial cross-case REQs aren't falsely marked full
+  const sources = new Map<string, { complete: string[]; partial: string[] }>();
   const reqHasOpenChecks = new Set<string>();
   const issues: string[] = [];
   const annotated = rows.some(
@@ -127,6 +128,11 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
     } else if (claims.some(req => !mapped.includes(req)) || overlap) {
       issues.push(id + " 的 REQ 标注与清单不符或完整/失败/部分重复");
     } else {
+      for (const req of [...complete, ...some]) {
+        const source = sources.get(req) ?? { complete: [], partial: [] };
+        (complete.includes(req) ? source.complete : source.partial).push(id);
+        sources.set(req, source);
+      }
       complete.forEach(req => passed.add(req));
       bad.forEach(req => failed.add(req));
       some.forEach(req => partial.add(req));
@@ -145,6 +151,13 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
     passed.delete(req);
     partial.delete(req);
   });
+  // A second case may have completed the same assertion. Flag ambiguity without
+  // changing the verdict unless a bound open check or a failure proves otherwise.
+  const warnings = [...passed].filter(req => partial.has(req)).map(req => {
+    const source = sources.get(req)!;
+    return req + " 跨场景标注冲突（完整 " + source.complete.join("、") +
+      "，部分 " + source.partial.join("、") + "），当前按完整统计，请核对是否已补齐并绑定未决断言。";
+  });
   passed.forEach(req => partial.delete(req));
   const full = [...passed, ...failed];
   const validVerified = annotated
@@ -161,6 +174,7 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
     corePlanned: charter.plan ? rate(charter.plan.coreReqs.length) : null,
     verified: annotated && !issues.length ? validVerified : null,
     validVerified,
+    warnings,
     issues,
   };
 }
