@@ -10,6 +10,8 @@ import { appendStepLog } from "../core/step-log.js";
 import { stepContext, type StepContext } from "../core/timing.js";
 import { atomicWriteFile } from "../utils/fs.js";
 import { CliError, formatResult } from "../utils/output.js";
+import { recipe, transition } from "../core/assets.js";
+import { flowHash } from "./assets.js";
 import { runExecCommand } from "./exec.js";
 
 const arg = z.string().trim().min(1).max(512).refine(s => !s.startsWith("--"));
@@ -24,7 +26,7 @@ const step = z.object({
 
 export async function actSequence(params: StepContext & {
   cwd: string; workspaceRoot?: string; configPath?: string; runId: string; round: string;
-  file: string; role: string; params?: string[]; screenshotDir?: string; json?: boolean;
+  file?: string; asset?: string; role: string; params?: string[]; screenshotDir?: string; json?: boolean;
 }) {
   const loaded = loadConfig(params.cwd, params);
   const runDir = findRunDir(join(loaded.workspaceRoot, "runs"), params.runId);
@@ -33,7 +35,12 @@ export async function actSequence(params: StepContext & {
       !params.role || !loaded.config.env.frontend_base_url) throw new CliError("Expected open round, --role and frontend URL", 2);
   const origin = new URL(loaded.config.env.frontend_base_url);
   const values = flowParams(params.params);
-  const raw = JSON.parse(readFileSync(resolve(params.cwd, params.file), "utf8"));
+  if (!!params.file === !!params.asset) throw new CliError("Expected --file or --asset",2);
+  const asset = params.asset ? recipe(loaded,"flow",params.asset) : undefined;
+  if (asset && !asset.meta.roles.includes(params.role)) throw new CliError("Unexpected role for flow",2);
+  const raw = asset ? asset.content : JSON.parse(readFileSync(resolve(params.cwd, params.file!), "utf8"));
+  const capture = loaded.config.execution?.assets;
+  const provenance = asset || capture?.enabled && capture.capture ? {inputHash:flowHash(raw), role:params.role} : {};
   const plan = z.array(step).min(1).safeParse(expandFlow(raw, (kind, key) => kind === "param" ? values.get(key) : undefined));
   if (!plan.success) throw new CliError("Invalid act-seq field: " + plan.error.issues[0]!.path.join("."), 2);
   const root = join(runDir, "evidence", params.round);
@@ -109,11 +116,14 @@ export async function actSequence(params: StepContext & {
           ? "visible element" : s.expectHttp ?? (s.text ? "visible text" : "ready page"),
         actual: reason ?? "browser command failed" };
     }
-    atomicWriteFile(proof, JSON.stringify({ steps, failure }, null, 2), 0o600);
+    atomicWriteFile(proof, JSON.stringify({ ...provenance, steps, failure }, null, 2), 0o600);
     if (failure) break;
   }
   const result = { ok: !failure, completed: steps.length - Number(!!failure), total: prepared.length,
     http: statuses.slice(-12), evidence: relative(runDir, proof), write, failure };
+  if (asset && (result.ok && !write || failure?.candidates === 0)) {
+    transition(loaded.workspaceRoot,runDir,params.round,asset,result.ok?"verified":"contract",relative(root,proof));
+  }
   if (loaded.config.execution?.metrics?.detailed_timing) {
     appendStepLog(runDir, { ...stepContext(params, "ui"), ts: new Date().toISOString(), round: params.round,
       kind: "cmd", phase: "exec", action: "act-seq", ok: result.ok, retry: false, durationMs: 0,

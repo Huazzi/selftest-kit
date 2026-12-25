@@ -1,3 +1,5 @@
+import { enabled, guardText, recipe, transition } from "../core/assets.js";
+import { batchDraftPath } from "./assets.js";
 import { createHash } from "node:crypto";
 import { expandFlow, flowParams } from "../core/flow-params.js";
 import { atomicWriteFile } from "../utils/fs.js";
@@ -41,7 +43,7 @@ const planSchema = z.array(z.object({
 }).strict()).min(1);
 
 export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParams, "json" | "cwd" | "configPath" | "workspaceRoot" | "fetchImpl"> & {
-  runId: string; round: string; role?: string; file: string; resume?: boolean; params?: string[];
+  runId: string; round: string; role?: string; file?: string; asset?: string; label?: string; resume?: boolean; params?: string[];
 }) {
   const loaded = loadConfig(params.cwd, params);
   const runDir = findRunDir(join(loaded.workspaceRoot, "runs"), params.runId);
@@ -50,12 +52,25 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
   if (!loaded.config.env.api_base_url) {
     throw new CliError("Batch needs a configured api_base_url and role", 2);
   }
+  if (!!params.file === !!params.asset || params.asset && params.label) throw new CliError("Expected --file [--label] or --asset",2);
+  const asset = params.asset ? recipe(loaded,"fixture",params.asset) : undefined;
+  if (params.label) enabled(loaded,true);
+  const draft = params.label && batchDraftPath(loaded.workspaceRoot,run.runId,params.round,params.label);
+  if (draft && existsSync(draft)) throw new CliError("Duplicate batch capture label",2);
   let input: unknown;
-  try { input = JSON.parse(readFileSync(resolve(params.cwd, params.file), "utf8")); }
+  try { input = asset ? asset.content : JSON.parse(readFileSync(resolve(params.cwd, params.file!), "utf8")); }
   catch { throw new CliError("Cannot read batch JSON file", 2); }
   const parsed = planSchema.safeParse(input);
   if (!parsed.success) throw new CliError("Invalid batch field at " + parsed.error.issues[0]!.path.join("."), 2);
-  const values = flowParams(params.params);
+  const values = new Map<string,unknown>(flowParams(params.params));
+  for (const [key,type] of Object.entries(asset?.meta.params ?? {})) {
+    if (!values.has(key)) throw new CliError("Missing parameter: "+key,2);
+    if (type==="json") {
+      try { values.set(key, JSON.parse(String(values.get(key)))); }
+      catch { throw new CliError("Expected JSON parameter: "+key,2); }
+    }
+  }
+  const template = draft ? batchTemplate(parsed.data,params.role,run.records.map(r=>r.id)) : undefined;
   const labels = new Set<string>();
   const initial = loadRoundVars(loaded.workspaceRoot, run.runId, params.round);
   let known = { ...initial };
@@ -111,9 +126,10 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
     refs.set(item.label, new Set());
   }
   known = initial;
-  const { testCase: batchCase, ...request } = params;
+  const { testCase: batchCase, label: _label, ...request } = params;
   const results = [];
   let stoppedAt: string | undefined;
+  let missingRoute = false;
   for (const item of parsed.data) {
     const { label } = item;
     const saved = journals.get(label);
@@ -184,6 +200,11 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
       states: journal.states, entry: journal.entry,
       status: ok ? "OK" : writing && !result.ledger?.registered ? "RECONCILE_REQUIRED" : "STOP" });
     if (!ok) {
+      // Resource-level 404 and business errors do not establish endpoint drift.
+      const payload = result.responseBody;
+      const business = payload && typeof payload === "object" && ("code" in payload || "success" in payload);
+      missingRoute = !result.sessionExpired && !business && !item.path.includes("{{") &&
+        (result.httpStatus===404 || result.httpStatus===405);
       stoppedAt = label;
       break;
     }
@@ -191,6 +212,14 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
     Object.assign(known, loadRoundVars(loaded.workspaceRoot, run.runId, params.round));
   }
   const result = { ok: !stoppedAt, results, ...(stoppedAt ? { stoppedAt } : {}) };
+  const proven = result.ok && results.every(r=>r.status==="OK" && r.evidencePath && existsSync(r.evidencePath));
+  if (draft && template && proven) {
+    const ids = Object.fromEntries(results.map(r=>[r.label,r.ledger?.id]));
+    atomicWriteFile(draft,JSON.stringify({...template,ids}),0o600);
+  }
+  if (asset && (proven || missingRoute)) {
+    transition(loaded.workspaceRoot,runDir,params.round,asset,proven?"verified":"contract",results.at(-1)!.label+".json");
+  }
   if (loaded.config.execution?.metrics?.detailed_timing) {
     appendStepLog(runDir, {
       ...stepContext(params, "data"), round: params.round, ts: new Date().toISOString(),
@@ -205,4 +234,35 @@ export function formatBatchResult(r: Awaited<ReturnType<typeof apiBatchCommand>>
   return r.results.map(step =>
     [step.label, step.status, step.entry ? "entry=" + step.entry : "", step.httpStatus, step.ledger?.id ?? step.ledger?.warning, step.evidencePath].join(" ")
   ).join("\n");
+}
+
+// Retain explicit step bindings. Never infer a dependency merely from equal values.
+function batchTemplate(plan:z.infer<typeof planSchema>,fallback:string|undefined,registered:string[]) {
+  const params:Record<string,string> = Object.create(null);
+  const roles=new Set<string>();
+  const steps=plan.map(({testCase, ...item})=>{
+    const role=item.role??fallback;
+    if (!role) throw new CliError("Expected capture role",2);
+    roles.add(role);
+    guardText(JSON.stringify(item));
+    if (item.recordMarker && !item.recordMarker.includes("{{param:") ||
+        item.recordParent && !item.recordParent.includes("{{") ||
+        /\/\d+\b|\d{5}/.test(item.path) || /\d{5}/.test(item.label) || item.expectJson.some(x=>/id\s*[!=]+\s*["']?\d/i.test(x))) {
+      throw new CliError("Parameterize historical identifiers, labels and markers before capture",2);
+    }
+    const body=item.body && Object.fromEntries(Object.entries(item.body).map(([key,value])=>{
+      if (!/^[a-z_][\w-]*$/i.test(key)) throw new CliError("Expected a stable batch field name",2);
+      if (typeof value==="string" && /^\{\{(?:param|step):[\w.-]+\}\}$/.test(value)) return [key,value];
+      if (JSON.stringify(value).includes("{{")) throw new CliError("Use whole-field bindings for captured body parameters",2);
+      if (/ids?$/i.test(key) && registered.includes(String(value))) throw new CliError("Historical primary key in capture",2);
+      const name=item.label+"."+key;
+      params[name]="json";
+      return [key,"{{param:"+name+"}}"];
+    }));
+    return {...item,role,body};
+  });
+  const text=JSON.stringify(steps);
+  if (text.includes("{{var:") || /[\u4e00-\u9fff]{2,}/.test(text)) throw new CliError("Remove private variables or literal names from batch",2);
+  for (const m of text.matchAll(/\{\{param:([\w.-]+)\}\}/g)) params[m[1]!]??="string";
+  return {steps,params,roles:[...roles],touches:steps.map(s=>s.method+" "+s.path)};
 }

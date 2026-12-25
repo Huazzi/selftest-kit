@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Command } from "commander";
+import { assetCommand } from "./commands/assets.js";
 import { bootstrap } from "./commands/assets-bootstrap.js";
 import { catalog, findAssets } from "./core/assets.js";
 import { loadConfig } from "./core/config.js";
@@ -124,6 +125,18 @@ export function buildProgram(): Command {
       const g=getGlobalOpts(cmd);
       emitResult(findAssets(loadConfig(g.cwd,g).workspaceRoot,opts), rows=>rows.map(a=>[a.id,a.kind,a.status,a.note,a.lastVerified].join(" ")).join("\n"),g.json);
     });
+  for (const name of ["capture","review"]) {
+    const action = assets.command(name).requiredOption("--run <id>").requiredOption("--round <round>")
+      .requiredOption("--id <asset>").option("--evidence <path>", "File relative to evidence/<round>");
+    if (name==="capture") action.requiredOption("--kind <kind>","fixture, flow, knowledge or probe")
+      .option("--from-label <label>","Successful api batch --label").option("--file <path>")
+      .option("--note <text>").option("--role <role>");
+    else action.requiredOption("--outcome <outcome>","contract, product, or verified for knowledge/probe");
+    action.action((opts,cmd)=>{
+      const g=getGlobalOpts(cmd);
+      emitResult(assetCommand(loadConfig(g.cwd,g),opts),r=>JSON.stringify(r),g.json);
+    });
+  }
   assets.command("index").action((_opts,cmd)=>{
     const g=getGlobalOpts(cmd);
     catalog(loadConfig(g.cwd,g).workspaceRoot);
@@ -837,6 +850,7 @@ export function buildProgram(): Command {
   // --- exec ---
   program
     .command("exec")
+    .option("--asset <id>", "Run a project flow with act-seq")
     .option("--file <file>", "act-seq JSON array. click/fill/select require one visible CSS match. Use standalone act for @ref.")
     .option("--params <name=value>", "act-seq parameter (repeatable)", collectOption, [])
     .option("--screenshot-dir <name>", "New act-seq evidence folder name")
@@ -864,15 +878,16 @@ export function buildProgram(): Command {
     .action(async (cmdArgs: string[], opts, cmd) => {
       const g = getGlobalOpts(cmd);
       if (cmdArgs[0] === "act-seq") {
-        if (cmdArgs.length !== 1 || !opts.file || !opts.role || opts.writeTable || opts.brief) {
-          throw new CliError("exec act-seq requires --role and --file; declare writes in the file.", 2);
+        if (cmdArgs.length !== 1 || (!opts.file && !opts.asset) || !opts.role || opts.writeTable || opts.brief) {
+          throw new CliError("exec act-seq requires --role and --file or --asset; declare writes in the file.", 2);
         }
         const result = await actSequence({ ...g, ...stepOptions(opts), runId: opts.run, round: opts.round,
-          role: opts.role, file: opts.file, params: opts.params, screenshotDir: opts.screenshotDir });
+          role: opts.role, file: opts.file, asset: opts.asset, params: opts.params, screenshotDir: opts.screenshotDir });
         emitResult(result, v => JSON.stringify(v), g.json);
         if (!result.ok) process.exitCode = 1;
         return;
       }
+      if (opts.asset) throw new CliError("--asset requires act-seq",2);
       const res = await runExecCommand({
         ...stepOptions(opts), json: g.json,
         cwd: g.cwd,
@@ -1354,10 +1369,12 @@ export function buildProgram(): Command {
     .option("--role <role>", "Default configured role, overridable per step")
     .option("--resume", "Skip completed writes after checking journal and ledger")
     .option("--params <name=value>", "Template parameter (repeatable)", collectOption, [])
-    .requiredOption("--file <file>", "JSON array of creation or GET steps")
+    .option("--asset <id>", "Project fixture instead of --file")
+    .option("--label <label>", "Prepare batch for assets capture")
+    .option("--file <file>", "JSON array of creation or GET steps")
     .action(async (opts, cmd) => {
       const g = getGlobalOpts(cmd);
-      const result = await apiBatchCommand({ ...g, ...stepOptions(opts), runId: opts.run, round: opts.round, role: opts.role, file: opts.file, resume: opts.resume, params: opts.params });
+      const result = await apiBatchCommand({ ...g, ...stepOptions(opts), runId: opts.run, round: opts.round, role: opts.role, file: opts.file, asset: opts.asset, label: opts.label, resume: opts.resume, params: opts.params });
       emitResult(result, formatBatchResult, g.json);
       if (!result.ok) process.exitCode = 1;
     });

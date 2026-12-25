@@ -2,6 +2,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { assetCommand } from "../src/commands/assets.js";
+import { readAssets } from "../src/core/assets.js";
+import { loadConfig } from "../src/core/config.js";
 import { runExecCommand } from "../src/commands/exec.js";
 import { actSequence } from "../src/commands/act-seq.js";
 import { runStartCommand } from "../src/commands/run.js";
@@ -107,4 +110,25 @@ it("rejects snapshot references before any action is dispatched", async () => {
   const { execute } = setup([click, { ...click, target: "@e13" }]);
   await expect(execute()).rejects.toThrow(/Step 2:.*CSS.*@ref/);
   expect(browser).not.toHaveBeenCalled();
+});
+
+it("captures the exact successful input and runs it in a fresh round context",async()=>{
+  const file=join(cwd,"flow.json");
+  const {runId,configPath,execute}=setup([click,{action:"screenshot"}]);
+  const capture={kind:"flow",run:runId,round:"R1",id:"filter",file};
+  const disabled=loadConfig(cwd,{configPath});
+  expect(()=>assetCommand(disabled,capture)).toThrow(/Enable/);
+  writeFileSync(configPath,readFileSync(configPath,"utf8").replace("metrics:","assets: { enabled: true, capture: true }, metrics:"));
+  const cfg=loadConfig(cwd,{configPath});
+  expect((await execute()).ok).toBe(true);
+  expect(assetCommand(cfg,capture).status).toBe("candidate");
+  writeFileSync(file,JSON.stringify([{...click,target:"#different"}]));
+  expect(()=>assetCommand(cfg,capture)).toThrow(/matching successful/);
+  const next=runStartCommand({cwd,configPath,slug:"replay"});
+  const replay={cwd,configPath,runId:next.runId,round:"R1",asset:"filter",role:"student"};
+  expect((await actSequence(replay)).ok).toBe(true);
+  expect(readAssets(cfg.workspaceRoot)[0]?.meta.status).toBe("verified");
+  browser.mockImplementation((cmd,op)=>op==="url"?"https://demo.test":op==="count"?"0":"Tasks");
+  expect((await actSequence(replay)).ok).toBe(false);
+  expect(readAssets(cfg.workspaceRoot)[0]?.meta.status).toBe("stale");
 });
