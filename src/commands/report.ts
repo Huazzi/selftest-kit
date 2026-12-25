@@ -587,7 +587,7 @@ export function reportRenderCommand(params: {
         ]
       : []),
     "### 4.3 指标口径",
-    `- ${timingSummaryLine}`,
+    detailed ? `- 最终耗时以[主报告第 6 节](report-${params.round}.md)为准。` : `- ${timingSummaryLine}`,
     "",
   ].join("\n");
 

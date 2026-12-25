@@ -414,6 +414,8 @@ describe("High-leverage efficiency & deterministic reporting upgrades", () => {
     cleanupGenCommand(p);
     expect(loadRunFile(runDir).rounds[0]?.status).toBe("closed");
     const timed = reportRenderCommand({ ...p, write: true, force: true });
+    expect(timed.detailsMarkdown).toContain("最终耗时以[主报告第 6 节]");
+    expect(timed.detailsMarkdown).not.toContain("确认后墙钟");
     expect(timed.reportMarkdown).toContain("## 6. 耗时构成");
     expect(timed.reportMarkdown).toContain("Token（截至渲染时的桥接用量）：未知");
     writeFileSync(timed.reportPath, timed.reportMarkdown + "人工备注");
