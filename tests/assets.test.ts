@@ -202,3 +202,54 @@ it("executes the example fixture through both roles with a typed parent and a ve
   expect(loadRunFile(p.runDir).records.map(r => r.parent)).toEqual([null, "demo_class:23"]);
   expect(findAssets(root, {api:"/demo/classes"})[0]?.status).toBe("verified");
 });
+
+it("previews effective fixture roles, checks membership before publishing and resumes without replay", async () => {
+  const config = join(root,"config.yaml");
+  writeFileSync(config, readFileSync(config,"utf8").replace("teacher: {",
+    "publisher: { state_file: './selftest/auth/teacher.json' }, student: { state_file: './selftest/auth/teacher.json' }, teacher: {"));
+  const demo = JSON.parse(readFileSync("dev-plan/examples/p1b/fixtures/class.create.json","utf8"));
+  demo.steps.splice(1,0,{label:"members",method:"GET",role:"teacher",ready:"members",
+    path:"/demo/classes/{{step:room.data.id}}/members", expectHttp:200,expectJson:["code=200","data#len=2"]});
+  demo.steps[3].ready="received";
+  saveAsset(root,{kind:"fixture",meta:demo.meta,content:demo.steps});
+  const calls:string[]=[];
+  let ready=false;
+  const p={...start(), asset:"class.create", mapRole:["teacher=publisher"],params:["marker=private-marker"],
+    fetchImpl: async (url:Parameters<typeof fetch>[0])=>{
+      const path=new URL(String(url)).pathname;
+      calls.push(path);
+      return Response.json({code:200,data:path.endsWith("members")?(ready?[1,2]:[]):{id:path.endsWith("classes")?23:47}});
+    }};
+  for (const mapRole of [["teacher=student"],["teacher=unknown"],["missing=publisher"],["teacher=publisher","teacher=teacher"]]) {
+    await expect(apiBatchCommand({...p,mapRole})).rejects.toThrow(/roles|map-role/);
+  }
+  const preview=await apiBatchCommand({...p,dryRun:true});
+  expect(preview).toMatchObject({dryRun:true,preview:[
+    {role:"publisher",source:"teacher"},{ready:"members"},{role:"publisher"},{role:"student",ready:"received"},
+  ]});
+  expect(JSON.stringify(preview)).not.toContain("private-marker");
+  expect(calls).toEqual([]);
+  expect(loadRunFile(p.runDir).unregistered).toEqual([]);
+  const blocked=await apiBatchCommand(p);
+  expect(blocked).toMatchObject({ok:false,stoppedAt:"members"});
+  expect(calls).toEqual(["/demo/classes","/demo/classes/23/members"]);
+  expect(loadRunFile(p.runDir).records).toHaveLength(1);
+  await expect(apiBatchCommand({...p,resume:true,mapRole:[]})).rejects.toThrow(/changed/);
+  ready=true;
+  const resumed=await apiBatchCommand({...p,resume:true});
+  expect(resumed.ok).toBe(true);
+  expect(resumed.results[1]?.evidencePath).not.toBe(blocked.results[1]?.evidencePath);
+  expect(readFileSync(blocked.results[1]!.evidencePath!,"utf8")).toContain('"passed": false');
+  expect(calls.slice(2)).toEqual(["/demo/classes/23/members","/demo/tasks","/demo/tasks/47"]);
+  expect(loadRunFile(p.runDir).records).toHaveLength(2);
+  expect(readAssets(root)[0]?.meta.status).toBe("candidate");
+});
+
+it("rejects readiness on writes or status-only reads before dispatch",async()=>{
+  const file=join(cwd,"fixture.json");
+  for(const method of ["GET","POST"]){
+    writeFileSync(file,JSON.stringify([{label:"check",method,role:"teacher",path:"/demo",ready:"members",
+      expectHttp:200,expectJson:["code=200"]}]));
+    await expect(apiBatchCommand({...start(),file,dryRun:true})).rejects.toThrow(/Readiness/);
+  }
+});

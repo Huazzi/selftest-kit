@@ -851,7 +851,7 @@ export function buildProgram(): Command {
     .option("--source <source>", "Independent expectation source (e.g. PRD §2.1 | EXP-xxx | 待确认)")
     .option("--plan <assertions>", "Semicolon-separated assertion checklist to initialize/append as pending (e.g. '来源范围;去重;再次发布')")
     .option("--check <expr>", "Update/add an assertion result ('断言=pass|fail|pending|blocked' or 'pass:断言'; repeatable)", collectOption, [])
-    .option("--bind <text=REQs>", "Declare or correct one exact assertion binding (repeatable)", collectOption, [])
+    .option("--bind <text=REQs>", "Bind exact assertions (repeatable). Preview with --dry-run, save, then run --check separately", collectOption, [])
     .option("--dry-run", "Preview case changes without saving. Aggregate coverage remains current.")
     .option("--rebind <text>", "Replace one existing assertion’s REQs using --req (use - to clear)")
     .option("--binding-reason <reason>", "Required audit reason for --rebind")
@@ -862,7 +862,7 @@ export function buildProgram(): Command {
     .option("--partial-reqs <list>", "Comma/ideographic-comma separated partially evidenced REQ IDs")
     .option("--summary <text>", "Verified assertions and remaining gaps summary")
     .option("--evidence <label=path>", "Semantic evidence link (repeatable; e.g. '上传截图=evidence/R1/SC-01.png')", collectOption, [])
-    .option("--reason <text>", "Follow-up gap reason (for unfinished cases)")
+    .option("--reason <text>", "Follow-up gap reason. Supply --reason, --owner, --next, --done together")
     .option("--owner <text>", "Follow-up suggested owner (for unfinished cases)")
     .option("--next <text>", "Follow-up next action (for unfinished cases)")
     .option("--done <text>", "Follow-up acceptance criteria (for unfinished cases)")
@@ -1069,7 +1069,7 @@ export function buildProgram(): Command {
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .requiredOption("--table <table>", "Database table name")
-    .option("--resolve-entry <number>", "Reconcile a tracked write when registering its confirmed ID")
+    .option("--resolve-entry <number>", "Register a tracked write in the same case. For an existing ID updated across cases, review record correct --resolve-entry --reason")
     .requiredOption("--record-id <id>", "Actual primary key value")
     .requiredOption("--case <caseId>", "Test case ID (e.g. TC-01)")
     .requiredOption("--created-by <source>", "Origin (e.g. api:POST /orders or cascade)")
@@ -1491,12 +1491,14 @@ export function buildProgram(): Command {
     .option("--role <role>", "Default configured role, overridable per step")
     .option("--resume", "Skip completed writes after checking journal and ledger")
     .option("--params <name=value>", "Template parameter (repeatable)", collectOption, [])
-    .option("--asset <id>", "Project fixture instead of --file")
+    .option("--asset <id>", "Project fixture instead of --file. Omit --label")
+    .option("--map-role <from=to>", "Explicit fixture role override, repeatable. Keep distinct roles separate", collectOption, [])
+    .option("--dry-run", "Validate batch and preview effective roles, writes and readiness checks without dispatch")
     .option("--label <label>", "Prepare batch for assets capture")
     .option("--file <file>", "JSON array of creation or GET steps")
     .action(async (opts, cmd) => {
       const g = getGlobalOpts(cmd);
-      const result = await apiBatchCommand({ ...g, ...stepOptions(opts), runId: opts.run, round: opts.round, role: opts.role, file: opts.file, asset: opts.asset, label: opts.label, resume: opts.resume, params: opts.params });
+      const result = await apiBatchCommand({ ...g, ...stepOptions(opts), runId: opts.run, round: opts.round, role: opts.role, dryRun: opts.dryRun, mapRole: opts.mapRole, file: opts.file, asset: opts.asset, label: opts.label, resume: opts.resume, params: opts.params });
       emitResult(result, formatBatchResult, g.json);
       if (!result.ok) process.exitCode = 1;
     });

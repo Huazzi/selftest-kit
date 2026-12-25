@@ -361,7 +361,7 @@ export function addRecord(
     const entry = runFile.unregistered.filter(u => u.round === record.round)[resolveEntry - 1];
     if (!entry?.write || entry.resolution || entry.table !== record.table || entry.case !== record.case ||
         (duplicate && duplicate.case !== record.case)) {
-      throw new CliError("Expected an unresolved tracked write for the same round, table and case.", 2);
+      throw new CliError("Expected an unresolved tracked write for the same round, table and case. For updates to existing IDs or manual exceptions, verify the ledger and DB first, then record correct --resolve-entry with --reason. Do not replay.", 2);
     }
     entry.write.registeredId = record.id;
     entry.resolution = { at: new Date().toISOString(), reason: "Registered ID " + record.id };

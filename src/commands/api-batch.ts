@@ -1,6 +1,6 @@
 import { enabled, guardText, recipe, transition } from "../core/assets.js";
 import { batchDraftPath } from "./assets.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { expandFlow, flowParams } from "../core/flow-params.js";
 import { atomicWriteFile } from "../utils/fs.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -40,9 +40,11 @@ const planSchema = z.array(z.object({
   recordMarker: z.string().optional(),
   capture: z.array(z.string()).default([]),
   testCase: z.string().trim().min(1).optional(),
+  ready: z.string().regex(/^[a-zA-Z][\w.-]{0,63}$/).optional(),
 }).strict()).min(1);
 
 export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParams, "json" | "cwd" | "configPath" | "workspaceRoot" | "fetchImpl"> & {
+  mapRole?: string[]; dryRun?: boolean;
   runId: string; round: string; role?: string; file?: string; asset?: string; label?: string; resume?: boolean; params?: string[];
 }) {
   const batchStart = Date.now();
@@ -53,7 +55,7 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
   if (!loaded.config.env.api_base_url) {
     throw new CliError("Batch needs a configured api_base_url and role", 2);
   }
-  if (!!params.file === !!params.asset || params.asset && params.label) throw new CliError("Expected --file [--label] or --asset",2);
+  if (!!params.file === !!params.asset || params.asset && params.label) throw new CliError("Use --file [--label] to capture, or --asset without --label to replay.",2);
   const asset = params.asset ? recipe(loaded,"fixture",params.asset) : undefined;
   if (params.label) enabled(loaded,true);
   const draft = params.label && batchDraftPath(loaded.workspaceRoot,run.runId,params.round,params.label);
@@ -63,6 +65,26 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
   catch { throw new CliError("Cannot read batch JSON file", 2); }
   const parsed = planSchema.safeParse(input);
   if (!parsed.success) throw new CliError("Invalid batch field at " + parsed.error.issues[0]!.path.join("."), 2);
+  const mappings = new Map<string,string>();
+  const sources = new Set(parsed.data.map(s => s.role ?? params.role));
+  for (const spec of params.mapRole ?? []) {
+    const [from,to,...extra] = spec.split("=");
+    if (!asset || !from || !to || extra.length || mappings.has(from) || !sources.has(from) ||
+        !asset.meta.roles.includes(from) || !Object.hasOwn(loaded.config.browser.roles,to)) {
+      throw new CliError("Expected --asset and unique --map-role fixtureRole=configuredRole for a declared step role",2);
+    }
+    mappings.set(from,to);
+  }
+  const effective = (role?: string) => role && (mappings.get(role) ?? role);
+  if (mappings.size && new Set([...sources].map(effective)).size !== sources.size) {
+    throw new CliError("Cannot merge distinct fixture roles",2);
+  }
+  const preview = parsed.data.map(item => {
+    const source = item.role ?? params.role;
+    const role = effective(source);
+    if (source && mappings.has(source)) item.role = role;
+    return { label:item.label, method:item.method, source, role, table:item.recordTable, ready:item.ready };
+  });
   const values = new Map<string,unknown>(flowParams(params.params));
   for (const [key,type] of Object.entries(asset?.meta.params ?? {})) {
     if (!values.has(key)) throw new CliError("Missing parameter: "+key,2);
@@ -106,6 +128,9 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
     if (!role || !Object.hasOwn(loaded.config.browser.roles, role)) throw new CliError("Invalid role: " + item.label, 2);
     resolveRoleAuth({ loaded, role, targetUrl: new URL(loaded.config.env.api_base_url) });
     const readOnly = item.method === "GET";
+    if (item.ready && (!readOnly || !item.expectJson.some(expr => !/^(?:code|success|status)\s*[=!#]/i.test(expr)))) {
+      throw new CliError("Readiness requires GET and a business data assertion: " + item.label, 2);
+    }
     const writeFields = [item.body, item.recordTable, item.recordIdPath, item.recordParent, item.recordMarker];
     if (readOnly ? writeFields.some(v => v !== undefined) : !item.body || !item.recordTable || !item.recordIdPath) {
       throw new CliError("GET is read-only; writes require body, recordTable and recordIdPath: " + item.label, 2);
@@ -126,6 +151,7 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
     labels.add(item.label);
     refs.set(item.label, new Set());
   }
+  if (params.dryRun) return { ok:true, dryRun:true, preview, results:[] };
   known = initial;
   const { testCase: batchCase, label: _label, ...request } = params;
   const results = [];
@@ -135,7 +161,7 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
     const { label } = item;
     const saved = journals.get(label);
     const writing = item.method !== "GET";
-    if (saved && (writing || saved.done)) {
+    if (saved && (writing || (saved.done && !item.ready))) {
       const entry = run.unregistered.filter(u => u.round === params.round)[(saved.entry ?? 0) - 1];
       const id = entry?.write?.registeredId;
       if (writing && (!id || !entry?.resolution || entry.table !== item.recordTable ||
@@ -181,10 +207,12 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
       }
       persist();
     };
+    // Recheck current readiness on resume and retain the earlier evidence.
+    const savePath = item.ready && existsSync(evidence(label)) ? evidence(label + "-" + randomUUID()) : undefined;
     let result;
     try {
       result = await apiRequestCommand({
-        ...request, ...item, ...expanded, body: undefined, batchCase, role: item.role ?? params.role,
+        ...request, ...item, ...expanded, savePath, body: undefined, batchCase, role: item.role ?? params.role,
         runId: run.runId, phase: "prep", pathOrUrl: expanded.path, fixtureBody: expanded.body, onBatchEvent,
       });
     } catch (err) {
@@ -196,7 +224,7 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
     const ok = result.ok && result.capturedKeys.length === item.capture.length;
     journal.done = ok;
     persist();
-    results.push({ label, ok, httpStatus: result.httpStatus, sessionExpired: result.sessionExpired,
+    results.push({ label, ok, role:item.role ?? params.role, ready:item.ready, httpStatus: result.httpStatus, sessionExpired: result.sessionExpired,
       ledger: result.ledger, capturedKeys: result.capturedKeys, evidencePath: result.evidencePath,
       states: journal.states, entry: journal.entry,
       status: ok ? "OK" : writing && !result.ledger?.registered ? "RECONCILE_REQUIRED" : "STOP" });
@@ -218,7 +246,8 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
     const ids = Object.fromEntries(results.map(r=>[r.label,r.ledger?.id]));
     atomicWriteFile(draft,JSON.stringify({...template,ids}),0o600);
   }
-  if (asset && (proven || missingRoute)) {
+  // A different identity cannot certify or invalidate the original fixed-role recipe.
+  if (asset && !mappings.size && (proven || missingRoute)) {
     transition(loaded.workspaceRoot,runDir,params.round,asset,proven?"verified":"contract",results.at(-1)!.label+".json");
   }
   if (loaded.config.execution?.metrics?.detailed_timing) {
@@ -232,8 +261,11 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
 }
 
 export function formatBatchResult(r: Awaited<ReturnType<typeof apiBatchCommand>>): string {
+  if ("preview" in r) return r.preview.map(step =>
+    ["DRY-RUN", step.label, step.method, step.source + " -> " + step.role, step.table, step.ready].filter(Boolean).join(" ")
+  ).join("\n");
   return r.results.map(step =>
-    [step.label, step.status, step.entry ? "entry=" + step.entry : "", step.httpStatus, step.ledger?.id ?? step.ledger?.warning, step.evidencePath].join(" ")
+    [step.label, step.status, step.ready, step.entry ? "entry=" + step.entry : "", step.httpStatus, step.ledger?.id ?? step.ledger?.warning, step.evidencePath].join(" ")
   ).join("\n");
 }
 
