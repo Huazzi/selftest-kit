@@ -363,6 +363,7 @@ export function addRecord(
         (duplicate && duplicate.case !== record.case)) {
       throw new CliError("Expected an unresolved tracked write for the same round, table and case.", 2);
     }
+    entry.write.registeredId = record.id;
     entry.resolution = { at: new Date().toISOString(), reason: "Registered ID " + record.id };
   }
   if (!duplicate) runFile.records.push(record);

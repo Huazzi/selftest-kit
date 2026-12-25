@@ -36,6 +36,7 @@ import { CliError, formatResult, formatCliError } from "../utils/output.js";
 export interface ApiRequestParams extends StepContext, BriefOptions {
   json?: boolean;
   batchCase?: string;
+  onBatchEvent?: (state: "intent" | "sent" | "observed" | "registered", entry?: number, body?: unknown) => void;
   cwd: string;
   configPath?: string;
   workspaceRoot?: string;
@@ -233,7 +234,7 @@ export async function apiRequestCommand(
   }
 
   const interp = (s?: string): string | undefined =>
-    s !== undefined ? interpolateVars(s, vars) : undefined;
+    s !== undefined && !params.onBatchEvent ? interpolateVars(s, vars) : s;
 
   const method = (params.method ?? "GET").trim().toUpperCase();
   checkBrief(params, !!params.savePath || !!(runDir && params.label));
@@ -326,6 +327,7 @@ export async function apiRequestCommand(
   const writeEntry = params.recordTable
     ? beginWrite(runDir!, params.round!, params.recordTable, writeCase, `api:${method} ${targetUrl.pathname}`)
     : undefined;
+  params.onBatchEvent?.("intent", writeEntry);
   const timeoutMs = params.timeoutMs ?? 15000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -336,6 +338,7 @@ export async function apiRequestCommand(
   let res: Response;
   let rawResponseText: string;
   try {
+    params.onBatchEvent?.("sent", writeEntry);
     res = await fetchFn(targetUrl.toString(), {
       method,
       headers: requestHeaders,
@@ -385,6 +388,8 @@ export async function apiRequestCommand(
       isJson = false;
     }
   }
+
+  params.onBatchEvent?.("observed", writeEntry, rawJsonBody);
 
   // Session expiration detection (401 or 3xx redirect to login / expired_indicator)
   const locationHeader = res.headers.get("location") ?? "";
@@ -463,6 +468,7 @@ export async function apiRequestCommand(
         parent: interp(params.recordParent) ?? null,
         marker: interp(params.recordMarker) ?? null,
       }, writeEntry);
+      params.onBatchEvent?.("registered", writeEntry);
       ledger = {
         registered: true,
         table: params.recordTable,
@@ -663,7 +669,7 @@ export async function apiRequestCommand(
     ...(pace ? { pace } : {}),
   };
   if (entry && runDir) {
-    if (detailed && !params.fixtureBody) {
+    if (detailed && !params.onBatchEvent && !params.fixtureBody) {
       entry.outputBytes = Buffer.byteLength(formatResult(result, formatApiResult, !!params.json));
     }
     appendStepLog(runDir, entry);

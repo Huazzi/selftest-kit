@@ -244,6 +244,53 @@ it("preflights the entire batch, registers before sending child requests and nev
   expect(calls).toBe(3);
 });
 
+it("preflights three roles, preserves typed references, resumes only reconciled writes", async () => {
+  const cwd = setupTempProject();
+  const config = join(cwd, "selftest", "config.yaml");
+  for (const role of ["teacher_b", "student"]) {
+    writeFileSync(config, readFileSync(config, "utf8") + "    " + role + ":\n      state_file: ./selftest/auth/" + role + ".json\n");
+    const auth = join(cwd, "selftest", "auth");
+    writeFileSync(join(auth, role + ".json"), readFileSync(join(auth, "teacher_a.json"), "utf8").replace("secret_sid_val_123456", role));
+  }
+  const { runId, runDir } = runStartCommand({ cwd, slug: "flow" });
+  const file = join(cwd, "batch.json");
+  const step = { expectHttp: 200, expectJson: ["code=200"] };
+  const steps = [
+    { ...step, role: "teacher_a", label: "create", path: "/create", body: { name: "{{param:name}}" },
+      recordTable: "classes", recordIdPath: "data.id" },
+    { ...step, role: "teacher_b", label: "publish", path: "/publish", body: {
+      id: "{{step:create.data.id}}", flags: "{{step:create.data.flags}}" }, recordTable: "tasks", recordIdPath: "data.id" },
+    { ...step, role: "student", label: "check", method: "GET", path: "/task/{{step:publish.data.id}}" },
+  ];
+  writeFileSync(file, JSON.stringify(steps));
+  const calls: string[] = [];
+  const run = (resume = false, name = "demo") => apiBatchCommand({ cwd, runId, round: "R1", file, resume,
+    params: ["name=" + name], fetchImpl: async (url, init) => {
+      calls.push(new URL(String(url)).pathname);
+      if (calls.length === 1) {
+        expect(JSON.parse(String(init?.body))).toEqual({ name: "demo" });
+        return Response.json({ code: 200, data: { id: 22, flags: [true, false] } });
+      }
+      if (calls.length === 2) {
+        expect(new Headers(init?.headers).get("cookie")).toContain("teacher_b");
+        expect(JSON.parse(String(init?.body))).toEqual({ id: 22, flags: [true, false] });
+        throw new Error("response lost");
+      }
+      expect(new Headers(init?.headers).get("cookie")).toContain("student");
+      return Response.json({ code: 200 });
+    } });
+  expect((await run()).results[0]?.states).toEqual(["intent","sent","observed","registered"]);
+  expect((await run(true)).results[1]?.status).toBe("RECONCILE_REQUIRED");
+  await expect(run(true, "different")).rejects.toThrow(/changed/);
+  expect(calls).toHaveLength(2);
+  recordAddCommand({ cwd, runId, round: "R1", table: "tasks", testCase: "publish", createdBy: "verified",
+    resolveEntry: 2, recordId: "77" });
+  expect((await run(true)).ok).toBe(true);
+  expect((await run(true)).results.every(r => r.status === "SKIPPED")).toBe(true);
+  expect(calls).toEqual(["/api/v1/create", "/api/v1/publish", "/api/v1/task/77"]);
+  expect(loadRunFile(runDir).records).toHaveLength(2);
+});
+
 it("counts one batch receipt without changing evidence purpose or request counts", async () => {
   const cwd = setupTempProject();
   const config = join(cwd, "selftest", "config.yaml");

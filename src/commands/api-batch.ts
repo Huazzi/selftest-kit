@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
+import { expandFlow, flowParams } from "../core/flow-params.js";
+import { atomicWriteFile } from "../utils/fs.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { z } from "zod";
-import { evaluateAssertions, interpolateVars, loadRoundVars } from "../core/api-client.js";
+import { evaluateAssertions, getJsonPath, loadRoundVars, redactSensitiveData, resolveRoleAuth, saveRoundVars } from "../core/api-client.js";
 import { loadConfig } from "../core/config.js";
 import { findRunDir, loadRunFile } from "../core/run-store.js";
 import { stepContext, type StepContext } from "../core/timing.js";
@@ -16,7 +19,7 @@ function isSafeBatchPath(p: string): boolean {
     rawSegments.pop();
   }
   if (rawSegments.length === 0) return false;
-  const segRe = /^(?:[\w.-]+|\{\{var:[\w.-]+\}\})+$/;
+  const segRe = /^(?:[\w.-]+|\{\{(?:var|step|param):[\w.-]+\}\})+$/;
   return rawSegments.every((seg) => seg !== "." && seg !== ".." && segRe.test(seg));
 }
 
@@ -24,12 +27,13 @@ function isSafeBatchPath(p: string): boolean {
 const planSchema = z.array(z.object({
   label: z.string().regex(/^[\w-][\w.-]*$/),
   path: z.string().refine(isSafeBatchPath, "Invalid relative API path"),
-  method: z.enum(["POST", "PUT"]).default("POST"),
-  body: z.record(z.string(), z.unknown()),
+  role: z.string().min(1).optional(),
+  method: z.enum(["POST", "PUT", "GET"]).default("POST"),
+  body: z.record(z.string(), z.unknown()).optional(),
   expectHttp: z.number().int().min(200).max(299),
   expectJson: z.array(z.string().trim().min(1)).min(1),
-  recordTable: z.string().trim().min(1),
-  recordIdPath: z.string().trim().min(1),
+  recordTable: z.string().regex(/^[a-zA-Z_][a-zA-Z0-9_$.]*$/).optional(),
+  recordIdPath: z.string().trim().min(1).optional(),
   recordParent: z.string().optional(),
   recordMarker: z.string().optional(),
   capture: z.array(z.string()).default([]),
@@ -37,13 +41,13 @@ const planSchema = z.array(z.object({
 }).strict()).min(1);
 
 export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParams, "json" | "cwd" | "configPath" | "workspaceRoot" | "fetchImpl"> & {
-  runId: string; round: string; role: string; file: string;
+  runId: string; round: string; role?: string; file: string; resume?: boolean; params?: string[];
 }) {
   const loaded = loadConfig(params.cwd, params);
   const runDir = findRunDir(join(loaded.workspaceRoot, "runs"), params.runId);
   const run = loadRunFile(runDir);
   if (!run.rounds.some(r => r.round === params.round && r.status === "open")) throw new CliError("Batch needs an open round", 2);
-  if (!loaded.config.env.api_base_url || !Object.hasOwn(loaded.config.browser.roles, params.role)) {
+  if (!loaded.config.env.api_base_url) {
     throw new CliError("Batch needs a configured api_base_url and role", 2);
   }
   let input: unknown;
@@ -51,34 +55,136 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
   catch { throw new CliError("Cannot read batch JSON file", 2); }
   const parsed = planSchema.safeParse(input);
   if (!parsed.success) throw new CliError("Invalid batch field at " + parsed.error.issues[0]!.path.join("."), 2);
+  const values = flowParams(params.params);
   const labels = new Set<string>();
-  const known = loadRoundVars(loaded.workspaceRoot, run.runId, params.round);
+  const initial = loadRoundVars(loaded.workspaceRoot, run.runId, params.round);
+  let known = { ...initial };
+  const root = join(loaded.workspaceRoot, ".vars", run.runId + "-" + params.round + "-batch");
+  const journalPath = (label: string) => join(root, label + ".json");
+  const evidence = (label: string) => join(runDir, "evidence", params.round, label + ".json");
+  const fingerprint = createHash("sha256").update(JSON.stringify([
+    parsed.data, params.role, params.testCase, [...values].sort(), loaded.config.env.api_base_url,
+  ])).digest("hex");
+  type Journal = {
+    fingerprint: string; states: string[]; entry?: number; done?: boolean;
+    outputs?: Record<string, unknown>;
+  };
+  const refs = new Map<string, Set<string>>();
+  const journals = new Map<string, Journal>();
+  const outputs = new Map<string, unknown>();
+  const lookup = (validate: boolean) => (type: string, key: string): unknown => {
+    if (type === "param") return values.get(key);
+    if (type === "var") return Object.hasOwn(known, key) ? known[key] : undefined;
+    if (!validate) return outputs.get(key);
+    const label = [...labels].filter(l => key.startsWith(l + ".")).sort((a,b) => b.length - a.length)[0];
+    if (!label) throw new CliError("Undefined or forward step reference: " + key, 2);
+    refs.get(label)!.add(key.slice(label.length + 1));
+    return "placeholder";
+  };
+  const fields = (item: typeof parsed.data[number]) => ({
+    path: item.path, body: item.body, recordParent: item.recordParent, recordMarker: item.recordMarker,
+    expectJson: item.expectJson,
+  });
   for (const item of parsed.data) {
-    if (labels.has(item.label) || existsSync(join(runDir, "evidence", params.round, item.label + ".json"))) {
-      throw new CliError("Duplicate evidence label. Reconcile prior writes and submit only outstanding steps: " + item.label, 2);
+    const role = item.role ?? params.role;
+    if (!role || !Object.hasOwn(loaded.config.browser.roles, role)) throw new CliError("Invalid role: " + item.label, 2);
+    resolveRoleAuth({ loaded, role, targetUrl: new URL(loaded.config.env.api_base_url) });
+    if (item.method === "GET" ? item.body || item.recordTable || item.recordIdPath || item.recordParent || item.recordMarker
+      : !item.body || !item.recordTable || !item.recordIdPath) {
+      throw new CliError("GET is read-only; writes require body, recordTable and recordIdPath: " + item.label, 2);
     }
+    const path = journalPath(item.label);
+    if (labels.has(item.label) || (existsSync(path) ? !params.resume : existsSync(evidence(item.label)))) {
+      throw new CliError("Duplicate evidence label. Reconcile prior writes before --resume: " + item.label, 2);
+    }
+    if (existsSync(path)) {
+      const saved: Journal = JSON.parse(readFileSync(path, "utf8"));
+      if (saved.fingerprint !== fingerprint) throw new CliError("Batch plan or parameters changed; cannot resume.", 2);
+      journals.set(item.label, saved);
+    }
+    const checked = expandFlow(fields(item), lookup(true)) as ReturnType<typeof fields>;
+    evaluateAssertions({ httpStatus: 200, jsonBody: {}, expectJson: checked.expectJson });
+    if (!isSafeBatchPath(checked.path)) throw new CliError("Invalid batch path: " + item.label, 2);
+    for (const spec of parseCaptureSpecs(item.capture)) known[spec.name] = "placeholder";
     labels.add(item.label);
-    evaluateAssertions({ httpStatus: 200, jsonBody: {}, expectJson: item.expectJson });
-    interpolateVars(JSON.stringify([item.path, item.body, item.recordParent, item.recordMarker]), known);
-    for (const spec of parseCaptureSpecs(item.capture)) known[spec.name] = "";
+    refs.set(item.label, new Set());
   }
+  known = initial;
   const { testCase: batchCase, ...request } = params;
   const results = [];
   let stoppedAt: string | undefined;
   for (const item of parsed.data) {
+    const { label } = item;
+    const saved = journals.get(label);
+    const writing = item.method !== "GET";
+    if (saved && (writing || saved.done)) {
+      const entry = run.unregistered.filter(u => u.round === params.round)[(saved.entry ?? 0) - 1];
+      const id = entry?.write?.registeredId;
+      if (writing && (!id || !entry?.resolution || entry.table !== item.recordTable ||
+          !run.records.some(r => r.round === params.round && r.table === item.recordTable && r.id === id))) {
+        results.push({ label, ok: false, status: "RECONCILE_REQUIRED", entry: saved.entry });
+        stoppedAt = label;
+        break;
+      }
+      const data = { ...saved.outputs };
+      if (id && item.recordIdPath && String(data[item.recordIdPath]) !== id) {
+        data[item.recordIdPath] = id;
+      }
+      const vars: Record<string,string> = {};
+      for (const {name, path} of parseCaptureSpecs(item.capture)) {
+        const val = data[path];
+        if (val == null) throw new CliError("Missing capture; reconcile " + label + " before resuming.", 2);
+        vars[name] = typeof val === "string" ? val : JSON.stringify(val);
+      }
+      if (Object.keys(vars).length) saveRoundVars(loaded.workspaceRoot, run.runId, params.round, vars);
+      Object.assign(known, vars);
+      for (const [key,value] of Object.entries(data)) outputs.set(label + "." + key, value);
+      results.push({ label, ok: true, status: "SKIPPED", id, evidencePath: existsSync(evidence(label)) ? evidence(label) : undefined });
+      continue;
+    }
     const paused = dbRecovery(readStepLog(runDir, params.round));
-    if (paused) throw new CliError(paused.message, 1);
-    const { path, body, ...step } = item;
-    const result = await apiRequestCommand({
-      ...request, batchCase, ...step, runId: run.runId, phase: "prep", pathOrUrl: path, fixtureBody: body,
-    });
-    const { ok } = result;
-    results.push({ label: item.label, ok, httpStatus: result.httpStatus, sessionExpired: result.sessionExpired,
-      ledger: result.ledger, capturedKeys: result.capturedKeys, evidencePath: result.evidencePath });
-    if (!ok) {
-      stoppedAt = item.label;
+    if (paused && writing) throw new CliError(paused.message, 1);
+    const expanded = expandFlow(fields(item), lookup(false)) as ReturnType<typeof fields>;
+    if (typeof expanded.path !== "string" || !isSafeBatchPath(expanded.path) || expanded.path.includes("{{")) {
+      throw new CliError("Unsafe resolved API path: " + label, 2);
+    }
+    const journal: Journal = { fingerprint, states: [] };
+    const persist = () => atomicWriteFile(journalPath(label), JSON.stringify(journal), 0o600);
+    const paths = [...refs.get(label)!, ...parseCaptureSpecs(item.capture).map(c => c.path)];
+    const onBatchEvent: ApiRequestParams["onBatchEvent"] = (state, entry, body) => {
+      journal.entry = entry;
+      journal.states.push(state);
+      if (state === "observed") {
+        const clean = redactSensitiveData(body);
+        journal.outputs = Object.fromEntries(paths.map(path => [path, getJsonPath(clean, path)]));
+      }
+      persist();
+    };
+    let result;
+    try {
+      result = await apiRequestCommand({
+        ...request, ...item, ...expanded, body: undefined, batchCase, role: item.role ?? params.role,
+        runId: run.runId, phase: "prep", pathOrUrl: expanded.path, fixtureBody: expanded.body, onBatchEvent,
+      });
+    } catch (err) {
+      if (!journal.entry) throw err;
+      results.push({ label, ok: false, status: "RECONCILE_REQUIRED", entry: journal.entry });
+      stoppedAt = label;
       break;
     }
+    const ok = result.ok && result.capturedKeys.length === item.capture.length;
+    journal.done = ok;
+    persist();
+    results.push({ label, ok, httpStatus: result.httpStatus, sessionExpired: result.sessionExpired,
+      ledger: result.ledger, capturedKeys: result.capturedKeys, evidencePath: result.evidencePath,
+      states: journal.states, entry: journal.entry,
+      status: ok ? "OK" : writing && !result.ledger?.registered ? "RECONCILE_REQUIRED" : "STOP" });
+    if (!ok) {
+      stoppedAt = label;
+      break;
+    }
+    for (const [key,value] of Object.entries(journal.outputs ?? {})) outputs.set(label + "." + key, value);
+    Object.assign(known, loadRoundVars(loaded.workspaceRoot, run.runId, params.round));
   }
   const result = { ok: !stoppedAt, results, ...(stoppedAt ? { stoppedAt } : {}) };
   if (loaded.config.execution?.metrics?.detailed_timing) {
@@ -93,6 +199,6 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
 
 export function formatBatchResult(r: Awaited<ReturnType<typeof apiBatchCommand>>): string {
   return r.results.map(step =>
-    [step.label, step.ok ? "OK" : "STOP · reconcile before resuming", step.httpStatus, step.ledger?.id ?? step.ledger?.warning, step.evidencePath].join(" ")
+    [step.label, step.status, step.entry ? "entry=" + step.entry : "", step.httpStatus, step.ledger?.id ?? step.ledger?.warning, step.evidencePath].join(" ")
   ).join("\n");
 }

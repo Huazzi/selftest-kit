@@ -338,6 +338,7 @@ export const UnregisteredRecordSchema = z.object({
   hint: z.string().optional(),
   write: z.object({
     startedAt: z.string(),
+    registeredId: z.string().optional(),
     requestIds: z.array(z.string()).optional(),
   }).optional(),
   resolution: z.object({ at: z.string(), reason: z.string().trim().min(1) }).optional(),

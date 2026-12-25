@@ -1315,11 +1315,13 @@ export function buildProgram(): Command {
     .description("Create fixtures sequentially with assertions and immediate registration. Stop on the first failure")
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Open round")
-    .requiredOption("--role <role>", "Configured role")
-    .requiredOption("--file <file>", "JSON array of creation steps")
+    .option("--role <role>", "Default configured role, overridable per step")
+    .option("--resume", "Skip completed writes after checking journal and ledger")
+    .option("--params <name=value>", "Template parameter (repeatable)", collectOption, [])
+    .requiredOption("--file <file>", "JSON array of creation or GET steps")
     .action(async (opts, cmd) => {
       const g = getGlobalOpts(cmd);
-      const result = await apiBatchCommand({ ...g, ...stepOptions(opts), runId: opts.run, round: opts.round, role: opts.role, file: opts.file });
+      const result = await apiBatchCommand({ ...g, ...stepOptions(opts), runId: opts.run, round: opts.round, role: opts.role, file: opts.file, resume: opts.resume, params: opts.params });
       emitResult(result, formatBatchResult, g.json);
       if (!result.ok) process.exitCode = 1;
     });
