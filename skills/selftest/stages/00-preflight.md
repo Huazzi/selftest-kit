@@ -4,6 +4,8 @@
 
 ## 操作步骤
 
+预检 db.readiness、ui.readiness 只说明配置检查结果。仍须在当前会话确认 MCP 工具可调用、只读探针与库身份、页面路由和实时账号身份。导航超时先核对当前路由、加载状态与可见标识，不能凭超时认定登录过期。建轮后将 tool-fingerprint-Rn.json 纳入封存。每个 CLI 进程首次记录步骤时比较构建和随包 Skill 摘要，若有变化，在观察报告注明混合构建。
+
 1. 确认工作区配置存在（默认 `selftest/config.yaml`）。若不存在，提示用户先运行 `selftest init`（如无本地代码仓库测试既有旧功能，可运行 `selftest init --blackbox`）并填写 `env.frontend_base_url` / `env.api_base_url`。
    - 项目已启用 `execution.assets.enabled` 或用户要求冷启动时，按 [阶段 0b](00b-bootstrap.md) 处理。阶段 0b 的装配只读本地输入，正式预检仍按以下步骤执行。
 2. **飞书 PRD 链接前置核验（Fail-Closed）**：
