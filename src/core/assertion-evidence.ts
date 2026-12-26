@@ -117,9 +117,9 @@ export function checkEvidence(root: string, round: string, row: CoverageMatrixRo
   if (!parsed.success) return [{ ...identity, requirement: "unknown", outcome: "review", reason: "证据要求格式错误" }];
   const legacy = !check.id && !check.requirements;
   const refs = legacy ? [...check.evidence ?? [], ...row.evidenceLinks] : check.evidence ?? [];
-  const files = refs.flatMap(({ target }) => {
+  const files = refs.flatMap(({ target, label }) => {
     const file = localEvidenceFile(root, target, legacy ? undefined : round);
-    return file ? [{ target, file }] : [];
+    return file ? [{ target, label, file }] : [];
   });
   // Blocker evidence explains why the target action could not be taken. Keep
   // checking its references, but defer the target's contract until unblocked.
@@ -129,7 +129,8 @@ export function checkEvidence(root: string, round: string, row: CoverageMatrixRo
       reason: broken ? "阻塞材料存在失效引用" : "前置条件未满足，尚未核查目标断言" }];
   }
   const responses: ResponseProof[] = [];
-  let pageTarget: string | undefined;
+  const pages = new Set<string>();
+  const readbacks = new Set<string>();
   let invalidJson = false;
   for (const { file, target } of files) {
     if (legacy) continue;
@@ -138,7 +139,7 @@ export function checkEvidence(root: string, round: string, row: CoverageMatrixRo
       const data = readFileSync(file);
       const inRound = relative(root, file).startsWith(join("evidence", round) + sep);
       if (screenshot(file, data)) {
-        if (inRound) pageTarget = target;
+        if (inRound) pages.add(file);
         continue;
       }
       if (data.includes(0)) continue;
@@ -150,20 +151,40 @@ export function checkEvidence(root: string, round: string, row: CoverageMatrixRo
         try { raw = JSON.parse(content); }
         catch { if (json) invalidJson = true; }
       }
-      if (inRound && raw === undefined && /\.(?:txt|html?|md)$/i.test(file)) pageTarget = target;
+      if (inRound && raw === undefined && /\.(?:txt|html?|md)$/i.test(file)) pages.add(file);
+      const previousCount = responses.length;
       for (const entry of Array.isArray(raw) ? raw : [raw]) {
         const proof = asResponse(entry, target);
         if (proof) responses.push(proof);
       }
+      if (inRound && json && (object(raw) || Array.isArray(raw)) && previousCount === responses.length) {
+        readbacks.add(file);
+      }
     } catch { invalidJson = true; }
+  }
+
+  const selected = new Set<string>();
+  function inspectMaterial(rule: string): Finding {
+    const [kind, label] = rule.split(":");
+    const page = kind === "page";
+    const candidates = page ? pages : readbacks;
+    const name = page ? "页面" : "数据库对账";
+    const matches = files.filter(ref => candidates.has(ref.file) && (!label || ref.label === label));
+    const match = matches[0];
+    if (!match) return { outcome: "missing", reason: page ? "缺少页面截图或 DOM 快照" : "缺少本轮独立的对账 JSON" };
+    if (matches.length !== 1 || (label && refs.filter(ref => ref.label === label).length !== 1)) {
+      return { outcome: "review", reason: "多份" + name + "材料或标签重复，请按唯一标签指定所需材料" };
+    }
+    if (selected.has(match.file)) {
+      return { outcome: "review", reason: "不同观察位置引用同一文件，请分别绑定" + name + "材料" };
+    }
+    selected.add(match.file);
+    return { outcome: "ok", reason: "已绑定" + name + "材料", target: match.target };
   }
 
   function inspect(rule: string): Finding {
     if (legacy && files.length) return { outcome: "legacy", reason: "旧断言证据要求未知，未精确绑定" };
-    if (rule === "page") {
-      return pageTarget ? { outcome: "ok", reason: "已绑定页面材料", target: pageTarget }
-        : { outcome: "missing", reason: "缺少页面截图或 DOM 快照" };
-    }
+    if (rule === "page" || rule.startsWith("page:") || rule.startsWith("db:")) return inspectMaterial(rule);
     if (rule === "file" && files.length && !responses.length && !invalidJson) {
       return { outcome: "ok", reason: "已绑定本地文件", target: files[0]!.target };
     }

@@ -48,7 +48,9 @@ function auditAssertions(
         reason: items.map(item => item.requirement + " " + item.reason).join("，"),
       });
       if (missing.length) supplements.push(action(missing, "补采并绑定断言证据，写入操作不得自动重放"));
-      if (review.length) reviews.push(action(review, "核对接口契约、请求编号和提取路径"));
+      if (review.length) reviews.push(action(review, review.some(e => /^(page|db)(:|$)/.test(e.requirement))
+        ? "按角色和前后状态核对材料，用 page:标签 或 db:标签 精确绑定"
+        : "核对接口契约、请求编号和提取路径"));
       if ((missing.length || review.length) && (chk.status === "pass" || chk.status === "fail")) {
         missingEvidence.push(`${id}:${chk.text}`);
         chk.recordedStatus = chk.status;

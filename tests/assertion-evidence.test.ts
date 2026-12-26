@@ -356,3 +356,38 @@ it("keeps a single publication follow-up across blocked list checks without audi
   const verdict = runRecordCaseCommand({ ...p, checks: ["@A02=pass"] });
   expect(verdict.assertionCoverage).toMatchObject({ passed: 0, blocked: 2, pending: 2 });
 });
+
+function page(name: string) {
+  const path = "evidence/R1/" + name + ".txt";
+  writeFileSync(join(runDir, path), "页面快照");
+  return path;
+}
+
+it("refuses to choose a before or after page by order and binds distinct page and DB snapshots by label", () => {
+  const req = save({ ...missing, role: "student", path: "/tasks/42/submit" });
+  const before = page("zero"), after = page("one");
+  const db = save([{ submitted: 1 }], "readback.json");
+  const record = (rules: string, evidence: string[]) => runRecordCaseCommand({ ...p, checks: ["提交后统计更新=pass"],
+    reqs: "REQ-01", requirements: ["提交后统计更新=" + rules], evidence }).assertionCoverage!;
+  const refs = [req, "after=" + after, "落库=" + db, "before=" + before];
+  for (const input of [refs, [...refs].reverse()]) {
+    expect(record("http,page", input)).toMatchObject({ passed: 0, reviews: [{ reason: expect.stringContaining("多份页面") }] });
+  }
+  render();
+  expect(verify().gates.assertions.ok).toBe(false);
+  const rules = "http,page:before,page:after,db:落库";
+  for (const input of [refs, [...refs].reverse()]) {
+    const result = record(rules, input);
+    expect(result.passed).toBe(1);
+    expect(result.observations.map(o => o.target)).toEqual([req, before, after, db]);
+  }
+  expect(render().detailsMarkdown).toMatch(/page:after.*one.txt/);
+  expect(verify().ok).toBe(true);
+  expect(record(rules, refs.slice(0, 3)).supplements).toHaveLength(1);
+  expect(record(rules, [...refs, "after=" + before]).reviews).toHaveLength(1);
+  expect(record(rules, [req, "after=" + before, "before=" + before, "落库=" + db]).passed).toBe(0);
+  expect(record("http,db:落库", [req, "落库=" + after]).passed).toBe(0);
+  expect(record("http,db:落库", ["落库=" + req]).passed).toBe(0);
+  expect(record("http,db:前,db:后", [req, "前=" + db, "后=" + db]).passed).toBe(0);
+  expect(record("http,db:落库", [req, "落库=" + save([], "empty.json")]).passed).toBe(1);
+});

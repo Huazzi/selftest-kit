@@ -66,7 +66,7 @@ export const CASE_ASSERTION_STATUSES = [
 export type CaseAssertionStatus = (typeof CASE_ASSERTION_STATUSES)[number];
 
 // A response path is relative to the archived JSON body. "$" means the body itself.
-export const evidenceRequirement = /^(?:http|page|(?:json|array):(?:\$|[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*))$/u;
+export const evidenceRequirement = /^(?:http|page|(?:page|db):[\p{L}\p{N}_.-]+|(?:json|array):(?:\$|[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*))$/u;
 
 export const CaseAssertionSchema = z.object({
   id: z.string().regex(/^A\d+$/).optional(),
