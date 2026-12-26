@@ -7,6 +7,7 @@ import { resolveRoundDefects } from "../core/defect-store.js";
 import { decideRound } from "../core/round-decision.js";
 import { reportDecisionIssues } from "../core/report-status.js";
 import { loadConfig } from "../core/config.js";
+import { readDelivery, recordVerification } from "../core/delivery.js";
 import {
   verifyRunEvidence,
 } from "../core/evidence-verifier.js";
@@ -90,6 +91,7 @@ export function evidenceVerifyCommand(params: {
   const runsDir = join(loaded.workspaceRoot, "runs");
   const runDir = findRunDir(runsDir, params.runId);
   const started = Date.now();
+  let delivery = readDelivery(runDir, params.round, loaded.config);
   const report = verifyRunEvidence({
     runDir,
     round: params.round,
@@ -114,6 +116,7 @@ export function evidenceVerifyCommand(params: {
   });
   if (params.requireActions && round && decision) {
     const issues = reportDecisionIssues(reportText, round, decision);
+    if (delivery.charter.status === "stale" || delivery.invalidLog) issues.push(delivery.reason);
     reportIssues.push(...issues);
     report.warnings.push(...issues);
   }
@@ -218,8 +221,20 @@ export function evidenceVerifyCommand(params: {
 
   const preview = reportText ? pendingPreview(reportText) : undefined;
   if (preview) report.warnings.push("待补验证可从 " + preview.before + " 行合并到 " + preview.after + " 行，使用 --group-actions 预览。");
-  if (loaded.config.execution?.metrics?.detailed_timing && params.requireActions &&
-      !params.reportFile && !params.groupActions) {
+  const strict = params.requireActions && params.reportFile === undefined && !params.groupActions;
+  if (strict && !delivery.invalidLog) {
+    const limits: string[] = [];
+    if (delivery.charter.status !== "current") limits.push("缺少有效的清单确认");
+    if (!review.charterValid || !coreCoverage?.total || coreCoverage.unfinished.length) limits.push("核心验证不完整");
+    if (!reqCoverage?.verified || reqCoverage.verified.ids.length < reqCoverage.total) limits.push("需求验证不完整");
+    if (reqCoverage?.warnings.length) limits.push("需求归属待复核");
+    if (review.evidencedCount < matrix.counts.pass + matrix.counts.fail + matrix.counts.partial) limits.push("实测证据不完整");
+    if (matrix.rows.some(r => !["pass", "fail"].includes(r.normalizedStatus)) ||
+        (assertionCoverage && assertionCoverage.completed < assertionCoverage.total)) limits.push("仍有未闭环场景或断言");
+    if (decision?.recommendation === "pending" || decision?.recommendation === "review") limits.push("提测建议待复核");
+    delivery = recordVerification(runDir, params.round, loaded.config, delivery.revision, { ok: report.ok, limits });
+  }
+  if (loaded.config.execution?.metrics?.detailed_timing && strict) {
     try {
       if (round?.status === "open" || (round?.status === "closed" && round.deliveryTiming)) {
         // A successful strict verification seals this segment. Only a new
@@ -239,5 +254,5 @@ export function evidenceVerifyCommand(params: {
       report.warnings.push("未能记录本次核证耗时，请检查轮次与日志写入权限。");
     }
   }
-  return { ...report, gates, decision, coreCoverage, reqCoverage, assertionCoverage, groupedActions: params.groupActions ? preview : undefined };
+  return { ...report, gates, decision, delivery, coreCoverage, reqCoverage, assertionCoverage, groupedActions: params.groupActions ? preview : undefined };
 }

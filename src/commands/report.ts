@@ -18,6 +18,7 @@ import { loadConfig, resolveEffectiveRepoMode } from "../core/config.js";
 import { reportAssets } from "../core/assets.js";
 import { coverageText, reviewCore } from "../core/core-coverage.js";
 import { renderStatusBlock, syncReportStatusBlock } from "../core/report-status.js";
+import { deliveryMarker } from "../core/round-revision.js";
 import { decideRound, renderDecision, reportRecommendation } from "../core/round-decision.js";
 import {
   resolveRoundDefects,
@@ -819,6 +820,8 @@ export function reportRenderCommand(params: {
     `# 自测报告：${title} · ${params.round}`,
     "",
     renderStatusBlock(roundObj, decision),
+    deliveryMarker,
+    `> 查看当前核证与人工审核状态：\`selftest run review --run ${runFile.runId} --round ${params.round}\``,
     "",
     `> **元信息**：\`runId=${runFile.runId}\` ｜ 轮次 \`${params.round}\` ｜ 仓库模式 \`${repoMode}\` ｜ 本地工作区 \`${runFile.branch}\` (\`${roundObj.commit}\`)${
       roundObj.targetRef ? ` ｜ 目标版本 \`${roundObj.targetRef}\`` : ""

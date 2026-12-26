@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { RoundMetrics, StepCategory } from "./schemas.js";
 import { CliError } from "../utils/output.js";
 
@@ -64,9 +65,25 @@ export function timingBlock(timing: NonNullable<RoundMetrics["timing"]>, usage: 
     `- Token（截至渲染时的桥接用量）：${usage ? `${usage.totalTokens}（输入 ${usage.inputTokens}，输出 ${usage.outputTokens}）` : "未知"}`,
     `- 已测回执字节数：${outputBytes ?? "未知"}${largestOutputs.length ? "，最大 5 条如下" : ""}`,
     ...largestOutputs.map(o => `  - ${o.command} · ${o.bytes} B · ${o.ts}`),
-    "", end, "",
+    "",
   );
-  return lines.join("\n");
+  const body = lines.join("\n");
+  return [body, timingDigest(body), end, ""].join("\n");
+}
+
+function timingDigest(body: string) {
+  return "<!-- selftest:timing:sha256=" + createHash("sha256").update(body).digest("hex") + " -->";
+}
+
+// Exempt only one intact generated block. Free edits between the delimiters still change the report.
+export function stableReportText(report: string) {
+  const i = report.indexOf(start), j = report.indexOf(end);
+  if (i < 0 || j < i || i !== report.lastIndexOf(start) || j !== report.lastIndexOf(end)) return report;
+  const lines = report.slice(i, j).trimEnd().split("\n");
+  const digest = lines.pop();
+  return digest === timingDigest(lines.join("\n"))
+    ? report.slice(0, i) + start + end + report.slice(j + end.length)
+    : report;
 }
 
 export function replaceTimingBlock(report: string, block: string): string {
