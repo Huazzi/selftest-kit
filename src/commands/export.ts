@@ -289,6 +289,7 @@ export function exportOverviewCommand(params: {
   runId: string;
   round: string;
   format?: "html" | "text";
+  expectedRevision?: string;
   images?: OverviewImageMode;
   out?: string;
   dryRun?: boolean;
@@ -303,6 +304,7 @@ export function exportOverviewCommand(params: {
     runDir,
     round: params.round,
     config: loaded.config,
+    expectedRevision: params.expectedRevision,
     images: params.images ?? "defects",
   });
 
@@ -315,6 +317,7 @@ export function exportOverviewCommand(params: {
     }
     return {
       format: "text" as const,
+      delivery: result.delivery,
       dryRun: Boolean(params.dryRun),
       outPath,
       fileName: result.fileName.replace(/\.html$/i, ".txt"),
@@ -334,6 +337,7 @@ export function exportOverviewCommand(params: {
 
   return {
     format: "html" as const,
+    delivery: result.delivery,
     dryRun: Boolean(params.dryRun),
     outPath,
     fileName: result.fileName,
@@ -352,6 +356,7 @@ export function exportBugsCommand(params: {
   runId: string;
   round: string;
   bugs?: string;
+  expectedRevision?: string;
   layout?: "flat" | "split";
   out?: string;
   dryRun?: boolean;
@@ -366,6 +371,7 @@ export function exportBugsCommand(params: {
     runDir,
     round: params.round,
     config: loaded.config,
+    expectedRevision: params.expectedRevision,
     bugIds,
     layout: params.layout ?? "flat",
   });
@@ -378,6 +384,7 @@ export function exportBugsCommand(params: {
   }
 
   return {
+    delivery: result.delivery,
     dryRun: Boolean(params.dryRun),
     outPath,
     fileName: result.fileName,

@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, extname, join, relative, resolve } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { basename, extname, join, resolve } from "node:path";
 import { lintCharterMarkdown } from "./charter-linter.js";
 import { reviewCore } from "./core-coverage.js";
 import {
@@ -7,6 +7,13 @@ import {
   type DefectSeverity,
   type StoredDefect,
 } from "./defect-store.js";
+import {
+  deliveryStamp,
+  isExportableEvidence,
+  withExportDelivery,
+  type ExportDelivery,
+  type ExportRequest,
+} from "./export-delivery.js";
 import { loadRunFile } from "./run-store.js";
 import {
   cleanLocalAbsolutePaths,
@@ -15,7 +22,6 @@ import {
   type SanitizeFinding,
 } from "./sanitizer.js";
 import { decideRound, type Recommendation } from "./round-decision.js";
-import type { SelftestConfig } from "./schemas.js";
 import {
   parseStructuredReport,
   type CoverageMatrixRow,
@@ -34,6 +40,7 @@ export interface OverviewExportSafety {
 }
 
 export interface OverviewExportResult {
+  delivery: ExportDelivery;
   fileName: string;
   title: string;
   recommendation: Recommendation;
@@ -75,17 +82,6 @@ function safeFileSlug(raw: string): string {
       .replace(/^-|-$/g, "")
       .slice(0, 48) || "report"
   );
-}
-
-function isInsideRealDir(baseDir: string, targetPath: string): boolean {
-  try {
-    const baseReal = realpathSync(baseDir);
-    const targetReal = realpathSync(targetPath);
-    const rel = relative(baseReal, targetReal);
-    return rel !== "" && !rel.startsWith("..") && !rel.includes("..\\");
-  } catch {
-    return false;
-  }
 }
 
 function stripDeadLinksAndToolNoise(raw: string): string {
@@ -169,13 +165,17 @@ function statusClass(norm: CoverageMatrixRow["normalizedStatus"]): string {
   return "untested";
 }
 
-export function buildOverviewExport(params: {
-  runDir: string;
-  round: string;
-  config: SelftestConfig;
+interface OverviewExportParams extends ExportRequest {
   images?: OverviewImageMode;
   failOnSafetyError?: boolean;
-}): OverviewExportResult {
+}
+
+export function buildOverviewExport(params: OverviewExportParams): OverviewExportResult {
+  return withExportDelivery(params, delivery => renderOverviewExport(params, delivery));
+}
+
+export function renderOverviewExport(params: OverviewExportParams, delivery: ExportDelivery): OverviewExportResult {
+  const stamp = deliveryStamp(delivery);
   const runFile = loadRunFile(params.runDir);
   const roundObj = runFile.rounds.find((r) => r.round === params.round);
   if (!roundObj) {
@@ -272,8 +272,8 @@ export function buildOverviewExport(params: {
         }
         const abs = resolve(params.runDir, cleanRel);
         if (!existsSync(abs) || !statSync(abs).isFile()) continue;
-        if (!isInsideRealDir(params.runDir, abs)) {
-          blockedReasons.push(`证据路径越界：${cleanRel}`);
+        if (!isExportableEvidence(params.runDir, abs)) {
+          blockedReasons.push(`证据路径越界或指向受限文件：${cleanRel}`);
           continue;
         }
         const ext = extname(abs).toLowerCase();
@@ -522,6 +522,7 @@ export function buildOverviewExport(params: {
 
   // Assemble clean HTML without embedded images first to run text sanitizer safely
   const rawTextForSafety = [
+    stamp,
     title,
     verdict.headline,
     verdict.reason,
@@ -601,6 +602,7 @@ export function buildOverviewExport(params: {
     }
     .text-action:hover { background: var(--accent-soft); color: var(--accent-hover); }
     .doc-title { margin: 0 0 10px; font-size: 26px; font-weight: 700; line-height: 1.22; letter-spacing: -0.025em; }
+    .doc-delivery { margin: 0 0 6px; font-size: var(--text-body); color: var(--ink-2); }
     .doc-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin: 0; font-size: var(--text-sm); color: var(--ink-3); }
     .doc-meta code { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--ink-2); overflow-wrap: anywhere; }
     .verdict-band {
@@ -750,6 +752,7 @@ export function buildOverviewExport(params: {
           <button type="button" class="text-action" onclick="window.print()">打印 / 存 PDF</button>
         </div>
         <h1 class="doc-title">${escapeHtml(title)}</h1>
+        <p class="doc-delivery"><strong>${escapeHtml(stamp)}</strong></p>
         <p class="doc-meta">
           <span>测试日期：${escapeHtml(testDate)}</span>
           ${envDisplay ? `<span>测试环境：<code>${escapeHtml(envDisplay)}</code></span>` : ""}
@@ -901,6 +904,7 @@ export function buildOverviewExport(params: {
   // Concise IM / Feishu Group Summary Text
   const textLines: string[] = [
     `【测试总览】${title}（${testDate}）`,
+    stamp,
     `结论：${verdict.headline}（${verdict.reason}）`,
     reqTotal > 0
       ? `覆盖：需求完整验证 ${reqCompleted}/${reqTotal}（通过 ${reqPassed} / 失败 ${reqFailed}）${reqPartial > 0 ? `，部分验证 ${reqPartial}` : ""}；核心场景闭环 ${coreClosed}/${coreTotal}`
@@ -925,6 +929,7 @@ export function buildOverviewExport(params: {
   }
 
   return {
+    delivery,
     fileName: `测试总览-${safeFileSlug(title)}.html`,
     title,
     recommendation: verdict.recommendation,

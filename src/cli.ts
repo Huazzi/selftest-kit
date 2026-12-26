@@ -9,6 +9,8 @@ import { actSequence } from "./commands/act-seq.js";
 import { apiRequestCommand, formatApiResult } from "./commands/api.js";
 import { apiBatchCommand, formatBatchResult } from "./commands/api-batch.js";
 import { charterLintCommand } from "./commands/charter.js";
+import { reviewRoundCommand } from "./commands/review.js";
+import { deliveryStamp } from "./core/export-delivery.js";
 import { coverageText } from "./core/core-coverage.js";
 import { describeEvidenceAction } from "./core/assertion-evidence.js";
 import {
@@ -496,6 +498,31 @@ export function buildProgram(): Command {
           ].join("\n"),
         g.json,
       );
+    });
+
+  runCmd
+    .command("review")
+    .description("查看核证与审核版本，或记录用户对指定版本的明确确认")
+    .requiredOption("--run <runId>", "Target runId")
+    .requiredOption("--round <round>", "Target round")
+    .option("--gate <gate>", "charter 确认执行清单 | report 审阅报告")
+    .option("--revision <revision>", "本次预览显示的完整清单或报告版本")
+    .option("--by <name>", "实际审核人")
+    .option("--note <text>", "用户确认的范围或审阅意见")
+    .action((opts, cmd) => {
+      const g = getGlobalOpts(cmd);
+      const res = reviewRoundCommand({
+        cwd: g.cwd, configPath: g.configPath, workspaceRoot: g.workspaceRoot,
+        runId: opts.run, round: opts.round, gate: opts.gate, revision: opts.revision,
+        by: opts.by, note: opts.note,
+      });
+      const labels = { current: "已确认", stale: "需重新确认", unreviewed: "未确认" };
+      emitResult(res, r => [
+        `清单 ${labels[r.charter.status]}  ${r.charter.revision}`,
+        ...(r.charter.changes.length ? ["变更项 " + r.charter.changes.join("、")] : []),
+        `报告 ${r.label} · 人工审阅${labels[r.reportReview]}  ${r.revision}`,
+        r.reason,
+      ].join("\n"), g.json);
     });
 
   runCmd
@@ -1616,6 +1643,7 @@ export function buildProgram(): Command {
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--format <fmt>", "html | text", "html")
     .option("--images <mode>", "defects | none", "defects")
+    .option("--revision <revision>", "仅导出预览时的完整报告版本")
     .option("--out <path>", "Output file path (defaults to <runDir>/exports/<name>.html)")
     .option("--dry-run", "Preview export stats and safety check without writing disk files")
     .action((opts, cmd) => {
@@ -1623,6 +1651,7 @@ export function buildProgram(): Command {
       const fmt = opts.format === "text" ? "text" : "html";
       const images = opts.images === "none" ? "none" : "defects";
       const res = exportOverviewCommand({
+        expectedRevision: opts.revision,
         cwd: g.cwd,
         configPath: g.configPath,
         workspaceRoot: g.workspaceRoot,
@@ -1640,6 +1669,7 @@ export function buildProgram(): Command {
             ? r.textSummary
             : [
                 `${r.dryRun ? "[dry-run] " : ""}Exported overview HTML: ${r.outPath}`,
+                deliveryStamp(r.delivery),
                 `  Defects: ${r.defectCount} | Pending (collapsed): ${r.pendingCount} | Embedded images: ${r.imageCount} | Size: ${(r.estimatedBytes / 1024).toFixed(1)} KB`,
                 ...(r.imageCount > 0
                   ? [`  Reminder: includes ${r.imageCount} screenshot(s); visually verify no sensitive info before sharing.`]
@@ -1656,12 +1686,14 @@ export function buildProgram(): Command {
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--bugs <ids>", "Comma-separated bug IDs to include (default: all active defects)")
     .option("--layout <mode>", "flat | split (default: flat -> bugs.md + evidence/)", "flat")
+    .option("--revision <revision>", "仅导出预览时的完整报告版本")
     .option("--out <path>", "Output .zip file path")
     .option("--dry-run", "Preview pruned evidence closure and safety check without writing .zip")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const layout = opts.layout === "split" ? "split" : "flat";
       const res = exportBugsCommand({
+        expectedRevision: opts.revision,
         cwd: g.cwd,
         configPath: g.configPath,
         workspaceRoot: g.workspaceRoot,
@@ -1677,6 +1709,7 @@ export function buildProgram(): Command {
         (r) =>
           [
             `${r.dryRun ? "[dry-run] " : ""}Exported bug handoff zip: ${r.outPath}`,
+            deliveryStamp(r.delivery),
             `  Defects (${r.includedBugs.length}, source=${r.defectSource}): ${r.includedBugs.map((b) => `${b.id}[${b.severity}]`).join(", ")}`,
             `  Pruned evidence: ${r.evidenceFiles.length} file(s) included (${r.filteredOutCount} unrelated filtered out) | Size: ${(r.zipBytes / 1024).toFixed(1)} KB`,
             ...(r.safety.imageFiles.length > 0
@@ -1794,6 +1827,7 @@ export function buildProgram(): Command {
         (r) =>
           [
             `Evidence verify: ${r.ok ? "PASS" : "FAIL"} (${r.reportPath})`,
+            `  交付状态：${r.delivery.label}（${r.delivery.reason}） · 报告版本 ${r.delivery.revision}`,
             ...(r.decision ? [`  提测建议：${r.decision.headline}（${r.decision.reason}）`] : []),
             `  Gates: files=${r.gates.files.ok ? "PASS" : "FAIL"} | report=${r.gates.report.ok ? "PASS" : "FAIL"} | assertions=${r.gates.assertions.ok ? "PASS" : "FAIL"} | sanitize=${r.gates.sanitize.ok ? "PASS" : "FAIL"} | coverage=core ${r.gates.coverage.coreClosed}/${r.gates.coverage.coreTotal}`,
             ...(r.reqCoverage ? [`  ${coverageText(r.reqCoverage)}`] : []),

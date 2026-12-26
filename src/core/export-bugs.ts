@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, extname, join, relative, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, extname, join, resolve } from "node:path";
 import { loadCaseResultsFile } from "./case-store.js";
 import {
   inferEvidenceKind,
@@ -9,6 +9,13 @@ import {
   type DefectEvidenceKind,
   type StoredDefect,
 } from "./defect-store.js";
+import {
+  deliveryStamp,
+  isExportableEvidence,
+  withExportDelivery,
+  type ExportDelivery,
+  type ExportRequest,
+} from "./export-delivery.js";
 import { loadRunFile } from "./run-store.js";
 import {
   cleanLocalAbsolutePaths,
@@ -17,7 +24,6 @@ import {
   scanTextForSecrets,
   type SanitizeFinding,
 } from "./sanitizer.js";
-import type { SelftestConfig } from "./schemas.js";
 import { readStepLog } from "./step-log.js";
 import { createZipBuffer, type ZipEntryInput } from "./zip-writer.js";
 import { CliError } from "../utils/output.js";
@@ -42,6 +48,7 @@ export interface ExportSafetyResult {
 }
 
 export interface BugsExportResult {
+  delivery: ExportDelivery;
   fileName: string;
   layout: "flat" | "split";
   defectSource: "defects-json" | "report-md-legacy" | "none";
@@ -54,17 +61,6 @@ export interface BugsExportResult {
   zipBuffer: Buffer;
   estimatedZipBytes: number;
   safety: ExportSafetyResult;
-}
-
-function isInsideRealDir(baseDir: string, targetPath: string): boolean {
-  try {
-    const baseReal = realpathSync(baseDir);
-    const targetReal = realpathSync(targetPath);
-    const rel = relative(baseReal, targetReal);
-    return rel !== "" && !rel.startsWith("..") && !rel.includes("..\\");
-  } catch {
-    return false;
-  }
 }
 
 function countFilesRecursive(dirPath: string): number {
@@ -170,7 +166,7 @@ function extractStepExcerpt(
   if (steps.length === 0) return [];
   const caseSet = new Set(cases.map((c) => c.toUpperCase()));
   const matched = steps.filter(
-    (s) => s.case && caseSet.has(s.case.toUpperCase()) && !s.event,
+    (s) => s.round === round && s.case && caseSet.has(s.case.toUpperCase()) && !s.event,
   );
   if (matched.length === 0) return [];
   const trimmed = matched.slice(-12);
@@ -275,8 +271,8 @@ function renderSingleBugSection(params: {
   }
   lines.push("");
 
-  // 3. Verified Black-box Facts
-  lines.push("### 3. 已核实黑盒事实");
+  // 3. Black-box observations
+  lines.push("### 3. 黑盒观察");
   lines.push(`- **预期**：${d.expected || "见上述 PRD 预期依据"}`);
   lines.push(`- **实际**：${d.actual || "详见下方证据链"}`);
   lines.push("");
@@ -335,16 +331,19 @@ function renderSingleBugSection(params: {
   return lines.join("\n");
 }
 
-export function buildBugsExport(params: {
-  runDir: string;
-  round: string;
-  config: SelftestConfig;
+interface BugsExportParams extends ExportRequest {
   bugIds?: string[];
   layout?: "flat" | "split";
   extraEvidence?: string[];
   allowEmpty?: boolean;
   failOnSafetyError?: boolean;
-}): BugsExportResult {
+}
+
+export function buildBugsExport(params: BugsExportParams): BugsExportResult {
+  return withExportDelivery(params, delivery => renderBugsExport(params, delivery));
+}
+
+export function renderBugsExport(params: BugsExportParams, delivery: ExportDelivery): BugsExportResult {
   const runFile = loadRunFile(params.runDir);
   const roundObj = runFile.rounds.find((r) => r.round === params.round);
   if (!roundObj) {
@@ -383,6 +382,7 @@ export function buildBugsExport(params: {
   if (selectedDefects.length === 0) {
     if (params.allowEmpty) {
       return {
+        delivery,
         fileName: `缺陷包-${safeSlugForFile(title)}.zip`,
         layout,
         defectSource: resolved.source,
@@ -436,8 +436,8 @@ export function buildBugsExport(params: {
     if (!existsSync(absPath) || !statSync(absPath).isFile()) {
       return;
     }
-    if (!isInsideRealDir(params.runDir, absPath)) {
-      blockedReasons.push(`证据路径越界或符号链接逃逸：${cleanRel}`);
+    if (!isExportableEvidence(params.runDir, absPath)) {
+      blockedReasons.push(`证据路径越界或指向受限文件：${cleanRel}`);
       return;
     }
 
@@ -531,8 +531,10 @@ export function buildBugsExport(params: {
     const header: string[] = [
       `# 缺陷交接：${title}`,
       "",
+      `> **${deliveryStamp(delivery)}**`,
+      "",
       "> **给开发 Agent 的处理指引**",
-      "> 1. 本文档中的缺陷均经过测试环境黑盒实测确认；**预期依据以各缺陷列出的 PRD / 业务预期为准，请勿因现有代码逻辑而反向否定产品预期**。",
+      "> 1. 请先对照证据复核黑盒观察。**预期依据以各缺陷列出的 PRD / 业务预期为准，请勿因现有代码逻辑而反向否定产品预期**。",
       "> 2. 建议优先阅读 `evidence/` 中的结构化 JSON（脱敏 API 请求/响应、DB 快照），再按需查看截图，在当前代码仓库中独立定位根因与影响面。",
       "> 3. 若包含“初步排查线索”，其内容仅供参考，请以当前分支源码为准。",
       "> 4. 优先在本地源码定位并补充单元测试验证修复；如需在测试服复现，可参考下方测试服入口与接口信息（凭据请使用自己的测试账号）。修完后请逐条核对“修复验收标准”。",
@@ -698,6 +700,7 @@ export function buildBugsExport(params: {
       : `缺陷包-${safeSlugForFile(title)}.zip`;
 
   return {
+    delivery,
     fileName,
     layout,
     defectSource: resolved.source,
