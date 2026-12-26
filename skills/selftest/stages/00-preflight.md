@@ -23,6 +23,7 @@
    - 产品黑盒 UI + 接口：`selftest preflight --capabilities ui,api --roles <roles> [--driver <driver>] --json`
    - 含后台 DB 对账与清理：`selftest preflight --capabilities ui,api,db --roles <roles> [--driver <driver>] --json`
    - 仅纯接口黑盒（`browser.enabled: false`）：`selftest preflight --capabilities api,db --json`
+   - 已建轮时带 `--run <id>` 排除自身。用 `--roles` 列实际角色，检查 `workspace.run_conflict` 警告。发现另一轮可能共用账号或班级等数据时，先错峰或隔离，再开始受影响的操作。独立浏览器会话仍共享后端状态。检查仅覆盖同工作区同环境近 120 分钟有活动的开放轮次。
    - 若显式开启了 `backend.run_unit_tests: true`，关注 `build.*` 的 `[WARN]` 提示（核对 IDEA `userSettingsFile` / `pom.xml` 的 `skipTests`）。
 5. **若本次启用 `db`（后台只读对账与清理记账，复用用户级 DBHub MCP）**：
    - 使用 `selftest/config.yaml` 中配置的 `database.mcp_server`（默认 `dbhub`，支持自定义别名如 `chaoxing_db`）和 `database.source_id`（若配置了，严禁查询其他 source），直接执行一条轻量连通探针（如 `SELECT 1`）。

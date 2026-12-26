@@ -102,6 +102,12 @@ selftest init --blackbox
 
 > 阶段 0–4 **绝不修改业务仓库代码**；只有阶段 5 经你明确同意，才会把极少数高频核心链路沉淀到 `backend.test_output_dir`（JUnit5）或 `browser.e2e_output_dir`（默认 `./selftest/e2e`）。
 
+**共享环境先查冲突。** `preflight --roles teacher,student` 会检查同工作区、同环境近 120 分钟内有活动且未结束的轮次。已建轮时加 `--run <id>` 排除自身。开测的 `run log-step --activity --action start` 和 `run resume` 也支持 `--roles`，建议传本次实际使用的角色。查到冲突后先错峰或隔离账号和数据。独立浏览器会话仍可能共享学科偏好、批阅位置与列表。
+
+同一账号有不同角色名时，在相应 `browser.roles.<角色>` 下配置相同的 `account_alias`。共享班级等数据时设置 `data_scopes: [group-a]`。只用去标识代号。预检还会比对角色名、登录态路径和适用的浏览器 Profile。告警仅供排查，无法锁定资源或发现其他工作区的测试。
+
+**清理前检查 `plan.blocked`。** 账本 `parent` 与 `database.cleanup_table_order` 都按子表先删处理。存在循环依赖或未核销例外时，整份 SQL 只含注释。旧脚本含循环依赖警告时也请停用，核对实际依赖并重新生成。
+
 ### 执行预算与补测建议
 
 默认从确认清单到核证交付，小需求目标 15 分钟，跨角色或多状态需求目标 30 分钟，尽量不超过 50 分钟。预检、规划、人工确认时间另外报告。目标是计划值，CLI 提示进度，不强杀在途写入。指定全量时仍按指定范围执行。
@@ -132,7 +138,22 @@ selftest run case --run "$RUN_ID" --round R1 --id SC-01 \
 | `http` | 有效 HTTP 状态码，适用于 204。执行者核对具体值 |
 | `json:data.id` | 响应正文中存在指定字段。用点分隔路径，数组下标从 0 开始，`$` 表示根 |
 | `array:data.list` | 指定位置是数组。空数组是有效观察，业务判定由执行者给出 |
-| `page` | 本轮证据目录内的 PNG、JPEG、WebP 截图或非空 TXT、HTML、MD 页面快照。执行者检查实际画面与内容 |
+| `page` 或 `page:标签` | 本轮证据目录内的 PNG、JPEG、WebP 截图或非空 TXT、HTML、MD 页面快照。多份页面需按唯一标签指定 |
+| `db:标签` | 本轮独立对账 JSON 对象或数组。执行者核实数据来源、业务主键和实际值 |
+| `role:student,path:/tasks/42` | 与 `http`、`json` 或 `array` 合用，精确匹配归档角色和请求路径。路径不含查询串，匿名 API 请求无法证明角色 |
+| `request:1.4,action:<动作ID>` | 与响应要求合用。请求编号来自浏览器归档，动作编号取自 `entry.archive.actionId`。指定动作时只接受该步骤匹配的新请求 |
+| `page:after@teacher` | 核对本轮同名截图步骤的角色。与 `action` 合用时，`before` 和 `after` 还核对截图与动作的先后顺序 |
+
+例如学生提交后，教师查看统计。先声明已知要求，拿到本次操作回执后补充动作编号。下面假设已核对业务结果，`NETWORK_FILE` 是回执中的 `proofs[].file`，截图由本轮教师的 `agent-browser` 步骤保存。
+
+```sh
+selftest run case --run "$RUN_ID" --round R1 --id SC-08 --check '@A02=pass' \
+  --require-evidence "@A02=http,role:student,action:$ACTION_ID,page:before@teacher,page:after@teacher,db:落库" \
+  --evidence "提交=evidence/R1/$NETWORK_FILE" --evidence 'before=zero.png' \
+  --evidence 'after=one.png' --evidence '落库=readback.json'
+```
+
+同一文件不能充当前后两份材料。仅使用标签时，工具只按名字选文件。旧归档若缺截图步骤，需人工核实材料归属。遇到多份页面的旧 `page` 断言，新版会要求复核，保留原始录入和已知缺陷。前置条件未满足时记 `blocked`，关联阻塞材料和待补动作。解除阻塞后再绑定实际验证证据。
 
 每个 `--require-evidence` 设置一条断言的完整要求，逗号表示同时满足。用 `--rename-check '@A01=新的表述'` 润色，语义改变时另建断言。同次命令的全部 `--evidence` 只绑定到显式列出的 `--check`。材料不同时分开录入，补证时带齐这条断言的当前材料，旧文件保留在场景索引。改判为通过或失败也要明确提供证据。旧断言无编号时保留场景证据并标注“未精确绑定”。
 
@@ -160,6 +181,7 @@ execution:
 - 外部活动支持 `plan / data / db / env / analysis / report / external`，兼容 `fixture / recovery` 和原有 DB 事件。可传实测 `--duration-ms`，也可按下例配对，ID 在轮内唯一。漏记结束保留未知。只有实际全局等待记为 `external`。
 - 建轮后记录规划，人工确认前后单独记录等待，确认后记一次 `start`。旧日志如先出现 `resume` 则沿用该执行起点。统计截至最后一条日志，确认前从建轮或更早的首条记录算起。未记录的建轮前活动无法追溯。续测段间等待单列。
 - `exec` 和 `api` 统计 CLI 输出的 UTF-8 字节数，含换行和错误输出，批量请求只计整批回执。直接继承交互终端的子命令不计，宿主二次截断不在度量范围。桥接会话读取累计 Token 并写入当轮 `metrics.tokenUsage`。手工运行或事件缺失时报告显示未知，不能按字节估算。
+- `api request --brief` 对成功 JSON 断言中超过 256 字节的实际值返回大小提示，保留失败详情和完整脱敏归档。仍需核对列表内容时配合 `--rows` 和 `--fields`，或读取归档。
 - 确认后未归因间隔分为不足 5 秒、5 至不足 30 秒、至少 30 秒。另列同一执行者同场景连续 UI 间隔（以上区间的子集）。最长 5 段标出日志步骤序号、命令类别与可识别的场景编号。相邻关系不能证明耗时原因，跨段等待不计入。详细计时模式下执行明细引用主报告最终时间。
 - `run metrics --from-log` 更新 `metrics.timing`。主报告第 6 节展示确认前后构成、最长未归因间隔、核证阶段、最大回执和渲染时的 Token。报告阶段从最后一次业务操作到标准主报告本段首次严格核证通过，可能与其他分类重叠。缺少端点时保留未知。`cleanup gen` 关闭轮次后仍可记录，重复复核不会延长计时。续测使用 `run resume`。
 

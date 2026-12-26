@@ -36,6 +36,8 @@ browser:
   roles: {}
     # admin:
     #   state_file: ./selftest/auth/admin.json
+    #   account_alias: test-a            # 同一账号的角色共用去标识代号
+    #   data_scopes: [group-a]           # 共享数据范围，供跨轮预警
     #   ego_profile_id: ""
     #   verify_url: /dashboard
     #   expired_indicator: /login
@@ -45,7 +47,7 @@ database:
   enabled: false
   # source_id: test_database           # 推荐填写，锁定用户级 dbhub.toml 中的测试库
   # mcp_server: dbhub                  # 若 DBHub 使用自定义 MCP 别名（如 chaoxing_db）时填写
-  # cleanup_table_order: []            # 【选填】兜底删表顺序（默认按 parent 关系自动推导）
+  # cleanup_table_order: []            # 可选，子表优先。与账本 parent 冲突将阻断本轮 SQL
 
 # 【可选，默认关闭】代码层单测与接口文档配置（产品黑盒测试默认不跑单测）
 backend:
