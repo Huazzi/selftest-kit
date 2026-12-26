@@ -8,6 +8,8 @@
 
 绑定与判定分开执行。用 `run case --bind ... --dry-run` 预览，保存绑定后再单独 `--check`。更新待补建议时同时提供 `--reason --owner --next --done`。
 
+核对保存后的 `effectiveStatus` 与 `assertionCoverage.observations`。原始 `item.status` 只代表录入。按 `supplements` 的场景、断言和请求编号补材料，按 `reviews` 核对请求归属、接口契约和字段路径。空数组仍需业务判断。缺正文时不得推断为空或重放写请求。缺材料的通过或失败将被核证拒绝，先补证，确实无法判定时如实记为待补并保留处理动作。已确认的缺陷独立保留。重新渲染后再核证，工作台“文件与脱敏检查”仅覆盖报告文件层面。
+
 若有基线封存，封存后只读运行 `selftest run pace --run <id> --round R1 --json`。diagnostics 将本段首次严格核证至封存的墙钟、其中配对的外部等待分列。没有可靠断网起止时保留未知，不推断有效耗时。network 仅统计有 archive 的步骤，未记录不作零次处理。
 
 开启详细计时后，在进入报告阶段时用 `selftest run log-step --run <id> --round R1 --activity --action report --event begin --operation-id report-1` 记录起点。沿用阶段 3 的配对规则。

@@ -113,6 +113,31 @@ selftest init --blackbox
 - 按组填写结果矩阵。`run pace` 和 `evidence verify` 通过 coreCoverage 区分已通过、已失败、部分覆盖、未完成编号及无实测结果的核心组。`--require-actions` 还会拒绝核心行缺失、重复、无法识别或实测断言没有证据链接的报告。未完成项如实列明且有补测动作时可以交付受限报告，CLI 会保留覆盖告警。
 - 场景覆盖矩阵统一为六态：**通过、失败、部分覆盖、阻塞、未执行、待确认**（不符合 PRD 或已确认业务预期 `EXP-xxx` 统一归入「失败」，「预期来源」作为独立字段标注 `PRD` / `EXP-xxx`）。主报告「3. 待补验证」表按模板列出关联用例、原因、建议负责人、下一步、验收标准，UI 通过完整编号映射到矩阵，支持搜索负责人、原因或预期来源。旧版混合状态保留为未细分。历史报告可在同目录加 `report-R1-actions.md`，沿用该节标题和表头补充操作建议，不改原判定。
 
+### 断言证据与补采
+
+在执行前用 `run case` 声明关键断言的最低材料。下面假设同一轮的新场景中，执行者已按预期核对响应内容与页面。实际录入时以首次返回的 `item.checks[].id` 为准。
+
+```sh
+selftest run case --run "$RUN_ID" --round R1 --id SC-01 --req REQ-01 \
+  --plan '响应包含目标任务;页面与响应一致' \
+  --require-evidence '响应包含目标任务=array:data.list' \
+  --require-evidence '页面与响应一致=array:data.list,page' --json
+selftest run case --run "$RUN_ID" --round R1 --id SC-01 \
+  --check '@A01=pass' --check '@A02=pass' \
+  --evidence '响应=evidence/R1/tasks.json' --evidence '页面=evidence/R1/tasks.png' --json
+```
+
+| 要求 | CLI 检查的材料 |
+| --- | --- |
+| `http` | 有效 HTTP 状态码，适用于 204。执行者核对具体值 |
+| `json:data.id` | 响应正文中存在指定字段。用点分隔路径，数组下标从 0 开始，`$` 表示根 |
+| `array:data.list` | 指定位置是数组。空数组是有效观察，业务判定由执行者给出 |
+| `page` | 本轮证据目录内的 PNG、JPEG、WebP 截图或非空 TXT、HTML、MD 页面快照。执行者检查实际画面与内容 |
+
+每个 `--require-evidence` 设置一条断言的完整要求，逗号表示同时满足。用 `--rename-check '@A01=新的表述'` 润色，语义改变时另建断言。同次命令的全部 `--evidence` 只绑定到显式列出的 `--check`。材料不同时分开录入，补证时带齐这条断言的当前材料，旧文件保留在场景索引。改判为通过或失败也要明确提供证据。旧断言无编号时保留场景证据并标注“未精确绑定”。
+
+`run case` 的 `item` 保留原始录入，保存后的 `effectiveStatus` 展示核查结果。通过 `run pace`、`run resume` 或 `evidence verify` 的 `--json` 查看 `assertionCoverage`。其中 `observations` 记录逐项观察，`supplements` 只列缺少的材料，`reviews` 列出契约、字段或请求归属疑点。缺正文时先按请求编号找原始证据，禁止自动重放写操作。详见 [P1b.4 核查规则](dev-plan/p1b-4-assertion-evidence.md)。
+
 ### 提测建议与报告核证
 
 [P1b.3 判定规则](dev-plan/p1b-3-round-decision.md)适用于主报告、工作台、分享预览、HTML 和群简报。新轮次独立判定，没有实测结果时显示“待判定”。失败场景、失败断言、失败需求或活动 P0/P1 会阻止放行。核心闭环数包含有证据的失败。尚未登记缺陷卡的失败会显示“待归并”。
