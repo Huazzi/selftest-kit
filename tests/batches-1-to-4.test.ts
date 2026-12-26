@@ -146,8 +146,8 @@ describe("Batches 1-4: reliability fixes, assertion-driven coverage, act/API pri
     expect(risks).toContain("SC-06");
     expect(risks).toContain("SC-10");
     expect(risks).not.toMatch(/SC-02|SC-15/);
-    expect(rendered.reportMarkdown).toContain("目标版本 `feature/study-permission@69d58e2`");
-    expect(rendered.reportMarkdown).toContain("测试服部署版本 `未知`");
+    expect(rendered.detailsMarkdown).toContain("目标版本 `feature/study-permission@69d58e2`");
+    expect(rendered.detailsMarkdown).toContain("测试服部署版本 `未知`");
 
     // 2. Raw rendered skeleton with unfilled placeholders & missing defect cards MUST fail evidence verify
     const rawVerify = evidenceVerifyCommand({
@@ -166,18 +166,17 @@ describe("Batches 1-4: reliability fixes, assertion-driven coverage, act/API pri
     // 3. Fill narratives + defect cards, then verify --force preserves them while refreshing data sections
     const completedReport = rendered.reportMarkdown
       .replace(
-        "<请用 1–2 句写明产品级因果判断>",
-        "发现 2 个 P1 权限缺陷（班主任全科菜单缺失、特定在班学生画像被拒），不建议提测。",
+        "<!-- selftest:narrative:verdict:start -->",
+        "$&\n发现 2 个 P1 权限缺陷（班主任全科菜单缺失、特定在班学生画像被拒），不建议提测。",
       )
       .replace(
         "<存在失败场景，请在此按产品短卡片格式逐项列出独立缺陷 [BUG-01] 及核心证据链接>",
         "### [BUG-01] 班主任跨科学科菜单缺失\n- 证据：[班主任学科菜单截图](evidence/R1/sc15-menu.png)\n\n### [BUG-02] 特定在班学生画像被拒\n- 证据：[受影响学生拒绝响应](evidence/R1/sc02-rejected.json)",
       );
     const completedDetails = rendered.detailsMarkdown
-      .replace("- <按需补充关键接口入参、响应要点与只读 SQL 核对>", "- 已核对权限接口返回。")
+      .replace("<!-- selftest:narrative:api-db:start -->", "$&\n- 已核对权限接口返回。")
       .replace(
-        "- <按需补充页面交互、控制台健康度与双视口截图观察；主观观感归入探索发现>",
-        "- 页面无控制台报错。",
+        "<!-- selftest:narrative:ui-view:start -->", "$&\n- 页面无控制台报错。",
       );
     writeFileSync(rendered.reportPath, completedReport, "utf8");
     writeFileSync(rendered.detailsPath, completedDetails, "utf8");

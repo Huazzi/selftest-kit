@@ -336,10 +336,10 @@ describe("High-leverage efficiency & deterministic reporting upgrades", () => {
       write: true,
     });
     expect(rendered.written).toHaveLength(2);
-    expect(rendered.reportMarkdown).toContain("REQ-01");
-    expect(rendered.reportMarkdown).toContain("未覆盖：REQ-02");
-    expect(rendered.reportMarkdown).toContain("共 1 张表 1 行");
-    expect(rendered.reportMarkdown).toContain("question_basket");
+    expect(rendered.detailsMarkdown).toContain("REQ-01");
+    expect(rendered.detailsMarkdown).toContain("未覆盖：REQ-02");
+    expect(rendered.detailsMarkdown).toContain("共 1 张表 1 行");
+    expect(rendered.detailsMarkdown).toContain("question_basket");
     expect(rendered.detailsMarkdown).toContain("| SC-01 |");
     expect(rendered.detailsMarkdown).toContain("| videos | 1 | 101 |");
 
@@ -353,7 +353,11 @@ describe("High-leverage efficiency & deterministic reporting upgrades", () => {
     expect(secondRender.written).toHaveLength(0);
     expect(secondRender.skipped).toHaveLength(2);
 
-    // 4. Raw skeleton with unfilled narrative placeholders must be blocked by report gate
+    // Optional narrative areas may stay empty. Any real unfinished placeholder still blocks review.
+    expect(rendered.reportMarkdown).not.toMatch(/未覆盖：REQ|共 1 张表 1 行|question_basket/);
+    expect(rendered.reportMarkdown).toContain("禁止执行清理");
+    expect(evidenceVerifyCommand({ cwd, runId, round: "R1", requireActions: true }).ok).toBe(true);
+    writeFileSync(rendered.reportPath, rendered.reportMarkdown + "\n<请用 1–2 句写明产品级因果判断>");
     const rawVerify = evidenceVerifyCommand({
       cwd,
       runId,
@@ -366,17 +370,15 @@ describe("High-leverage efficiency & deterministic reporting upgrades", () => {
 
     // Fill narrative placeholders, then re-verify (should PASS) and ensure --force preserves narrative
     const filledReport = rendered.reportMarkdown.replace(
-      "<请用 1–2 句写明产品级因果判断>",
-      "核心上传链路通过，SC-02 待补异常场景。",
+      "<!-- selftest:narrative:verdict:start -->",
+      "$&\n核心上传链路通过，SC-02 待补异常场景。",
     );
     const filledDetails = rendered.detailsMarkdown
       .replace(
-        "- <按需补充关键接口入参、响应要点与只读 SQL 核对>",
-        "- POST /videos 返回 200 且入库 videos:101。",
+        "<!-- selftest:narrative:api-db:start -->", "$&\n- POST /videos 返回 200 且入库 videos:101。",
       )
       .replace(
-        "- <按需补充页面交互、控制台健康度与双视口截图观察；主观观感归入探索发现>",
-        "- 页面无控制台报错，上传提示清晰。",
+        "<!-- selftest:narrative:ui-view:start -->", "$&\n- 页面无控制台报错，上传提示清晰。",
       );
     writeFileSync(rendered.reportPath, filledReport, "utf8");
     writeFileSync(rendered.detailsPath, filledDetails, "utf8");
@@ -414,9 +416,9 @@ describe("High-leverage efficiency & deterministic reporting upgrades", () => {
     cleanupGenCommand(p);
     expect(loadRunFile(runDir).rounds[0]?.status).toBe("closed");
     const timed = reportRenderCommand({ ...p, write: true, force: true });
-    expect(timed.detailsMarkdown).toContain("最终耗时以[主报告第 6 节]");
+    expect(timed.detailsMarkdown).toContain("最终耗时以[主报告末尾的耗时构成]");
     expect(timed.detailsMarkdown).not.toContain("确认后墙钟");
-    expect(timed.reportMarkdown).toContain("## 6. 耗时构成");
+    expect(timed.reportMarkdown).toContain("<summary>耗时构成</summary>");
     expect(timed.reportMarkdown).toContain("Token（截至渲染时的桥接用量）：未知");
     writeFileSync(timed.reportPath, timed.reportMarkdown + "人工备注");
     const events = () => readStepLog(runDir, "R1").filter(e => e.action === "verify");
@@ -436,7 +438,7 @@ describe("High-leverage efficiency & deterministic reporting upgrades", () => {
     const parsed = parseStructuredReport({ ...refreshed, roundName: "R1" });
     expect(parsed.timingMarkdown).toContain("耗时构成");
     expect(parsed.cleanupProseMarkdown).not.toContain("耗时构成");
-    expect(parsed.scopeNoteMarkdown).toContain("范围说明");
+    expect(parsed.cleanupProseMarkdown).toContain("执行明细");
     expect(refreshed.written).toEqual([timed.reportPath]);
     expect(readFileSync(timed.detailsPath, "utf8")).toBe(timed.detailsMarkdown);
     expect(readFileSync(timed.reportPath, "utf8")).toContain("人工备注");

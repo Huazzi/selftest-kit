@@ -123,7 +123,7 @@ it("captures only a registered batch, reuses with fresh parameters, differentiat
     ).ok,
   ).toBe(false);
   expect(readAssets(root)[0]?.meta.status).toBe("stale");
-  expect(reportRenderCommand(renamed).reportMarkdown).toContain("tasks.create · verified → stale");
+  expect(reportRenderCommand(renamed).detailsMarkdown).toContain("tasks.create · verified → stale");
   expect(bootstrap(cfg, { fromRuns: true, dryRun: true }).fixtures).toBe(1);
   writeFileSync(file, JSON.stringify([{ ...step, body: { taskId: 1234 } }]));
   await expect(apiBatchCommand({ ...p, label: "another" })).rejects.toThrow(/Historical/);

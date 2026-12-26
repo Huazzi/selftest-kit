@@ -18,7 +18,7 @@ function duration(seconds?: number, total?: number) {
 
 export function timingBlock(timing: NonNullable<RoundMetrics["timing"]>, usage: RoundMetrics["tokenUsage"]) {
   const { before, after, outputBytes, largestOutputs, unfinished } = timing;
-  const lines = [start, "## 6. 耗时构成", ""];
+  const lines = [start, "<details>", "<summary>耗时构成</summary>", ""];
   if (before && after) {
     lines.push(
       "| 项目 | 确认前 | 确认后 |", "| --- | ---: | ---: |",
@@ -67,6 +67,7 @@ export function timingBlock(timing: NonNullable<RoundMetrics["timing"]>, usage: 
     ...largestOutputs.map(o => `  - ${o.command} · ${o.bytes} B · ${o.ts}`),
     "",
   );
+  lines.push("</details>");
   const body = lines.join("\n");
   return [body, timingDigest(body), end, ""].join("\n");
 }

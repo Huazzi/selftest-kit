@@ -256,6 +256,21 @@ export function sideLabelZh(side: DefectSide): string {
 /**
  * Deterministic Markdown rendering for `report-R<n>.md` section 2.
  */
+/** Keep complete evidence and traceability in the companion details file. */
+export function renderDefectBrief(d: StoredDefect): string {
+  const steps = [d.repro.preconditions, ...d.repro.steps].filter(Boolean);
+  const evidence = d.evidence.slice(0, 2).map(e => `[${e.label}](${e.path})`);
+  return [
+    `### [${d.id}] ${d.title}`,
+    `- **${d.severity} · ${statusLabelZh(d.status)}**${d.impact ? "　" + d.impact : ""}`,
+    steps.length && `- **最小复现**　${steps.join(" → ")}`,
+    d.actual && `- **实际**　${d.actual}`,
+    d.expected && `- **预期**　${d.expected}`,
+    d.acceptance.length && `- **修复验收**　${d.acceptance.join("；")}`,
+    evidence.length && `- **核心证据**　${evidence.join("、")}`,
+  ].filter(Boolean).join("\n");
+}
+
 export function renderDefectsForReport(defects: StoredDefect[]): string {
   if (defects.length === 0) {
     return "本轮无已证实违反 PRD / 已确认预期的独立产品缺陷。";
@@ -382,24 +397,26 @@ function parseLegacyCardToDefect(card: ParsedDefectCard): StoredDefect {
     return "";
   };
 
-  const sevRaw = card.severity ?? bulletVal(/严重|优先级|状态/);
+  // On short cards the label carries status. The value is impact prose and may contain “通过”.
+  const brief = card.fields.find(f => /^P[0-3]\s*·/.test(f.label));
+  const sevRaw = brief?.label ?? card.severity ?? bulletVal(/严重|优先级|状态/);
   const severity = normalizeDefectSeverity(sevRaw || raw.slice(0, 220));
-  const status = normalizeDefectStatus(bulletVal(/严重|状态|待修复|已修复/));
+  const status = normalizeDefectStatus(brief?.label ?? bulletVal(/严重|状态|待修复|已修复/));
 
   const cases = extractMatches(raw, /\bSC-\d+\b/gi);
   const reqs = extractMatches(raw, /\bREQ-\d+\b/gi);
   const dimensions = extractMatches(raw, /\b(?:FUNC|RULE|ERR|VIEW|CONS)\b/g);
 
   const reqField = bulletVal(/对应需求|影响范围|需求与维度/);
-  const impactField = bulletVal(/影响范围/) || reqField;
+  const impactField = brief?.valueMarkdown || bulletVal(/影响范围/) || reqField;
   const prdText = stripMdLinks(bulletVal(/预期依据|PRD\s*依据/));
   const reproText = stripMdLinks(bulletVal(/复现步骤|最小复现/));
   const expActText = stripMdLinks(bulletVal(/预期与实际|期望与实际/));
   const acceptanceText = stripMdLinks(bulletVal(/修复验收|验收/));
   const hintText = stripMdLinks(bulletVal(/排查线索|源码/));
 
-  let expected = "";
-  let actual = "";
+  let expected = stripMdLinks(fieldVal(/^预期$/));
+  let actual = stripMdLinks(fieldVal(/^实际$/));
   const eaSplit = expActText.match(
     /^(?:(?:预期|期望)[：:，,\s]*)?([\s\S]*?)(?:[；;。]\s*实际[：:，,\s]*|实际[：:，,\s]+)([\s\S]*)$/,
   );

@@ -258,6 +258,14 @@ function unresolvedBranches(id: string, title: string, row: CoverageMatrixRow | 
     reason: common?.reason, next: common?.next }];
 }
 
+// Only count short, named observations. A heading for a partially tested scenario
+// would claim more than was actually verified.
+function shortBehavior(value?: string) {
+  const name = value?.trim().replace(/[。！]+$/, "");
+  return name && name.length <= 24 && !/[\r\n，,、；;<>|]/.test(name) &&
+    !/^(?:[A-Z]+-\d+|[-—]+|通过|正常|成功|无异常|OK)$/i.test(name) ? name : undefined;
+}
+
 // Compare the plan against reported results, never against command exit codes.
 export function reviewCore(runDir: string, round: string, reportPath = join(runDir, `report-${round}.md`)) {
   const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : null;
@@ -287,7 +295,9 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
   }
   const reqCoverage = lint && requirementCoverage(runDir, lint, matrix.rows, evidenced);
   const coreGaps: CoreGap[] = [];
+  const namedCases: string[] = [], namedChecks: string[] = [], partialChecks: string[] = [];
   const summary = { matrix, reqCoverage, assertionCoverage, coreGaps, evidencedCount: evidenced.size,
+    verifiedScope: undefined as string | undefined,
     plan, reportMarkdown, defects, defectSource, defectConflict, invalidReferences,
     charterPresent: charter !== null, charterValid: lint?.ok ?? false, testedCoreCount: 0 };
   if (!plan?.coreCases.length) return { ...summary, coreCoverage: undefined };
@@ -311,7 +321,20 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
     else if (["pass", "fail", "partial"].includes(row.normalizedStatus)) {
       if (!evidenced.has(row)) withoutEvidence.push(id);
       else {
-        if (tested) summary.testedCoreCount++;
+        if (tested) {
+          summary.testedCoreCount++;
+          if (summary.charterValid && !conflicts.includes(id) && !row.unverifiedFailure &&
+              !row.failedReqs?.length && !row.checks?.some(c => c.status === "fail") &&
+              (row.normalizedStatus === "pass" || row.normalizedStatus === "partial")) {
+            const title = shortBehavior(lint?.caseMeta?.[id]?.title) ?? shortBehavior(row.title);
+            if (title && title !== id && row.normalizedStatus === "pass" &&
+                !row.checks?.some(c => c.status !== "pass")) namedCases.push(title);
+            else {
+              const observed = row.checks?.find(c => c.id && c.status === "pass" && shortBehavior(c.text));
+              if (observed) (row.normalizedStatus === "pass" ? namedChecks : partialChecks).push(shortBehavior(observed.text)!);
+            }
+          }
+        }
         groupsWithResults.add(group);
         if (row.normalizedStatus === "pass") passed++;
         else if (row.normalizedStatus === "fail") failed++;
@@ -321,6 +344,7 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
     }
     unfinished.push(id);
   }
+  summary.verifiedScope = [...new Set([...namedCases, ...namedChecks, ...partialChecks])].slice(0, 3).join("、") || undefined;
   const total = plan.coreCases.length;
   const untouchedGroups = plan.coreGroups.filter(g => !groupsWithResults.has(g));
   const independentChecks = plan.coreCases

@@ -15,20 +15,26 @@ export function readCleanupScript(
   const fileName = `cleanup-${round.round}.sql`;
   const path = join(runDir, fileName);
   const sql = existsSync(path) ? readFileSync(path, "utf8") : null;
-  const blocked = (reason: string) => ({ fileName, blocked: true, sql: `-- ${reason}\n` });
-  if (runFile.unregistered.some(u => u.round === round.round && !u.resolution)) {
-    return blocked("BLOCKED: unresolved ledger exceptions. Review with record list and record correct.");
+  const blocked = (reason: string, warning: string) =>
+    ({ fileName, blocked: true, sql: `-- ${reason}\n`, warning: warning + "。禁止执行清理。" });
+  const unresolved = runFile.unregistered.filter(u => u.round === round.round && !u.resolution);
+  if (unresolved.length) {
+    const writes = unresolved.filter(u => u.write).length;
+    return blocked("BLOCKED: unresolved ledger exceptions. Review with record list and record correct.",
+      `有 ${unresolved.length} 项未核销例外${writes ? `，含 ${writes} 项未决写入` : ""}。先只读对账，确认归属并核销后重新生成脚本`);
   }
-  if (!sql?.trim()) return { fileName, blocked: true, sql: null };
+  // A dependency conflict exists even before a script is generated.
   const { conflict } = sortTablesChildFirst(runFile.records.filter(r => r.round === round.round), configuredTableOrder);
-  if (conflict) return blocked(conflict);
+  if (conflict) return blocked(conflict, "清理依赖冲突，请核对父子表关系和 database.cleanup_table_order");
+  if (!sql?.trim()) return { fileName, blocked: true, sql: null, warning: undefined };
   if (/^-- WARNING: Detected circular table dependency/m.test(sql)) {
-    return blocked("BLOCKED: legacy script contains a circular table dependency. Review record.parent and database.cleanup_table_order, then rerun selftest cleanup gen.");
+    return blocked("BLOCKED: legacy script contains a circular table dependency. Review record.parent and database.cleanup_table_order, then rerun selftest cleanup gen.",
+      "原清理脚本存在循环依赖，请核对父子表关系后重新生成");
   }
   if (round.cleanup.sqlFile !== fileName || /^-- BLOCKED/m.test(sql)) {
-    return blocked("BLOCKED: regenerate with selftest cleanup gen.");
+    return blocked("BLOCKED: regenerate with selftest cleanup gen.", "原脚本已失效，请核对账本后重新生成");
   }
-  return { fileName, blocked: false, sql };
+  return { fileName, blocked: false, sql, warning: undefined };
 }
 
 export function cleanupGenCommand(params: {

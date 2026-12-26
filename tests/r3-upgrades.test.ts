@@ -118,8 +118,8 @@ describe("R3 upgrades: failedReqs, resume segments, charter lint, wait-api, and 
     });
     expect(rendered.detailsMarkdown).toContain("| 完整通过REQ | 失败REQ | 部分验证REQ |");
     expect(rendered.detailsMarkdown).toContain("REQ-01、REQ-02");
-    expect(rendered.reportMarkdown).toContain("完整通过：REQ-03");
-    expect(rendered.reportMarkdown).toContain("已证实失败：REQ-01、REQ-02");
+    expect(rendered.detailsMarkdown).toContain("完整通过：REQ-03");
+    expect(rendered.detailsMarkdown).toContain("已证实失败：REQ-01、REQ-02");
 
     // Markdown parser should round-trip failedReqs from details-R1.md cleanly
     const parsedFromMd = resolveCoverageMatrix({
@@ -140,7 +140,8 @@ describe("R3 upgrades: failedReqs, resume segments, charter lint, wait-api, and 
     expect(fixed.reqCoverage?.verified?.passedIds).toContain("REQ-02");
     expect(fixed.item.followUp).toBeDefined();
     const report = reportRenderCommand(update);
-    expect(report.reportMarkdown).toContain("覆盖复核");
+    expect(report.detailsMarkdown).toContain("覆盖复核");
+    expect(report.reportMarkdown).not.toContain("覆盖复核");
     expect(report.reportMarkdown).not.toContain(fixed.item.followUp!.next);
 
     // Sanity check: marking a case "通过" while attaching failedReqs triggers an annotation issue
@@ -314,8 +315,8 @@ describe("R3 upgrades: failedReqs, resume segments, charter lint, wait-api, and 
       runId: started.runId,
       round: "R1",
     });
-    expect(rendered.reportMarkdown).toContain("共 2 段执行（当前段目标 40 分钟）");
-    expect(rendered.reportMarkdown).toContain("段间等待");
+    expect(rendered.detailsMarkdown).toContain("共 2 段执行（当前段目标 40 分钟）");
+    expect(rendered.detailsMarkdown).toContain("段间等待");
   });
 
   it("flags core budget filling 85% exec window, coarse scenarios (>6 REQs), and unrepresented cross-entry risk", () => {

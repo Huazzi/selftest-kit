@@ -37,7 +37,9 @@ function readReceipt(path: string, runId: string, round: string) {
 function inspect(runDir: string, round: string, config?: SelftestConfig) {
   const charter = charterReview(runDir, round, config);
   const run = loadRunFile(runDir);
-  const { factsRevision, reportRevision, legacy, invalidLog } = roundRevision(runDir, run, round, charter);
+  const { factsRevision, reportRevision, legacy, invalidLog } = roundRevision(
+    runDir, run, round, charter, config?.database.cleanup_table_order,
+  );
   const path = join(runDir, `delivery-${round}.json`);
   const record = readReceipt(path, run.runId, round);
   const verified = record?.verification;

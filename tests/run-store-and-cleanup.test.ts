@@ -56,6 +56,23 @@ describe("run-store and cleanup-planner", () => {
     return { runDir, setOrder, params: { cwd, configPath, runId, round: "R1" } };
   }
 
+  it("distinguishes no script from real cleanup risk before generation, including outstanding writes", () => {
+    const { runDir, setOrder, params } = studentLedger();
+    expect(reportRenderCommand(params).reportMarkdown).not.toContain("禁止执行清理");
+    setOrder("jobs", "groups");
+    const conflict = reportRenderCommand(params).reportMarkdown;
+    expect(conflict.split("## 1.")[0]).toMatch(/依赖.*禁止执行清理/);
+    setOrder();
+    addUnregistered(dirname(runDir), params.runId, {
+      round: "R1", table: "jobs", case: "SC-01", createdBy: "API", reason: "归属不明",
+      write: { startedAt: new Date().toISOString() },
+    });
+    const blocked = reportRenderCommand(params);
+    expect(blocked.reportMarkdown.split("## 1.")[0]).toMatch(/1 项未核销.*1 项未决写入.*禁止执行清理/);
+    expect(blocked.detailsMarkdown).toContain("归属不明");
+    expect(blocked.reportMarkdown).not.toMatch(/\]\(cleanup-R1.sql\)/);
+  });
+
   it("replaces the entire script with a diagnostic when table order creates an indirect cycle", () => {
     const { runDir, setOrder, params } = studentLedger();
     const path = cleanupGenCommand(params).sqlFilePath;

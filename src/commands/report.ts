@@ -24,6 +24,7 @@ import { blockedRetestNote, coreRiskTable, decideRound, renderDecision, reportRe
 import {
   isActiveDefect,
   loadDefectsFile,
+  renderDefectBrief,
   renderDefectsForReport,
 } from "../core/defect-store.js";
 import { findRunDir, loadRunFile } from "../core/run-store.js";
@@ -33,7 +34,7 @@ import {
   summarizeStepLog,
 } from "../core/step-log.js";
 import {
-  computeCoverageCounts,
+  computeCoverageCounts, parseStructuredReport,
 } from "../ui-server/report-parser.js";
 import { detailedTiming } from "../core/timing.js";
 import { replaceTimingBlock, timingBlock } from "../core/timing-report.js";
@@ -537,6 +538,8 @@ function extractTitleFromCharter(charterMd: string | null, fallback: string): st
 }
 
 export interface ReportRenderResult {
+  decision: ReturnType<typeof decideRound>;
+  cleanupWarning?: string;
   runId: string;
   round: string;
   reportPath: string;
@@ -695,65 +698,6 @@ export function reportRenderCommand(params: {
       : `目标 ${pace.targetMin} 分钟 ｜ 确认后墙钟 ${(pace.rawElapsedSec / 60).toFixed(1)} 分钟 ｜ 有效执行 ${(pace.elapsedSec / 60).toFixed(1)} 分钟（扣除外部等待 ${(pace.externalWaitSec / 60).toFixed(1)} 分钟）｜ UI 步骤 ${stepSummary?.uiStepsTotal ?? 0}（失败 ${stepSummary?.uiStepsFailed ?? 0}）｜ API 请求 ${stepSummary?.apiStepsTotal ?? 0}（失败 ${stepSummary?.apiStepsFailed ?? 0}）`
     : "未采集步骤日志（step-log 不存在）";
 
-  const detailsMarkdown = [
-    `# 执行明细：${title} · ${params.round}`,
-    "",
-    `> 主报告见 [report-${params.round}.md](report-${params.round}.md) ｜ 自测清单见 [charter.md](charter.md) ｜ \`runId=${runFile.runId}\``,
-    "",
-    "## 1. 完整覆盖矩阵（按业务场景与需求点）",
-    "",
-    `> 本表由本轮场景结果和清单生成。${decision.coreRisks.length ? `受阻原因见[主报告](report-${params.round}.md#3-核心验证受阻)。` : ""}`,
-    "",
-    "| 场景 / 用例 | 对应需求点 | 维度标签 | 预期来源（PRD / EXP） | 结果 | 已验证断言与剩余缺口 | 完整通过REQ | 失败REQ | 部分验证REQ | 证据 |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ...matrixRowsMd,
-    "",
-    ...(review.assertionCoverage ? [
-      "### 1.1 断言证据核查",
-      "",
-      ...review.assertionCoverage.observations.map(o =>
-        `- ${o.caseId} ${o.assertionId ?? "旧断言"} ${escapeCell(o.text)} · ${o.requirement} · ${o.reason}` +
-        (o.target ? ` [证据](${o.target})` : "")),
-      "",
-    ] : []),
-    "## 2. 接口与数据对账明细",
-    "",
-    ...wrapNarrative(
-      "api-db",
-      preservedDetails,
-      "- <按需补充关键接口入参、响应要点与只读 SQL 核对>",
-    ),
-    "",
-    "## 3. UI 与页面展示（VIEW）明细",
-    "",
-    ...wrapNarrative(
-      "ui-view",
-      preservedDetails,
-      "- <按需补充页面交互、控制台健康度与双视口截图观察；主观观感归入探索发现>",
-    ),
-    "",
-    "## 4. 数据明细与执行过程记录",
-    "",
-    "### 4.1 已登记数据库记录明细",
-    "| 表 | 行数 | 精确 ID |",
-    "| --- | --- | --- |",
-    ...dbTableRowsMd,
-    "",
-    ...(roundUnregistered.length > 0
-      ? [
-          "### 4.2 未登记 / 共享副作用记录",
-          ...roundUnregistered.map(
-            (u) => `- \`${u.table}\`（${u.case} / ${u.createdBy}）：${u.reason}`,
-          ),
-          "",
-        ]
-      : []),
-    "### 4.3 指标口径",
-    detailed ? `- 最终耗时以[主报告第 6 节](report-${params.round}.md)为准。` : `- ${timingSummaryLine}`,
-    "",
-  ].join("\n");
-
-  // --- 2. Build report-R<n>.md ---
   const reqSummaryDetail = (() => {
     if (!reqCov) return "未在 charter.md 检测到 REQ 列表";
     const active = reqCov.verified ?? reqCov.validVerified;
@@ -786,38 +730,27 @@ export function reportRenderCommand(params: {
     const note = active && blockedRetestNote(active);
     return note ? { ...defect, acceptance: [...defect.acceptance, note] } : defect;
   }) : [];
-  // Older anchored narratives included the generated label. Only the explanation is editable.
-  const narrative = preservedReport.verdict?.replace(/^-\s*\*\*提测建议\*\*[：:].*$/gm, "").trim();
-  const previous = existingReportMd && reportRecommendation(existingReportMd);
-  const superseded = roundObj.verdict || roundObj.amendments.length ||
-    (previous && previous !== decision.recommendation);
-  const verdictNotes = superseded
-    ? narrative ? ["> 以下保留原报告说明，以最新判定为准。", ...wrapNarrative("verdict", {}, narrative)] : []
-    : wrapNarrative("verdict", {}, narrative || "- **直接理由**：<请用 1–2 句写明产品级因果判断>");
-  const riskNotes = preservedReport.defects
-    ?.replace(/^(?:本轮无已证实违反 PRD \/ 已确认预期的独立产品缺陷。|暂无有效实测结果。)$/gm, "").trim();
-  const defectsDefault =
-    structuredDefects.length > 0
-      ? renderDefectsForReport(structuredDefects)
-      : decision.failureCount > 0
-        ? "<存在失败场景，请在此按产品短卡片格式逐项列出独立缺陷 [BUG-01] 及核心证据链接>"
-        : review.evidencedCount ? "本轮无已证实违反 PRD / 已确认预期的独立产品缺陷。" : "暂无有效实测结果。";
-
-  const reportMarkdown = params.timingOnly ? replaceTimingBlock(existingReportMd!, timing) : [
-    `# 自测报告：${title} · ${params.round}`,
+  const detailsMarkdown = [
+    `# 执行明细：${title} · ${params.round}`,
     "",
-    renderStatusBlock(roundObj, decision),
-    deliveryMarker,
-    `> 查看当前核证与人工审核状态：\`selftest run review --run ${runFile.runId} --round ${params.round}\``,
+    `> 主报告见 [report-${params.round}.md](report-${params.round}.md) ｜ 自测清单见 [charter.md](charter.md)`,
     "",
     `> **元信息**：\`runId=${runFile.runId}\` ｜ 轮次 \`${params.round}\` ｜ 仓库模式 \`${repoMode}\` ｜ 本地工作区 \`${runFile.branch}\` (\`${roundObj.commit}\`)${
       roundObj.targetRef ? ` ｜ 目标版本 \`${roundObj.targetRef}\`` : ""
-    } ｜ 测试服部署版本 \`${roundObj.deployedVersion ?? "未知"}\` ｜ 环境 \`${runFile.env}\` ｜ 驱动 \`${roundObj.browserDriver ?? "none"}\` ｜ 清单 [charter.md](charter.md) ｜ 完整明细 [details-${params.round}.md](details-${params.round}.md)`,
+    } ｜ 测试服部署版本 \`${roundObj.deployedVersion ?? "未知"}\` ｜ 环境 \`${runFile.env}\` ｜ 驱动 \`${roundObj.browserDriver ?? "none"}\``,
     "",
-    "## 1. 结论摘要",
+    `> 核证与审阅状态请用 \`selftest run review --run ${runFile.runId} --round ${params.round}\` 查看。`,
+    `> [结构化结果](case-results-${params.round}.json) · [数据库账本](run.json)`,
     "",
-    renderDecision(decision),
-    ...verdictNotes,
+    "## 1. 完整覆盖矩阵（按业务场景与需求点）",
+    "",
+    `> 本表由本轮场景结果和清单生成。${decision.coreRisks.length ? `受阻原因见[主报告](report-${params.round}.md#3-核心验证受阻)。` : ""}`,
+    "",
+    "| 场景 / 用例 | 对应需求点 | 维度标签 | 预期来源（PRD / EXP） | 结果 | 已验证断言与剩余缺口 | 完整通过REQ | 失败REQ | 部分验证REQ | 证据 |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...matrixRowsMd,
+    "",
+    "### 范围与进度", "",
     `- **需求点覆盖**：${reqSummaryDetail}`,
     ...(reqCov?.warnings ?? []).map(warning => "- **覆盖复核** " + warning),
     ...(review.assertionCoverage
@@ -826,47 +759,114 @@ export function reportRenderCommand(params: {
         ]
       : []),
     `- **场景统计（六态）**：共 ${counts.total} 项（通过 ${counts.pass} / 失败 ${counts.fail} / 部分覆盖 ${counts.partial} / 阻塞 ${counts.blocked} / 未执行 ${counts.untested} / 待确认 ${counts.pending}）；${coreLine}`,
-    timing && pace
-      ? `- **执行时间与步数**：目标 ${pace.targetMin} 分钟，耗时见第 6 节。UI 步骤 ${stepSummary?.uiStepsTotal ?? 0}（失败 ${stepSummary?.uiStepsFailed ?? 0}），API 请求 ${stepSummary?.apiStepsTotal ?? 0}（失败 ${stepSummary?.apiStepsFailed ?? 0}）`
-      : `- **执行时间与步数**：${timingSummaryLine}`,
-    `- **已有单测（可选）**：${loaded.config.backend.run_unit_tests ? "已启用（请填写单测结果）" : "未启用（`backend.run_unit_tests: false`，默认跳过）"}`,
-    "",
-    "## 2. 待处理问题（产品视角）",
-    "",
-    ...(structuredDefects.length > 0
-      ? [
-          "<!-- selftest:narrative:defects:start -->",
-          defectsDefault,
-          "<!-- selftest:narrative:defects:end -->",
-        ]
-      : wrapNarrative("defects", {}, review.defects.length && riskNotes
-          ? riskNotes : [defectsDefault, riskNotes].filter(Boolean).join("\n\n"))),
-    "",
-    ...(decision.coreRisks.length ? [
-      "## 3. 核心验证受阻", "", coreRiskTable(decision).markdownTable, "",
-    ] : []),
-    "## 4. 产品维度覆盖摘要",
-    "",
     charterLint
       ? `- 清单维度分布：\`FUNC\` ${charterLint.dimensionCounts.FUNC} ｜ \`RULE\` ${charterLint.dimensionCounts.RULE} ｜ \`ERR\` ${charterLint.dimensionCounts.ERR} ｜ \`VIEW\` ${charterLint.dimensionCounts.VIEW} ｜ \`CONS\` ${charterLint.dimensionCounts.CONS}`
       : "- 详见执行明细。",
     "",
-    "## 5. 数据清理与附件索引",
+    `- 判定记录　${decision.reason}`,
     "",
-    cleanup.blocked
-      ? `- **数据库登记**：共 ${recordsByTable.size} 张表 ${roundRecords.length} 行，未核对例外 ${roundUnregistered.length} 条。**禁止执行清理**，请核对账本及 \`database.cleanup_table_order\` 后重新生成清理脚本。`
-      : `- **数据库登记**：共 ${recordsByTable.size} 张表 ${roundRecords.length} 行，未登记/共享副作用 ${roundUnregistered.length} 条；清理脚本 [${cleanupFile}](${cleanupFile})（精确 \`WHERE id IN\`，**仅生成、未执行**；人工核对行数执行后运行 \`selftest cleanup mark-cleaned --run ${runFile.runId} --round ${params.round}\`）`,
+    ...(review.assertionCoverage ? [
+      "### 1.1 断言证据核查",
+      "",
+      ...review.assertionCoverage.observations.map(o =>
+        `- ${o.caseId} ${o.assertionId ?? "旧断言"} ${escapeCell(o.text)} · ${o.requirement} · ${o.reason}` +
+        (o.target ? ` [证据](${o.target})` : "")),
+      "",
+    ] : []),
+    "## 2. 接口与数据对账明细",
+    "",
+    ...wrapNarrative("api-db", preservedDetails, ""),
+    "",
+    "## 3. UI 与页面展示（VIEW）明细",
+    "",
+    ...wrapNarrative("ui-view", preservedDetails, ""),
+    "",
+    "## 4. 数据明细与执行过程记录",
+    "",
+    "### 4.1 已登记数据库记录明细",
+    `共 ${recordsByTable.size} 张表 ${roundRecords.length} 行，未核销例外 ${roundUnregistered.length} 项。`,
+    "",
+    "| 表 | 行数 | 精确 ID |",
+    "| --- | --- | --- |",
+    ...dbTableRowsMd,
+    "",
     ...(roundUnregistered.length > 0
-      ? roundUnregistered.map(
-          (u) => `  - 共享/未登记：\`${u.table}\`（${u.case}）— ${u.reason}`,
-        )
+      ? [
+          "### 4.2 未登记 / 共享副作用记录",
+          ...roundUnregistered.map(
+            (u) => `- \`${u.table}\`（${u.case} / ${u.createdBy}）：${u.reason}`,
+          ),
+          "",
+        ]
       : []),
-    `- **附件索引**：[执行明细](details-${params.round}.md) · [自测清单](charter.md) · [结构化结果](case-results-${params.round}.json)${cleanup.blocked ? "" : ` · [清理SQL](${cleanupFile})`} · [DB账本](run.json)`,
+    "### 4.3 指标口径",
+    detailed ? `- 最终耗时以[主报告末尾的耗时构成](report-${params.round}.md)为准。` : `- ${timingSummaryLine}`,
+    `- 单测配置　${loaded.config.backend.run_unit_tests ? "已启用，结果以实际执行记录为准" : "未启用"}`,
+    "",
+    ...(structuredDefects.length ? ["## 5. 缺陷与复现依据", "", renderDefectsForReport(structuredDefects), ""] : []),
+    ...reportAssets(runDir, params.round),
+  ].join("\n");
+
+  // Preserve authored text separately from regenerated cards. It must never become a new finding.
+  const narrative = preservedReport.verdict?.replace(/^-\s*\*\*提测建议\*\*[：:].*$/gm, "").trim();
+  const previous = existingReportMd && reportRecommendation(existingReportMd);
+  const superseded = roundObj.amendments.length || (previous && previous !== decision.recommendation);
+  const manualCondition = decision.reviewNote;
+  const riskNotes = preservedReport.defects
+    ?.replace(/^(?:本轮无已证实违反 PRD \/ 已确认预期的独立产品缺陷。|暂无有效实测结果。)$/gm, "").trim();
+  // Previously, generated full cards shared the defects anchor with handwritten notes.
+  // Remove only that renderer's known fields, including cards since closed or renamed.
+  const structured = review.defectSource === "defects-json";
+  const observations = structured && riskNotes
+    ? riskNotes.replace(/^### \[[^\]\n]+\] [^\n]+\r?\n- \*\*严重度 \/ 状态\*\*：[^\n]*(?:\r?\n- \*\*(?:对应需求与维度|影响范围|预期依据|最小复现|预期与实际|核心证据|修复验收|源码排查线索（仅供参考）)\*\*：[^\n]*)*/gm, "").trim()
+    : "";
+  const generatedCards = structuredDefects.filter(isActiveDefect).map(renderDefectBrief);
+  const handCards = review.defectSource === "report-md-legacy" && (riskNotes ||
+    parseStructuredReport({ reportMarkdown: existingReportMd, detailsMarkdown: null, roundName: params.round })
+      .defects.map(card => card.rawMarkdown).join("\n\n"));
+  const missingCards = decision.uncardedFailures.length > 0;
+  const needsCards = missingCards && !handCards;
+  const explanations = [
+    ...(!manualCondition && roundObj.verdict ? [roundObj.verdict.headline, ...roundObj.verdict.reasons] : []),
+    ...(narrative && superseded ? ["> 以下保留原报告说明，以最新判定为准。"] : []),
+    ...wrapNarrative("verdict", {}, narrative || ""),
+    ...(structured ? wrapNarrative("defects", {}, observations) : []),
+  ];
+  const cleanupLink = cleanup.blocked
+    ? (cleanup.warning ? "" : "尚未生成清理脚本")
+    : `[清理脚本](${cleanupFile})（${roundObj.cleanup.executedAt ? "已登记清理" : "执行前需另行授权"}）`;
+  const reportMarkdown = params.timingOnly ? replaceTimingBlock(existingReportMd!, timing) : [
+    `# 自测报告：${title} · ${params.round}`,
+    "",
+    ...(cleanup.warning ? ["> **清理提示**　" + cleanup.warning, ""] : []),
+    renderStatusBlock(roundObj, decision),
+    deliveryMarker,
+    "",
+    "## 1. 结论摘要",
+    "",
+    renderDecision(decision),
+    "",
+    ...(generatedCards.length || needsCards || handCards ? [
+      "## 2. 待处理问题（产品视角）", "",
+      ...generatedCards.flatMap(card => [card, ""]),
+      ...decision.uncardedFailures.map(({ caseId, observation }) =>
+        ["- 失败场景 " + caseId, observation, "待归并为缺陷"].filter(Boolean).join(" · ")),
+    ] : []),
+    ...(structured ? [] : wrapNarrative("defects", {}, handCards || (needsCards
+      ? "<存在失败场景，请在此按产品短卡片格式逐项列出独立缺陷 [BUG-01] 及核心证据链接>"
+      : riskNotes ?? ""))),
+    "",
+    ...(decision.coreRisks.length ? [
+      "## 3. 核心验证受阻", "", coreRiskTable(decision).markdownTable, "",
+    ] : []),
+    "## 数据清理与附件索引", "",
+    [`[执行明细](details-${params.round}.md)`, "[自测清单](charter.md)", cleanupLink].filter(Boolean).join(" · "),
+    "",
+    ...(narrative || observations || (!manualCondition && roundObj.verdict)
+      ? ["<details>", "<summary>人工说明</summary>", "", ...explanations, "", "</details>"]
+      : explanations),
     "",
     ...(timing ? [timing] : []),
-    ...reportAssets(runDir, params.round),
-    "> 范围说明：本报告数据摘要段由 `selftest report render` 确定性生成；阶段 0–4 未修改业务源码与已有单测；未执行数据库清理。",
-    "",
   ].join("\n");
 
   const written: string[] = [];
@@ -894,6 +894,8 @@ export function reportRenderCommand(params: {
     round: params.round,
     reportPath,
     detailsPath,
+    decision,
+    cleanupWarning: cleanup.warning,
     written,
     skipped,
     reportMarkdown,

@@ -11,6 +11,7 @@ import { apiBatchCommand, formatBatchResult } from "./commands/api-batch.js";
 import { charterLintCommand } from "./commands/charter.js";
 import { reviewRoundCommand } from "./commands/review.js";
 import { deliveryStamp } from "./core/export-delivery.js";
+import { roundHeadline, type RoundDecision } from "./core/round-decision.js";
 import { coverageText } from "./core/core-coverage.js";
 import { describeEvidenceAction } from "./core/assertion-evidence.js";
 import {
@@ -66,6 +67,15 @@ import {
 } from "./commands/run.js";
 import { runUiCommand } from "./commands/ui.js";
 import { CliError, emitError, emitResult } from "./utils/output.js";
+
+function decisionLines(decision?: RoundDecision, warning?: string) {
+  return [
+    ...(decision ? [roundHeadline(decision)] : []),
+    ...(warning ? ["  清理提示　" + warning] : []),
+    ...(decision?.activeDefects.map(d => "  " + [d.severity, d.id, d.title].join(" · ")) ?? []),
+    ...(decision?.coreRisks.length ? ["  核心验证受阻 " + decision.coreRisks.length + " 项，详见主报告"] : []),
+  ];
+}
 
 function csv(v?: string) {
   return v?.split(",").map(x => x.trim()).filter(Boolean);
@@ -878,7 +888,7 @@ export function buildProgram(): Command {
     .option("--require-evidence <selector=list>", "Set all rules for one assertion, e.g. '@A01=array:data.list,role:student,page:after@student'. Rules: http, json:path, array:path, page[:label[@role]], db:label. Response constraints: role:name, path:/tasks/42, request:id, action:id. Omit to keep existing rules", collectOption, [])
     .option("--rename-check <@id=text>", "Reword an assertion without changing its ID, requirements or bindings")
     .option("--bind <text=REQs>", "Bind exact assertions (repeatable). Preview with --dry-run, save, then run --check separately", collectOption, [])
-    .option("--dry-run", "Preview case changes without saving. Aggregate coverage remains current.")
+    .option("--dry-run", "Preview case changes without saving")
     .option("--rebind <text>", "Replace one existing assertion’s REQs using --req (use - to clear)")
     .option("--binding-reason <reason>", "Required for REQ corrections or replacing/removing evidence rules after any pass/fail, including the implicit file rule. Submit these corrections separately. Reordering and adding to explicit rules are exempt")
     .option("--req <list>", "REQ ID(s) bound to the assertions declared/updated by --plan or --check (e.g. REQ-28,REQ-29)")
@@ -944,22 +954,7 @@ export function buildProgram(): Command {
                 : c.requirements ? " ["+c.requirements.join(", ")+"]" : "") +
               (c.blockedBy ? " 受阻于 " + c.blockedBy : c.followUp ? " " + c.followUp.reason + " → " + c.followUp.next : "")),
             ...(r.rederivedReqs.length ? ["  Recalculated: " + r.rederivedReqs.join(", ")] : []),
-            ...(r.assertionCoverage
-              ? [
-                  `  Assertions: ${r.assertionCoverage.completed}/${r.assertionCoverage.total} (${r.assertionCoverage.percent}%) — pass ${r.assertionCoverage.passed} / fail ${r.assertionCoverage.failed} / blocked ${r.assertionCoverage.blocked} / pending ${r.assertionCoverage.pending}`,
-                ]
-              : []),
-            ...(r.coreCoverage
-              ? [
-                  `  Core closure: ${r.coreCoverage.passed} pass / ${r.coreCoverage.failed} fail / ${r.coreCoverage.partial} partial / ${r.coreCoverage.unfinished.length} unfinished${
-                    r.coreCoverage.unfinished.length > 0
-                      ? ` (remaining: ${r.coreCoverage.unfinished.join(", ")})`
-                      : ""
-                  }`,
-                ]
-              : []),
-            ...(r.reqCoverage ? [`  ${coverageText(r.reqCoverage)}`] : []),
-            ...(r.reqCoverage?.warnings ?? []).map(w => "  [WARN] " + w),
+            ...(r.reqCoverage?.issues ?? []).map(w => "  [WARN] " + w),
           ].join("\n"),
         g.json,
       );
@@ -972,7 +967,7 @@ export function buildProgram(): Command {
 
   reportCmd
     .command("render")
-    .description("Render the decision, defect cards, grouped core risks, coverage, DB ledger and timing")
+    .description("Render the release recommendation, defects and core risks. Coverage and ledgers go in execution details")
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--write", "Write generated report-R<n>.md and details-R<n>.md (skips existing files unless --force)")
@@ -994,8 +989,7 @@ export function buildProgram(): Command {
         res,
         (r) =>
           [
-            `Report Render (${r.runId} ${r.round}): ${r.stats.totalCases} cases | DB ${r.stats.dbTables} tables / ${r.stats.dbRows} rows (unregistered: ${r.stats.unregisteredRows})`,
-            ...(r.stats.reqCoverageText ? [`  ${r.stats.reqCoverageText}`] : []),
+            ...(r.written.length || r.skipped.length ? decisionLines(r.decision, r.cleanupWarning) : []),
             ...(r.written.length > 0 ? [`  Written: ${r.written.join(", ")}`] : []),
             ...(r.skipped.length > 0
               ? [`  Skipped existing (use --force to overwrite): ${r.skipped.join(", ")}`]
@@ -1645,7 +1639,7 @@ export function buildProgram(): Command {
     .option("--format <fmt>", "html | text", "html")
     .option("--images <mode>", "defects | none", "defects")
     .option("--revision <revision>", "仅导出预览时的完整报告版本")
-    .option("--out <path>", "Output file path (defaults to <runDir>/exports/<name>.html)")
+    .option("--out <path>", "HTML defaults to <runDir>/exports/<name>.html. Text prints to stdout unless --out is specified")
     .option("--dry-run", "Preview export stats and safety check without writing disk files")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
@@ -1671,7 +1665,7 @@ export function buildProgram(): Command {
             : [
                 `${r.dryRun ? "[dry-run] " : ""}Exported overview HTML: ${r.outPath}`,
                 deliveryStamp(r.delivery),
-                `  Defects: ${r.defectCount} | Pending (collapsed): ${r.pendingCount} | Embedded images: ${r.imageCount} | Size: ${(r.estimatedBytes / 1024).toFixed(1)} KB`,
+                `  Defects: ${r.defectCount} | Core risks: ${r.pendingCount} | Embedded images: ${r.imageCount} | Size: ${(r.estimatedBytes / 1024).toFixed(1)} KB`,
                 ...(r.imageCount > 0
                   ? [`  Reminder: includes ${r.imageCount} screenshot(s); visually verify no sensitive info before sharing.`]
                   : []),
@@ -1827,19 +1821,11 @@ export function buildProgram(): Command {
         res,
         (r) =>
           [
+            ...decisionLines(r.decision, r.cleanupWarning),
             `Evidence verify: ${r.ok ? "PASS" : "FAIL"} (${r.reportPath})`,
             `  交付状态：${r.delivery.label}（${r.delivery.reason}） · 报告版本 ${r.delivery.revision}`,
-            ...(r.decision ? [`  提测建议：${r.decision.headline}（${r.decision.reason}）`] : []),
-            `  Gates: files=${r.gates.files.ok ? "PASS" : "FAIL"} | report=${r.gates.report.ok ? "PASS" : "FAIL"} | assertions=${r.gates.assertions.ok ? "PASS" : "FAIL"} | sanitize=${r.gates.sanitize.ok ? "PASS" : "FAIL"} | coverage=core ${r.gates.coverage.coreClosed}/${r.gates.coverage.coreTotal}`,
-            ...(r.reqCoverage ? [`  ${coverageText(r.reqCoverage)}`] : []),
-            ...(r.assertionCoverage
-              ? [
-                  `  Assertions: ${r.assertionCoverage.completed}/${r.assertionCoverage.total} (${r.assertionCoverage.percent}%) — pass ${r.assertionCoverage.passed} / fail ${r.assertionCoverage.failed} / blocked ${r.assertionCoverage.blocked} / pending ${r.assertionCoverage.pending}`,
-                ]
-              : []),
-            ...(r.coreCoverage ? [`  Core cases: ${r.coreCoverage.total} total, ${r.coreCoverage.passed} passed, ${r.coreCoverage.failed} failed, ${r.coreCoverage.unfinished.length} unfinished`] : []),
-            `  Markdown files checked: ${r.checkedMarkdownFiles.length} (${r.checkedMarkdownFiles.join(", ")})`,
-            `  Local links checked: ${r.totalLocalLinks} (unique valid: ${r.validLinks.length}, missing: ${r.missingLinks.length}, empty: ${r.emptyFiles.length}, escaped: ${r.escapedPaths.length})`,
+            ...r.gates.report.issues.map(w => "  [报告] " + w),
+            ...r.gates.assertions.issues.map(w => "  [断言] " + w),
             ...r.missingLinks.map(
               (m) => `  [MISSING] ${m.sourceFile}:L${m.line} ${m.target}: ${m.reason}`,
             ),
@@ -1852,12 +1838,11 @@ export function buildProgram(): Command {
             ...r.placeholders.map(
               (p) => `  [PLACEHOLDER] ${p.sourceFile}:L${p.line} ${p.snippet}`,
             ),
-            `  Sanitize (text only): ${r.sanitize.clean ? "PASS" : `FAIL (${r.sanitize.findings.length} finding(s))`} (${r.sanitize.scannedFiles} text file(s) scanned${
-              r.sanitize.skippedBinaryFiles > 0
-                ? `; ${r.sanitize.skippedBinaryFiles} binary/image file(s) not scanned`
-                : ""
-            })`,
-            ...r.warnings.map((w) => `  [WARN] ${w}`),
+            ...r.sanitize.findings.map(f => `  [脱敏] ${f.file}:L${f.line} [${f.rule}]`),
+            ...(r.sanitize.skippedBinaryFiles ? ["  图片和二进制附件未做文本脱敏扫描，外发前请人工复核。"] : []),
+            ...r.warnings.filter(w => !r.gates.report.issues.includes(w) && !r.gates.assertions.issues.includes(w) &&
+              w !== r.coreCoverage?.warning && !r.reqCoverage?.warnings.includes(w) &&
+              !w.includes("未替换模板占位符")).map(w => "  [WARN] " + w),
             ...(r.groupedActions ? [r.groupedActions.markdownTable] : []),
           ].join("\n"),
         g.json,

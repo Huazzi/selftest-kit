@@ -1,3 +1,4 @@
+import { readCleanupScript } from "./cleanup.js";
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -89,7 +90,9 @@ export function evidenceVerifyCommand(params: {
       `报告/明细仍含 ${report.placeholders.length} 处未填写模板占位符`,
     );
   }
-  const round = loadRunFile(runDir).rounds.find(r => r.round === params.round);
+  const run = loadRunFile(runDir);
+  const round = run.rounds.find(r => r.round === params.round);
+  const cleanupWarning = round && readCleanupScript(runDir, run, round, loaded.config.database.cleanup_table_order).warning;
   const decision = round && decideRound({ round, review });
   let missingDefectCards = false;
   if (params.requireActions && round && decision) {
@@ -105,7 +108,7 @@ export function evidenceVerifyCommand(params: {
     const parsed = parseStructuredReport({ reportMarkdown: reportText, detailsMarkdown: null, roundName: params.round });
     const cards = new Map(parsed.defects.filter(d => d.id !== "ISSUE").map(d => [d.id, d.rawMarkdown]));
     // A card can cover multiple failures. Never count an unrelated card or an environment heading.
-    const documented = review.defects.filter(d => cards.has(d.id));
+    const documented = review.defects.filter(d => cards.has(d.id) && decision.activeDefects.some(a => a.id === d.id));
     const missing = decision.failedCaseIds.filter(id =>
       !documented.some(d => !d.cases.length || d.cases.includes(id)));
     if (missing.length) {
@@ -125,6 +128,8 @@ export function evidenceVerifyCommand(params: {
       }
     }
     if (matrix.source === "case-results-json") {
+      const recordedWarning = reportText.match(/^> \*\*清理提示\*\*\s*(.+)$/m)?.[1]?.trim();
+      if (recordedWarning !== cleanupWarning) issues.push("主报告清理提示与当前账本或脚本不符，请刷新并核对");
       const expected = decision.coreRisks.length ? coreRiskTable(decision).table : null;
       if (!isDeepStrictEqual(parsed.pendingTable, expected)) {
         issues.push("主报告与当前核心风险或解除条件不一致，请刷新报告");
@@ -261,5 +266,5 @@ export function evidenceVerifyCommand(params: {
       report.warnings.push("未能记录本次核证耗时，请检查轮次与日志写入权限。");
     }
   }
-  return { ...report, gates, decision, delivery, coreCoverage, reqCoverage, assertionCoverage, groupedActions: params.groupActions && decision?.coreRisks.length ? coreRiskTable(decision) : undefined };
+  return { ...report, gates, decision, delivery, cleanupWarning, coreCoverage, reqCoverage, assertionCoverage, groupedActions: params.groupActions && decision?.coreRisks.length ? coreRiskTable(decision) : undefined };
 }

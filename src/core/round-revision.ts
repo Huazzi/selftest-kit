@@ -5,6 +5,7 @@ import { resolveCoverageMatrix } from "../ui-server/report-parser.js";
 import { readTextIfExists } from "../utils/fs.js";
 import { localEvidenceFile } from "./assertion-evidence.js";
 import type { CharterReview } from "./charter-review.js";
+import { sortTablesChildFirst } from "./cleanup-planner.js";
 import { resolveRoundDefects } from "./defect-store.js";
 import { extractLocalMarkdownLinks } from "./evidence-verifier.js";
 import type { RunFile } from "./schemas.js";
@@ -17,7 +18,9 @@ export function digest(value: unknown) {
   return createHash("sha256").update(Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");
 }
 
-export function roundRevision(runDir: string, run: RunFile, round: string, charter: CharterReview) {
+export function roundRevision(
+  runDir: string, run: RunFile, round: string, charter: CharterReview, cleanupTableOrder: string[] = [],
+) {
   const root = realpathSync(runDir);
   const target = run.rounds.find(r => r.round === round)!;
   const report = `report-${round}.md`;
@@ -92,9 +95,12 @@ export function roundRevision(runDir: string, run: RunFile, round: string, chart
     captures: steps.filter(s => s.pageCapture || s.archive)
       .map(s => [s.case, s.ok, s.pageCapture, s.archive]),
   });
+  const records = run.records.filter(r => r.round === round);
+  // A new conflict invalidates the cleanup warning before the next render. Other valid orders do not.
+  const { conflict: cleanupConflict } = sortTablesChildFirst(records, cleanupTableOrder);
   const reportRevision = digest({
     slug: run.slug, date: target.startedAt.slice(0, 10), documents: [...documents].sort(),
-    records: run.records.filter(r => r.round === round),
+    records, cleanupConflict,
     unregistered: run.unregistered.filter(r => r.round === round),
     actions: steps.filter(s => s.case && !s.event).map(s => [s.case, s.kind, s.action, s.ok, s.note]),
   });

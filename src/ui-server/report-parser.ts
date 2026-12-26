@@ -34,6 +34,7 @@ export interface CoverageAssertionItem {
 
 export interface CoverageMatrixRow {
   caseId: string;
+  title?: string;
   unverifiedFailure?: boolean;
   verifiedReqs?: string[];
   failedReqs?: string[];
@@ -379,6 +380,7 @@ export function parseCoverageFromCaseResultsJson(
       round?: string;
       cases?: Array<{
         id?: string;
+        title?: string;
         caseId?: string;
         layer?: string;
         status?: string;
@@ -453,6 +455,7 @@ export function parseCoverageFromCaseResultsJson(
 
       rows.push({
         caseId,
+        ...(typeof c.title === "string" ? { title: c.title.trim() } : {}),
         layer: inferCaseLayer(caseId, c.layer),
         ...readFollowUp(c.followUp),
         ...(c.verifiedReqs !== undefined ? { verifiedReqs: Array.isArray(c.verifiedReqs) ? c.verifiedReqs : ["?"] } : {}),
@@ -640,11 +643,11 @@ function parseDefectCardBody(body: string, roundName?: string): {
   const fields: Array<{ label: string; valueLines: string[] }> = [];
 
   for (const line of lines) {
-    const m = line.match(/^-\s+\*\*([^*]+)\*\*[：:]\s*(.*)$/);
+    const m = line.match(/^-\s+\*\*([^*]+)\*\*(?:[：:　]\s*(.*)|$)$/);
     if (m) {
       fields.push({
         label: m[1]!.trim(),
-        valueLines: m[2]!.trim() ? [m[2]!.trim()] : [],
+        valueLines: m[2]?.trim() ? [m[2].trim()] : [],
       });
     } else if (fields.length > 0 && line.trim()) {
       fields[fields.length - 1]!.valueLines.push(line);
@@ -888,7 +891,7 @@ export function parseStructuredReport(params: {
   }
 
   return {
-    hasStructuredFormat: matchedCount >= 2,
+    hasStructuredFormat: matchedCount >= 2 || (!!secSummary && md.includes("<!-- selftest:decision -->")),
     isDualFile: Boolean(params.detailsMarkdown),
     statusBlockMarkdown,
     metaLineMarkdown,

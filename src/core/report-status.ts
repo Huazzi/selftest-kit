@@ -19,14 +19,12 @@ export function renderStatusBlock(
 ): string {
   const amendments: RoundAmendment[] = roundObj.amendments ?? [];
   if (amendments.length === 0) {
+    if (mode !== "stale") return [STATUS_START_MARKER, STATUS_END_MARKER].join("\n");
     return [
       STATUS_START_MARKER,
-      `> **最新状态摘要（${roundObj.round}，自动维护；历史正文保留不覆盖）**`,
-      ...(mode === "stale" ? [
-        `> - **当前最新结论**：**${decision.headline}**`,
-        `> - **判定依据**：${decision.reason}`,
-        STALE_NOTICE,
-      ] : ["> - **当前状态**：暂无后续更正，以下方首次执行正文为准。"]),
+      `> - **当前最新结论**：**${decision.headline}**`,
+      `> - **判定依据**：${decision.businessReason}`,
+      STALE_NOTICE,
       STATUS_END_MARKER,
     ].join("\n");
   }
@@ -39,7 +37,7 @@ export function renderStatusBlock(
 
   const lines = [
     STATUS_START_MARKER,
-    `> **最新状态摘要（${roundObj.round}，自动汇总；历史正文与证据保留不覆盖）**`,
+    ...(mode === "current" ? ["<details>", "<summary>更正记录</summary>", ""] : []),
     `> - **当前最新结论**：**${decision.headline}**（更正时间：${latest.timestamp.slice(0, 19).replace("T", " ")}）`,
     `> - **判定依据**：${decision.reason}`,
     ...(mode === "stale" ? [STALE_NOTICE] : []),
@@ -62,6 +60,7 @@ export function renderStatusBlock(
       `>   - \`${a.id}\` [${a.timestamp.slice(0, 10)}] → **${a.conclusion}**：${a.note}${refPart}`,
     );
   }
+  if (mode === "current") lines.push("", "</details>");
   lines.push(STATUS_END_MARKER);
   return lines.join("\n");
 }

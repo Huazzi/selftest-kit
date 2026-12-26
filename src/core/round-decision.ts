@@ -17,9 +17,13 @@ interface ActiveDefect extends Pick<StoredDefect, "id" | "title" | "severity"> {
 export interface RoundDecision {
   recommendation: Recommendation;
   headline: string;
+  businessReason: string;
+  verifiedScope?: string;
   reason: string;
   failureCount: number;
   failedCaseIds: string[];
+  uncardedFailures: { caseId: string; observation: string }[];
+  reviewNote?: string;
   conflict?: string;
   coreRisks: CoreRisk[];
   activeDefects: ActiveDefect[];
@@ -46,11 +50,19 @@ export function coreRiskTable(decision: RoundDecision) {
 
 export const DECISION_MARKER = "<!-- selftest:decision -->";
 
+export function roundHeadline(decision: RoundDecision): string {
+  const missing = decision.uncardedFailures.map(f => f.caseId);
+  return [decision.headline, decision.businessReason, missing.join("、"), decision.conflict, decision.reviewNote].filter(Boolean).join(" · ");
+}
+
 export function renderDecision(decision: RoundDecision): string {
   return [
     DECISION_MARKER,
     `- **提测建议**：**${decision.headline}**`,
-    `- **判定依据**：${decision.reason}`,
+    `- **判定依据**：${decision.businessReason}`,
+    ...(decision.conflict ? [`- **需复核**　${decision.conflict}`] : []),
+    ...(decision.reviewNote ? [`- **评审说明**　${decision.reviewNote}`] : []),
+    ...(decision.verifiedScope ? [`- 已验证${decision.verifiedScope}，未发现异常。`] : []),
   ].join("\n");
 }
 
@@ -124,6 +136,13 @@ export function decideRound({ round, review }: DecisionInput): RoundDecision {
     row.failedReqs?.length || row.checks?.some(check => check.status === "fail"));
   const failedCaseIds = failed.map(row => row.caseId.split(/\s+/)[0]!);
   const active = defects.filter(isActiveDefect);
+  const uncardedFailures = failed.flatMap((row, index) => {
+    const caseId = failedCaseIds[index]!;
+    if (active.some(d => d.id !== "ISSUE" && (!d.cases.length || d.cases.includes(caseId)))) return [];
+    const check = row.checks?.find(c => c.status === "fail" || c.recordedStatus === "fail");
+    const observation = (check?.text || row.summary || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    return [{ caseId, observation }];
+  });
   const summary = summarizeRisks(review.coreGaps, active);
   const high = active.filter(d => d.severity === "P0" || d.severity === "P1");
   const amendment = round.amendments.at(-1);
@@ -132,9 +151,36 @@ export function decideRound({ round, review }: DecisionInput): RoundDecision {
     : round.verdict?.recommendation ?? (legacy && reportMarkdown ? reportRecommendation(reportMarkdown) : undefined);
   const explanation = amendment ? [amendment.note, ...amendment.remainingRisks].join("。")
     : round.verdict ? [round.verdict.headline, ...round.verdict.reasons].join("。") : "";
+  // Never derive the shareable explanation from verdict text, amendments or diagnostic output.
+  function businessReason(recommendation: Recommendation) {
+    if (recommendation === "pending") return "尚无足够的核心实测结果";
+    if (recommendation === "review") return "测试结论需要复核";
+    if (recommendation === "pass") return "本轮核心场景已验证，未发现阻断性问题";
+    if (recommendation === "conditional") {
+      const risks = summary.coreRisks.length;
+      const folded = summary.activeDefects.filter(d => d.blockedBranches.length);
+      return [
+        risks && `${risks} 项核心验证受阻`,
+        folded.length && `有必要分支需随 ${folded.map(d => d.id).join("、")} 复测`,
+      ].filter(Boolean).join("，") || "提测前需确认本轮约定的附加条件";
+    }
+    const lead = high.find(d => d.severity === "P0") ?? high[0] ??
+      active.find(d => failed.length && (!d.cases.length || d.cases.some(id => failedCaseIds.includes(id))));
+    if (lead) {
+      const impact = review.defectSource === "defects-json" ? (lead.impact || lead.title).trim() : "";
+      const label = `${lead.severity} 缺陷${lead.id ? " " + lead.id : ""}`;
+      return impact && impact.length <= 60 && !/[\r\n]/.test(impact)
+        ? `${label}，${impact.replace(/。$/, "")}` : `${label} 影响本轮验收`;
+    }
+    return failed.length ? `${failed.length} 项场景实测失败，待归并为缺陷` : "本轮评审决定暂缓提测";
+  }
   const result = (recommendation: Recommendation, reason: string, conflict?: string,
     headline = labels[recommendation]): RoundDecision => ({
-    recommendation, headline, failureCount: failed.length, failedCaseIds, ...summary, ...(conflict ? { conflict } : {}),
+    recommendation, headline, businessReason: businessReason(recommendation), verifiedScope: review.verifiedScope,
+    // Only internal surfaces display the actual condition from a stricter manual decision.
+    reviewNote: !conflict && recommendation === manual && (manual === "conditional" ||
+      (manual === "block" && !failed.length && !high.length)) ? amendment?.note ?? round.verdict?.headline : undefined,
+    failureCount: failed.length, failedCaseIds, uncardedFailures, ...summary, ...(conflict ? { conflict } : {}),
     reason: [conflict, reason, conflict ? amendment && `更正记录「${amendment.conclusion}」的理由为${explanation}` : explanation]
       .filter(Boolean).join("。"),
   });
@@ -162,7 +208,7 @@ export function decideRound({ round, review }: DecisionInput): RoundDecision {
     return result(manual, explanation ? "" : "历史报告尚未给出明确建议");
   }
   if (matrix.source !== "case-results-json" &&
-      reportMarkdown?.includes(`](case-results-${round.round}.json)`)) {
+      (reportMarkdown?.includes(DECISION_MARKER) || reportMarkdown?.includes(`](case-results-${round.round}.json)`))) {
     return result("review", "", "报告引用的结构化结果缺失，请复核");
   }
   if (!matrix.rows.length && !defectConflict) {

@@ -5,7 +5,7 @@ import { describeEvidenceAction } from "../core/assertion-evidence.js";
 import { loadCaseResultsFile } from "../core/case-store.js";
 import { assertReviewedScope } from "../core/charter-review.js";
 import { sortTablesChildFirst } from "../core/cleanup-planner.js";
-import { decideRound } from "../core/round-decision.js";
+import { decideRound, roundHeadline } from "../core/round-decision.js";
 import {
   type LoadedConfig,
   deriveEnvLabel,
@@ -329,10 +329,7 @@ function roundWork(runDir: string, run: RunFile, round: RunRound, cleanupOrder: 
 export function formatRoundWork(work: ReturnType<typeof roundWork>, all = false) {
   const { decision, ledgerWarning, defectRetests, assertionCoverage } = work;
   const branch = (g: CoreGap) => [branchLabel(g), g.behavior !== g.caseId && g.behavior].filter(Boolean).join(" ");
-  const lines = [
-    decision.recommendation === "conditional" && work.coreGaps.length && !work.hasManualDecision ? decision.headline
-      : decision.headline + " · " + decision.reason,
-  ];
+  const lines = [roundHeadline(decision)];
   if (ledgerWarning) lines.push("[WARN] " + ledgerWarning);
   for (const risk of [...decision.coreRisks].sort(pendingFirst)) {
     const title = onlyBlocked(risk) ? "核心受阻" : "优先核对";
