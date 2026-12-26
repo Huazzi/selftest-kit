@@ -113,6 +113,14 @@ selftest init --blackbox
 - 按组填写结果矩阵。`run pace` 和 `evidence verify` 通过 coreCoverage 区分已通过、已失败、部分覆盖、未完成编号及无实测结果的核心组。`--require-actions` 还会拒绝核心行缺失、重复、无法识别或实测断言没有证据链接的报告。未完成项如实列明且有补测动作时可以交付受限报告，CLI 会保留覆盖告警。
 - 场景覆盖矩阵统一为六态：**通过、失败、部分覆盖、阻塞、未执行、待确认**（不符合 PRD 或已确认业务预期 `EXP-xxx` 统一归入「失败」，「预期来源」作为独立字段标注 `PRD` / `EXP-xxx`）。主报告「3. 待补验证」表按模板列出关联用例、原因、建议负责人、下一步、验收标准，UI 通过完整编号映射到矩阵，支持搜索负责人、原因或预期来源。旧版混合状态保留为未细分。历史报告可在同目录加 `report-R1-actions.md`，沿用该节标题和表头补充操作建议，不改原判定。
 
+### 提测建议与报告核证
+
+[P1b.3 判定规则](dev-plan/p1b-3-round-decision.md)适用于主报告、工作台、分享预览、HTML 和群简报。新轮次独立判定，没有实测结果时显示“待判定”。失败场景、失败断言、失败需求或活动 P0/P1 会阻止放行。核心闭环数包含有证据的失败。尚未登记缺陷卡的失败会显示“待归并”。
+
+1. 用 `run case`、`run bug` 记录事实，按需用 `run verdict` 记录初次人工建议。已有更正时，后续改判继续用 `run amend`，填写面向接收人的理由。最新更正优先，不能抹去失败事实。
+2. 写入结果后如见“正文待刷新”，先核对手工内容。对于 CLI 生成且人工内容在保留区内的报告，可用 `report render --run <id> --round R1 --write --force` 刷新。仅改时间用 `--timing-only --write`。
+3. 外发前执行 `selftest evidence verify --run <id> --round R1 --require-actions --json`。查看 `ok` 判断核证是否通过，查看 `decision.headline` 和 `decision.reason` 判断是否提测。核证通过的报告可以明确写着“不建议提测”。冲突详见 `gates.report.issues`。更正后重新导出，已保存的外发文件不会自动同步。
+
 ### 首测耗时构成（P0，可选）
 
 在目标项目的 `selftest/config.yaml` 中开启，省略或设为 `false` 沿用原流程。开启后再发起新的自测会话。
