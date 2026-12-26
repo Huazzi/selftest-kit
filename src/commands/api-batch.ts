@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import { evaluateAssertions, getJsonPath, parseJsonLosslessBigInt, loadRoundVars, redactSensitiveData, resolveRoleAuth, saveRoundVars } from "../core/api-client.js";
 import { loadConfig } from "../core/config.js";
+import { assertReviewedScope } from "../core/charter-review.js";
 import { findRunDir, loadRunFile } from "../core/run-store.js";
 import { stepContext, type StepContext } from "../core/timing.js";
 import { appendStepLog, dbRecovery, readStepLog } from "../core/step-log.js";
@@ -152,6 +153,11 @@ export async function apiBatchCommand(params: StepContext & Pick<ApiRequestParam
     refs.set(item.label, new Set());
   }
   if (params.dryRun) return { ok:true, dryRun:true, preview, results:[] };
+  const writes = parsed.data.filter(item => item.recordTable);
+  if (writes.length) assertReviewedScope(runDir, params.round, loaded.config, {
+    roles: writes.map(item => item.role ?? params.role!),
+    writeCases: writes.map(item => item.testCase ?? params.testCase ?? item.label),
+  });
   known = initial;
   const { testCase: batchCase, label: _label, ...request } = params;
   const results = [];

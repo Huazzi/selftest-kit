@@ -3,6 +3,7 @@ import { join, relative, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { loadConfig } from "../core/config.js";
+import { assertReviewedScope } from "../core/charter-review.js";
 import { expandFlow, flowParams } from "../core/flow-params.js";
 import { parseActArgs, parseWaitReadyArgs, type SequenceGuard } from "../core/role-browser.js";
 import { findRunDir, loadRunFile } from "../core/run-store.js";
@@ -92,6 +93,9 @@ export async function actSequence(params: StepContext & {
     return { s, guard, args };
   });
 
+  if (writeSeen) assertReviewedScope(runDir, params.round, loaded.config, {
+    roles: [params.role], writeCases: [params.testCase!],
+  });
   mkdirSync(dir, { recursive: true });
   const steps = [];
   const statuses: number[] = [];

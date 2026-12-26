@@ -6,6 +6,7 @@ import { runForwarded } from "../utils/child.js";
 import { categoryOf, stepContext, type StepContext } from "../core/timing.js";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { loadConfig } from "../core/config.js";
+import { assertReviewedScope } from "../core/charter-review.js";
 import { runRoleBrowser, type SequenceGuard } from "../core/role-browser.js";
 import { beginWrite, findRunDir, loadRunFile, reconcileMessage, saveRunFile } from "../core/run-store.js";
 import {
@@ -151,11 +152,16 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
   if (params.writeTable !== undefined && (!params.writeTable || !params.role || !params.testCase || args[0] !== "act")) {
     throw new CliError("--write-table requires --role, --case and agent-browser act.", 2);
   }
+  const checkScope = () => assertReviewedScope(runDir, params.round, loaded.config, {
+    roles: params.role ? [params.role] : [], writeCases: params.writeTable ? [params.testCase!] : [],
+  });
+  if (cmd === "agent-browser" && args[0] === "act") checkScope();
   checkBrief(params, !!params.role && !!params.label && /^[\w-][\w.-]*$/.test(params.label));
   const brief = params.brief ? { ...params, file: join(runDir, "evidence", params.round, params.label + ".json") } : undefined;
   if (brief && existsSync(brief.file)) throw new CliError("Duplicate browser evidence label.", 2);
   let writeEntry: number | undefined;
   const beforeWrite = params.writeTable ? () => {
+    checkScope();
     writeEntry = beginWrite(runDir, params.round, params.writeTable!, params.testCase!, "act:" + params.role);
   } : undefined;
   if (params.saveNetwork && (!params.role || !["act","wait-ready"].includes(args[0]!) || !args.includes("--wait-api"))) {

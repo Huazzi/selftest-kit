@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { loadCaseResultsFile } from "../core/case-store.js";
 import { describeEvidenceAction } from "../core/assertion-evidence.js";
 import { lintCharterMarkdown } from "../core/charter-linter.js";
+import { assertReviewedScope } from "../core/charter-review.js";
 import {
   type LoadedConfig,
   deriveEnvLabel,
@@ -261,6 +262,7 @@ export function runResumeCommand(params: {
     throw new CliError(`Round "${params.round}" not found in run ${params.runId}.`, 2);
   }
 
+  assertReviewedScope(runDir, params.round, loaded.config, { roles });
   let reopened = false;
   if (roundObj.status !== "open") {
     roundObj.status = "open";
@@ -579,6 +581,7 @@ export function runLogStepCommand(params: StepContext & {
     throw new CliError("Activity category must match --action", 2);
   }
   const starting = params.activity && params.action === "start";
+  if (starting) assertReviewedScope(runDir, params.round, loaded.config, { roles: params.roles });
   if (params.roles && !starting) throw new CliError("--roles requires --activity --action start", 2);
   const roles = declaredRoles(loaded, params.roles);
   const dbEvent = params.activity && params.action.startsWith("db-");

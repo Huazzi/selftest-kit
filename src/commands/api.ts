@@ -19,6 +19,7 @@ import {
   saveRoundVars,
 } from "../core/api-client.js";
 import { loadConfig } from "../core/config.js";
+import { assertReviewedScope } from "../core/charter-review.js";
 import { addRecord, beginWrite, reconcileMessage, findRunDir, loadRunFile } from "../core/run-store.js";
 import { stepContext, categoryOf, type StepContext } from "../core/timing.js";
 import { type StepLogEntry, StepPhaseSchema } from "../core/schemas.js";
@@ -248,6 +249,12 @@ export async function apiRequestCommand(
     s !== undefined && !params.onBatchEvent ? interpolateVars(s, vars) : s;
 
   const method = (params.method ?? "GET").trim().toUpperCase();
+  const writeCase = params.testCase || params.batchCase || params.label || "API";
+  if (runDir && params.round && (params.recordTable || !["GET", "HEAD", "OPTIONS"].includes(method))) {
+    assertReviewedScope(runDir, params.round, loaded.config, {
+      roles: params.role ? [params.role] : [], writeCases: params.recordTable ? [writeCase] : [],
+    });
+  }
   checkBrief(params, !!params.savePath || !!(runDir && params.label));
   if (params.brief && (params.where?.length || params.filterText || params.filterRunId)) {
     throw new CliError("Use --brief with projections, without evidence filters.", 2);
@@ -338,7 +345,6 @@ export async function apiRequestCommand(
     }
   }
   const captureSpecs = parseCaptureSpecs(params.capture);
-  const writeCase = params.testCase || params.batchCase || params.label || "API";
   const writeEntry = params.recordTable
     ? beginWrite(runDir!, params.round!, params.recordTable, writeCase, `api:${method} ${targetUrl.pathname}`)
     : undefined;
