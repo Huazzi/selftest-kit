@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -11,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runDoctor } from "../src/commands/doctor.js";
 import { installSkill } from "../src/commands/init.js";
@@ -113,6 +114,54 @@ describe("verifyRunEvidence", () => {
       "evidence/R1/escape-link.txt",
     ]);
     expect(res.sanitize.clean).toBe(false);
+  });
+
+  it("keeps the sanitization scan inside the run and reports broken links without aborting the rest of the scan", () => {
+    const outer = makeTempDir(), runDir = join(outer, "run");
+    mkdirSync(runDir);
+    writeFileSync(join(runDir, "report-R1.md"), "[正常材料](alias.txt)");
+    writeFileSync(join(runDir, "proof.txt"), "页面可见");
+    symlinkSync("proof.txt", join(runDir, "alias.txt"));
+    expect(verifyRunEvidence({ runDir, round: "R1" }).ok).toBe(true);
+
+    writeFileSync(join(outer, "private.txt"), "EXTERNAL Bearer abcdef1234567890secretToken");
+    symlinkSync("../private.txt", join(runDir, "escaped.txt"));
+    symlinkSync("missing.txt", join(runDir, "dangling.txt"));
+    symlinkSync(".", join(runDir, "loop"));
+    writeFileSync(join(runDir, "zz-leak.txt"), "Bearer leakedSyntheticToken123456");
+    const result = verifyRunEvidence({ runDir, round: "R1" });
+    expect(result.sanitize.clean).toBe(false);
+    const findings = result.sanitize.findings.map(f => [basename(f.file), f.rule]);
+    expect(findings).toContainEqual(["escaped.txt", "unsafe-symlink"]);
+    expect(findings).toContainEqual(["dangling.txt", "unreadable-file"]);
+    expect(findings).toContainEqual(["loop", "unsafe-symlink"]);
+    expect(findings.filter(([, rule]) => rule === "bearer-token")).toEqual([["zz-leak.txt", "bearer-token"]]);
+    expect(JSON.stringify(result)).not.toContain("EXTERNAL");
+  });
+
+  it("reports unreadable Markdown and unlinked text without treating skipped scans as clean", () => {
+    const runDir = makeTempDir();
+    writeFileSync(join(runDir, "report-R1.md"), "[快照](proof.md)");
+    for (const name of ["proof.md", "hidden.txt"]) {
+      writeFileSync(join(runDir, name), "材料");
+      chmodSync(join(runDir, name), 0);
+    }
+    const result = verifyRunEvidence({ runDir, round: "R1" });
+    expect(result.ok).toBe(false);
+    expect(result.missingLinks).toMatchObject([{ target: "proof.md" }]);
+    expect(result.sanitize).toMatchObject({ clean: false, scannedFiles: 1 });
+    expect(result.sanitize.findings.map(f => f.rule)).toEqual(["unreadable-file", "unreadable-file"]);
+  });
+
+  it("scans HTML page snapshots for credentials even when their aliases have different extensions", () => {
+    const runDir = makeTempDir();
+    writeFileSync(join(runDir, "report-R1.md"), "[快照](alias.htm)");
+    writeFileSync(join(runDir, "page.html"), "<p>Bearer leakedSyntheticToken123456</p>");
+    writeFileSync(join(runDir, "note.data"), "Bearer leakedSyntheticToken123456");
+    symlinkSync("note.data", join(runDir, "alias.htm"));
+    const result = verifyRunEvidence({ runDir, round: "R1" });
+    expect(result.sanitize.findings.map(f => f.rule)).toEqual(["bearer-token", "bearer-token"]);
+    expect(result.ok).toBe(false);
   });
 
   it("recursively verifies links inside referenced details-R<n>.md and skips charter.md recursion", () => {

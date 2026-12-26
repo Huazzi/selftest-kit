@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { sanitizeScan, type SanitizeReport } from "./sanitizer.js";
 
@@ -221,12 +221,17 @@ export function verifyRunEvidence(params: {
       }
 
       const st = statSync(realResolved);
-      if (!st.isFile()) {
+      let readable = false;
+      try {
+        accessSync(realResolved, constants.R_OK);
+        readable = Boolean(st.mode & 0o444);
+      } catch { /* Do not queue unreadable Markdown for recursive verification. */ }
+      if (!st.isFile() || !readable) {
         missingLinks.push({
           sourceFile: sourceRel,
           target: link.target,
           line: link.line,
-          reason: "Referenced path is not a regular file",
+          reason: st.isFile() ? "Referenced file is unreadable" : "Referenced path is not a regular file",
         });
         continue;
       }

@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { extname, join } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { extname, isAbsolute, join, relative, sep } from "node:path";
 
 export interface SanitizeFinding {
   file: string;
@@ -18,6 +18,8 @@ export interface SanitizeReport {
 const SCANNABLE_EXTENSIONS = new Set([
   ".md",
   ".txt",
+  ".htm",
+  ".html",
   ".json",
   ".jsonl",
   ".yaml",
@@ -74,38 +76,6 @@ function redactSnippet(lineText: string): string {
   const trimmed = lineText.trim();
   if (trimmed.length <= 12) return "***REDACTED***";
   return `${trimmed.slice(0, 8)}...***REDACTED***`;
-}
-
-function collectFiles(
-  targetPath: string,
-  out: string[],
-  counters: { skippedBinaryFiles: number },
-): void {
-  const st = statSync(targetPath);
-  if (st.isFile()) {
-    if (SCANNABLE_EXTENSIONS.has(extname(targetPath).toLowerCase())) {
-      out.push(targetPath);
-    } else {
-      counters.skippedBinaryFiles += 1;
-    }
-    return;
-  }
-  if (st.isDirectory()) {
-    for (const entry of readdirSync(targetPath)) {
-      if (entry === "node_modules" || entry === ".git") continue;
-      const full = join(targetPath, entry);
-      const entryStat = statSync(full);
-      if (entryStat.isDirectory()) {
-        collectFiles(full, out, counters);
-      } else if (entryStat.isFile()) {
-        if (SCANNABLE_EXTENSIONS.has(extname(entry).toLowerCase())) {
-          out.push(full);
-        } else {
-          counters.skippedBinaryFiles += 1;
-        }
-      }
-    }
-  }
 }
 
 export function isScannableTextFile(filePath: string): boolean {
@@ -185,20 +155,47 @@ export function sanitizeScan(targetPath: string): SanitizeReport {
     throw new Error(`Path not found for sanitize scan: ${targetPath}`);
   }
 
-  const files: string[] = [];
-  const counters = { skippedBinaryFiles: 0 };
-  collectFiles(targetPath, files, counters);
+  const root = realpathSync(targetPath);
   const findings: SanitizeFinding[] = [];
+  const activeDirs = new Set<string>(), scanned = new Set<string>();
+  let scannedFiles = 0, skippedBinaryFiles = 0;
 
-  for (const file of files) {
-    const content = readFileSync(file, "utf8");
-    findings.push(...scanTextForSecrets(content, file));
+  function visit(file: string): void {
+    try {
+      const real = realpathSync(file);
+      const rel = relative(root, real);
+      if (isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep) || activeDirs.has(real)) {
+        findings.push({ file, line: 0, rule: "unsafe-symlink", snippet: "链接越界或形成目录循环" });
+        return;
+      }
+      if (scanned.has(real)) return;
+      const info = statSync(real);
+      if (!(info.mode & 0o444)) {
+        findings.push({ file, line: 0, rule: "unreadable-file", snippet: "缺少读取权限" });
+        return;
+      }
+      if (info.isDirectory()) {
+        const entries = readdirSync(real);
+        activeDirs.add(real);
+        for (const entry of entries) {
+          if (entry !== "node_modules" && entry !== ".git") visit(join(real, entry));
+        }
+        activeDirs.delete(real);
+      } else if (info.isFile()) {
+        if (!isScannableTextFile(real) && !isScannableTextFile(file)) {
+          skippedBinaryFiles++;
+          return;
+        }
+        const content = readFileSync(real, "utf8");
+        findings.push(...scanTextForSecrets(content, file));
+        scannedFiles++;
+      }
+      scanned.add(real);
+    } catch {
+      findings.push({ file, line: 0, rule: "unreadable-file", snippet: "文件、目录或链接不可读" });
+    }
   }
+  visit(targetPath);
 
-  return {
-    scannedFiles: files.length,
-    skippedBinaryFiles: counters.skippedBinaryFiles,
-    findings,
-    clean: findings.length === 0,
-  };
+  return { scannedFiles, skippedBinaryFiles, findings, clean: findings.length === 0 };
 }
