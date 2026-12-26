@@ -53,7 +53,7 @@
      selftest report render --run <runId> --round <R1> --write --json
      ```
      同轮续测后，先检查报告顶部是否提示“正文待刷新”。核对手写内容均已保留在成对的 `selftest:narrative` 锚点内，且结构化缺陷卡已收录卡片内容，再对生成的报告使用 `--write --force`。先预览并保留锚点外的手写内容。单独执行 `--write` 会跳过已存在的报告。刷新会按当前结果和最新更正重算建议，保留更正索引。
-   - 交付前完成步骤 7 的严格核证。更正后需要重新导出。两个导出入口默认写入 `<runDir>/exports/`，外发前执行二次脱敏与路径清洗。
+   - 交付前完成步骤 7 的严格核证。人工审阅前的导出仅供预览。审阅后用最新的完整报告版本加 `--revision <revision>` 导出，更正后重新核证、审阅和导出。两个导出入口默认写入 `<runDir>/exports/`，外发前执行二次脱敏与路径清洗，人工核对截图。
      - 给人的单文件离线总览：`selftest export overview --run <runId> --round <R1> [--format html|text]`
      - 给开发 Agent 的极简缺陷包（`bugs.md + evidence/`）：`selftest export bugs --run <runId> --round <R1> [--bugs BUG-01,BUG-02]`
    - 保留自动生成的「提测建议」和「判定依据」。补全「直接理由」占位符、独立缺陷短卡片、风险观察与必要明细。没有实测结果时保留待判定。失败待归并时先核对共因，再建卡。核心闭环包含失败，不能按闭环数推断通过。
@@ -106,7 +106,11 @@
 
 ## 强制暂停（人工闸门 2）
 
+默认主报告的 `evidence verify --require-actions` 写入核证结果。`--group-actions` 和 `--report` 只做检查。运行 `selftest run review --run <id> --round R1 --json`，保留完整 `revision`，向用户展示前 12 位、`label` 和 `reason`。只有 `verified` 或 `limited` 可提交审阅，受限版明确列出缺口。若过期，先核对清单与变化内容，按需重新生成，再严格核证。仅用 `--timing-only` 刷新生成的计时块可以保留审核。
+
 向用户汇报：主报告路径、提测结论与直接理由、**PRD 需求点覆盖率与未覆盖 REQ 列表**、独立缺陷编号列表、待确认的 `proposed` 预期（若有），以及 `cleanup-R<n>.sql` 路径、DB 预计删除行数与需人工清理的外部资源。等待用户进入阶段 5 决策。
+
+工作台由用户点击「复核报告」。独立对话中，用户明确审阅本版后才可用 `selftest run review --run <id> --round R1 --gate report --revision <审阅时的完整版本> --by "<实际审核人或当前用户>" --note "<审阅意见>"` 记录原意。核对返回的 `reportReview=current`。若版本变化，重新提交审阅。审阅不改变提测建议，也不授权清理、外发或确认预期。
 
 ## 同轮补充核验与更正（不覆盖历史正文）
 

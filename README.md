@@ -167,6 +167,21 @@ selftest run case --run "$RUN_ID" --round R1 --id SC-08 --check '@A02=pass' \
 2. 写入结果后如见“正文待刷新”，先核对手工内容。对于 CLI 生成且人工内容在保留区内的报告，可用 `report render --run <id> --round R1 --write --force` 刷新。仅改时间用 `--timing-only --write`。
 3. 外发前执行 `selftest evidence verify --run <id> --round R1 --require-actions --json`。查看 `ok` 判断核证是否通过，查看 `decision.headline` 和 `decision.reason` 判断是否提测。核证通过的报告可以明确写着“不建议提测”。冲突详见 `gates.report.issues`。更正后重新导出，已保存的外发文件不会自动同步。
 
+### 两道人工审核与交付版本
+
+在工作台用「发送修改并重新预览」提出修改。核对目标环境、角色、写入用例与暂缓原因后，才用「确认此版本并执行」。新轮次需要重新确认。报告详情的「复核报告」只记录对本版内容的审阅，提测建议和清理权限保持独立。
+
+在命令行先用 `selftest run review --run <id> --round R1 --json` 查看状态。仅在用户明确确认所展示版本后记录审核。下列两条命令分别在执行前和报告核证后使用。
+
+```bash
+selftest run review --run <id> --round R1 --gate charter --revision <charter.revision> --by "<审核人>" --note "<确认范围>"
+selftest run review --run <id> --round R1 --gate report --revision <revision> --by "<审核人>" --note "<审阅意见>"
+```
+
+只有默认主报告的 `evidence verify --require-actions` 写入核证记录。带 `--report` 或 `--group-actions` 时仅检查和预览。核证通过后，覆盖有缺口或缺少清单确认时显示受限版。用例、缺陷、更正、所引证据或正文变化后需重新核证和审阅。单独刷新生成的计时块不会使审核过期。
+
+审阅后用最新的完整 `revision` 执行 `export overview` 或 `export bugs` 的 `--revision` 校验。检测到版本变化会中止导出。未审阅、过期和缺少核证记录的材料均标明「仅供预览」。[状态含义和兼容范围](dev-plan/p1b-5-delivery.md)
+
 ### 首测耗时构成（P0，可选）
 
 在目标项目的 `selftest/config.yaml` 中开启，省略或设为 `false` 沿用原流程。开启后再发起新的自测会话。
@@ -245,6 +260,7 @@ selftest preflight --capabilities api,db,ui [--roles admin] [--driver agent-brow
 selftest dispatch analyze [--base origin/main]
 selftest run start --slug order-submit [--title "订单提交"] [--prd <path>...]
 selftest charter lint --run <runId> [--json]
+selftest run review --run <runId> --round R1 --json
 selftest run next-round --run <runId> [--driver playwright-mcp|ego-browser] [--prd <path>...]
 selftest run case --run <runId> --round R1 --id SC-01 --status 通过 --source "PRD §2.1" --verified-reqs REQ-01 --summary "主流程闭环" --evidence "截图=evidence/R1/SC-01.png" --json
 selftest report render --run <runId> --round R1 --write --json
@@ -256,7 +272,7 @@ selftest exec --run <runId> --round R1 --role admin -- agent-browser snapshot -i
 selftest exec --run <runId> --round R1 --role admin -- agent-browser discover
 selftest api request --run <runId> --round R1 --role admin --path /orders --pick data.items --where status=paid --max-items 3 --json
 selftest api batch --run <runId> --round R1 --role admin --file fixtures.json --json
-selftest evidence verify --run <runId> --round R1 --require-actions --group-actions
+selftest evidence verify --run <runId> --round R1 --require-actions [--group-actions]
 selftest exec --run <runId> --round R3 --phase exec --driver ego-browser -- ego-browser nodejs -e '...'
 selftest run log-step --run <runId> --round R2 --phase exec --driver playwright-mcp --action "click submit" --ok true --duration-ms 420
 selftest run metrics --run <runId> --round R1 --from-log --auth-failures 0 --notes "stable"

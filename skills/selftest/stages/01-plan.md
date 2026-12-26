@@ -111,4 +111,6 @@ selftest charter lint --run <runId> [--target-min <15|30|自定义>] --json
 4. **高亮列出全部「需复核（needs_review）」与「待确认」项**；
 5. 本次拟启用的能力（浏览器驱动、黑盒接口、后台 DB 只读对账；默认不跑代码单测，如需加跑请确认）。
 
-**未获用户确认，绝不进入阶段 2 或阶段 3。**
+用 `selftest run review --run <id> --round R1 --json` 读取并保留 `charter.revision`，展示前 12 位、目标环境、角色和 `charter.writes`。清单的「角色」填本轮配置别名，「写操作」明确填「是」或「否」。登记写入时 `--case` 必须匹配允许写入的用例。暂缓、待确认以及没有声明写入的用例不能登记新写入。
+
+**未获用户确认，绝不进入阶段 2 或阶段 3。** 工作台等待用户点击「确认此版本并执行」。独立对话中，用户明确确认本版后才可记录原意，用 `selftest run review --run <id> --round R1 --gate charter --revision <预览时的完整版本> --by "<实际审核人或当前用户>" --note "<确认范围>"`。核对 `charter.status=current`。收到修改、版本冲突或变更目标、角色、写入范围、验收依据时，重新预览并等待确认，禁止换成新版本自动重试。每轮单独确认。
