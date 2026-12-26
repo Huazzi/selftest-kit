@@ -32,7 +32,7 @@ export function describeEvidenceAction(action: EvidenceAction) {
 
 export interface EvidenceObservation extends Omit<EvidenceAction, "next"> {
   requirement: string;
-  outcome: "ok" | "empty" | "missing" | "review" | "legacy";
+  outcome: "ok" | "empty" | "missing" | "review" | "legacy" | "blocked";
   target?: string;
   requestId?: string;
 }
@@ -112,7 +112,7 @@ function screenshot(file: string, data: Buffer): boolean {
 
 export function checkEvidence(root: string, round: string, row: CoverageMatrixRow, check: CoverageAssertionItem): EvidenceObservation[] {
   const identity = { caseId: row.caseId.split(/\s+/)[0]!, assertionId: check.id, text: check.text, recordedStatus: check.status };
-  if (!check.requirements && !check.evidence?.length && (check.status === "pending" || check.status === "blocked")) return [];
+  if (!check.requirements && !check.evidence?.length && check.status === "pending") return [];
   const parsed = CaseAssertionSchema.shape.requirements.safeParse(check.requirements);
   if (!parsed.success) return [{ ...identity, requirement: "unknown", outcome: "review", reason: "证据要求格式错误" }];
   const legacy = !check.id && !check.requirements;
@@ -121,6 +121,13 @@ export function checkEvidence(root: string, round: string, row: CoverageMatrixRo
     const file = localEvidenceFile(root, target, legacy ? undefined : round);
     return file ? [{ target, file }] : [];
   });
+  // Blocker evidence explains why the target action could not be taken. Keep
+  // checking its references, but defer the target's contract until unblocked.
+  if (check.status === "blocked") {
+    const broken = files.length !== refs.length;
+    return [{ ...identity, requirement: "前置条件", outcome: broken ? "missing" : "blocked",
+      reason: broken ? "阻塞材料存在失效引用" : "前置条件未满足，尚未核查目标断言" }];
+  }
   const responses: ResponseProof[] = [];
   let pageTarget: string | undefined;
   let invalidJson = false;

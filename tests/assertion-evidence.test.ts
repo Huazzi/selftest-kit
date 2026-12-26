@@ -331,3 +331,28 @@ it("requires an explicit proof when reversing a verdict while keeping the old ev
   expect(corrected.item.evidence.map(e => e.path)).toEqual([first, second]);
   expect(runRecordCaseCommand({ ...p, checks: ["@A01=pass"] }).assertionCoverage?.passed).toBe(1);
 });
+
+// A creation receipt is evidence for a shared prerequisite, not for downstream list contents.
+it("keeps a single publication follow-up across blocked list checks without auditing the wrong response", () => {
+  const receipt = save({ meta: { round: "R1" }, request: { method: "POST" },
+    response: { status: 200, body: { data: { id: 42 } } } });
+  const followUp = { reason: "新任务尚未发布", owner: "测试", next: "只读核对发布状态后再验证", done: "两个区间均已验证" };
+  for (const id of [p.id, "SC-02"]) {
+    runRecordCaseCommand({ ...p, id, checks: ["原页=blocked", "刷新=blocked"], reqs: id === p.id ? "REQ-01" : undefined,
+      requirements: ["原页=array:data.list,page", "刷新=array:data.list,page"], evidence: [receipt], ...followUp });
+  }
+  const report = render();
+  expect(report.reportMarkdown.match(/新任务尚未发布/g)).toHaveLength(1);
+  expect(report.reportMarkdown).not.toContain("核对接口契约");
+  const check = verify();
+  expect(check.assertionCoverage).toMatchObject({ blocked: 4, completed: 0, reviews: [], supplements: [] });
+  expect(check.assertionCoverage?.observations.map(o => o.outcome)).toEqual(Array(4).fill("blocked"));
+  expect(check.decision?.recommendation).not.toBe("pass");
+  expect(runResumeCommand(p).remainingCases[0]).toMatchObject({ next: followUp.next, pendingAssertions: ["原页", "刷新"] });
+  // Once unblocked the list is still unverified. Never recycle the receipt.
+  const next = runRecordCaseCommand({ ...p, checks: ["@A01=pending"] });
+  expect(next.assertionCoverage).toMatchObject({ blocked: 3, reviews: [], supplements: [{ assertionId: "A01" }] });
+  expect(next.item.evidence.map(e => e.path)).toContain(receipt);
+  const verdict = runRecordCaseCommand({ ...p, checks: ["@A02=pass"] });
+  expect(verdict.assertionCoverage).toMatchObject({ passed: 0, blocked: 2, pending: 2 });
+});
