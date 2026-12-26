@@ -97,7 +97,7 @@ selftest init --blackbox
 在配置好 `selftest/` 的目录（双仓库即共同父目录）另开一个干净的 Codex 会话（不带编码历史），贴入需求要点并唤起 `selftest` Skill（可参考 `templates/codex/qa-selftest-prompt.md`）：
 
 1. Codex 自动跑 **阶段 0 预检** + **阶段 1 清单生成**（`dispatch analyze` + `expect check`）→ 产出 `charter.md` 并**暂停在人工闸门 1**。
-2. 你审查清单后回复确认，Codex 执行 **阶段 2–4**（单测/接口/DBHub 对账 + 实时 `record add` + 浏览器 UI 自测 + `evidence verify` 递归核查与脱敏）→ 产出简短主报告 `report-R1.md`（重路径附执行明细 `details-R1.md`）与 `cleanup-R1.sql` 并**暂停在人工闸门 2**。
+2. 你审查清单后回复确认，Codex 执行 **阶段 2–4**（按需执行单测、接口与 DBHub 对账 + 实时 `record add` + 浏览器 UI 自测 + `evidence verify` 递归核查与脱敏）→ 产出简短主报告 `report-R1.md`、执行明细 `details-R1.md` 与 `cleanup-R1.sql` 并**暂停在人工闸门 2**。
 3. 你审报告、挑有价值的预期执行 `selftest expect confirm --id <EXP-id> --by <你的名字>`、确认 `plan.blocked=false` 并核对行数后手工执行 `cleanup-R1.sql` 并运行 `selftest cleanup mark-cleaned --run <runId> --round R1`。
 
 > 阶段 0–4 **绝不修改业务仓库代码**；只有阶段 5 经你明确同意，才会把极少数高频核心链路沉淀到 `backend.test_output_dir`（JUnit5）或 `browser.e2e_output_dir`（默认 `./selftest/e2e`）。
@@ -186,13 +186,19 @@ selftest run case --run "$RUN_ID" --round R1 --id SC-07 \
 
 主报告「3. 核心验证受阻」列出关联用例、未验证行为、原因和下一步。原因与解除条件都一致时合并展示，保留所有受影响的用例。没有独立核心风险时省略整节。
 
+### 研发先看什么
+
+主报告、工作台和测试 Agent 回复先给提测建议和一句业务依据，再列活动缺陷、独立的核心风险与解除条件。已验证范围最多举三个有证据的核心行为，部分完成的场景只举通过的具体分支。没有可靠通过记录时省略整句。工作台可点击缺陷数或风险数跳到对应位置。
+
+完整 REQ 追溯、六态统计、断言核查、数据库账本和历史缺陷放在执行明细。命令行默认突出结论和需修正的位置，可用 `--json` 查看完整数据。实际清理风险在内部首屏提示。脚本尚未生成时，不单凭这一点告警。
+
 ### 提测建议与报告核证
 
 [提测判定规则](dev-plan/p1b-6-result-simplification.md)按轮次生效。场景、断言或需求失败以及活动 P0/P1 都会阻止放行。探索中违反明确预期的行为即使定为 P2/P3，也要记失败。单独登记的 P2/P3 体验建议不自动降级。没有可核实的核心实测时，不给出正向建议。已有核心实测、没有阻断，但仍有必要行为未验证时，给出「有条件提测」并说明风险和解除条件。
 
-1. 用 `run case`、`run bug` 记录事实，按需用 `run verdict` 记录初次人工建议。已有更正时，后续改判继续用 `run amend`，填写面向接收人的理由。最新更正优先，不能抹去失败事实。
+1. 用 `run case`、`run bug` 记录事实，按需用 `run verdict` 记录初次人工建议。已有更正时，后续改判继续用 `run amend`，记录内部判断依据及剩余风险。最新更正优先，不能抹去失败事实。
 2. 写入结果后如见“正文待刷新”，先核对手工内容。对于 CLI 生成且人工内容在保留区内的报告，可用 `report render --run <id> --round R1 --write --force` 刷新。仅改时间用 `--timing-only --write`。
-3. 外发前执行 `selftest evidence verify --run <id> --round R1 --require-actions --json`。查看 `ok` 判断核证是否通过，查看 `decision.headline` 和 `decision.reason` 判断是否提测。核证通过的报告可以明确写着“不建议提测”。冲突详见 `gates.report.issues`。更正后重新导出，已保存的外发文件不会自动同步。
+3. 外发前执行 `selftest evidence verify --run <id> --round R1 --require-actions --json`。查看 `ok` 判断核证是否通过，查看 `decision.headline` 和 `decision.businessReason` 判断是否提测，`decision.reason` 留作内部追溯。核证通过的报告可以明确写着“不建议提测”。冲突详见 `gates.report.issues`。更正后重新导出，已保存的外发文件不会自动同步。
 
 `--require-actions` 只对尚未说明的必要风险追问原因和解除条件。可选探索未做、非核心场景部分覆盖或共享 REQ 尚未完整验证，单独出现时均不要求补测动作。仍须检查核心行缺失、重复或无效、失败缺卡、报告与判定不符、证据失效和敏感信息泄漏。
 
@@ -213,6 +219,8 @@ selftest run review --run <id> --round R1 --gate report --revision <revision> --
 
 审阅后用最新的完整 `revision` 执行 `export overview` 或 `export bugs` 的 `--revision` 校验。检测到版本变化会中止导出。未审阅、过期和缺少核证记录的材料均标明「仅供预览」。[状态含义和兼容范围](dev-plan/p1b-5-delivery.md)
 
+产品 HTML 和群简报只取业务字段和版本标识。群简报及 `--images none` 无图版均不嵌入截图。缺陷 ZIP 默认选活动卡，按所选缺陷收录复现步骤、验收点及必要材料。多张卡共用同一场景时，显式绑定各自的附件。预览与下载执行相同过滤，不转发内部备注、审核身份、清理信息或工具诊断。外发前仍需人工复核截图。
+
 ### 首测耗时构成（P0，可选）
 
 在目标项目的 `selftest/config.yaml` 中开启，省略或设为 `false` 沿用原流程。开启后再发起新的自测会话。
@@ -229,7 +237,7 @@ execution:
 - `exec` 和 `api` 统计 CLI 输出的 UTF-8 字节数，含换行和错误输出，批量请求只计整批回执。直接继承交互终端的子命令不计，宿主二次截断不在度量范围。桥接会话读取累计 Token 并写入当轮 `metrics.tokenUsage`。手工运行或事件缺失时报告显示未知，不能按字节估算。
 - `api request --brief` 对成功 JSON 断言中超过 256 字节的实际值返回大小提示，保留失败详情和完整脱敏归档。仍需核对列表内容时配合 `--rows` 和 `--fields`，或读取归档。
 - 确认后未归因间隔分为不足 5 秒、5 至不足 30 秒、至少 30 秒。另列同一执行者同场景连续 UI 间隔（以上区间的子集）。最长 5 段标出日志步骤序号、命令类别与可识别的场景编号。相邻关系不能证明耗时原因，跨段等待不计入。详细计时模式下执行明细引用主报告最终时间。
-- `run metrics --from-log` 更新 `metrics.timing`。主报告第 6 节展示确认前后构成、最长未归因间隔、核证阶段、最大回执和渲染时的 Token。报告阶段从最后一次业务操作到标准主报告本段首次严格核证通过，可能与其他分类重叠。缺少端点时保留未知。`cleanup gen` 关闭轮次后仍可记录，重复复核不会延长计时。续测使用 `run resume`。
+- `run metrics --from-log` 更新 `metrics.timing`。主报告末尾折叠的「耗时构成」展示确认前后构成、最长未归因间隔、核证阶段、最大回执和渲染时的 Token。报告阶段从最后一次业务操作到标准主报告本段首次严格核证通过，可能与其他分类重叠。缺少端点时保留未知。`cleanup gen` 关闭轮次后仍可记录，重复复核不会延长计时。续测使用 `run resume`。
 
 ```bash
 # 非 CLI 活动示例，两次调用之间实际执行只读对账
