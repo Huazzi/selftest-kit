@@ -1,0 +1,331 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { cleanupGenCommand } from "../src/commands/cleanup.js";
+import { evidenceVerifyCommand } from "../src/commands/evidence.js";
+import { charterLintCommand } from "../src/commands/charter.js";
+import { exportOverviewCommand, runBugCommand, runVerdictCommand } from "../src/commands/export.js";
+import { runInit } from "../src/commands/init.js";
+import { reportRenderCommand, runRecordCaseCommand } from "../src/commands/report.js";
+import { runAmendCommand, runStartCommand } from "../src/commands/run.js";
+import { createUiServer } from "../src/ui-server/server.js";
+
+let cwd: string;
+let runDir: string;
+let params: { cwd: string; runId: string; round: string };
+let server: ReturnType<typeof createUiServer>;
+let api: string;
+
+beforeEach(async () => {
+  cwd = mkdtempSync(join(tmpdir(), "selftest-decision-"));
+  runInit({ cwd, blackbox: true });
+  const started = runStartCommand({ cwd, slug: "task-list" });
+  runDir = started.runDir;
+  params = { cwd, runId: started.runId, round: "R1" };
+  server = createUiServer({ cwd });
+  api = (await server.start(0)).url + "/api/runs";
+});
+
+afterEach(async () => {
+  await server.close();
+  rmSync(cwd, { recursive: true, force: true });
+});
+
+function planList(withDetail = false) {
+  writeFileSync(join(runDir, "charter.md"), [
+    "# 产品验收自测清单：任务列表",
+    "## 需求点",
+    "| 编号 | 需求要点 |",
+    "| --- | --- |",
+    "| REQ-01 | 两项均可见 |",
+    ...(withDetail ? ["| REQ-02 | 可查看详情 |"] : []),
+    "## 场景清单",
+    "| 用例 | 对应需求点 | 维度标签 | 预期来源 | 执行组 | 安排 | 前提或暂缓原因 |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+    "| SC-01 | REQ-01 | FUNC | PRD §1 | G1 | 核心 | 学生已有两项 |",
+    ...(withDetail ? ["| SC-02 | REQ-02 | VIEW | PRD §2 | G1 | 核心 | 学生有详情权限 |"] : []),
+  ].join("\n"));
+  expect(charterLintCommand(params).errors).toEqual([]);
+  mkdirSync(join(runDir, "evidence", "R1"), { recursive: true });
+}
+
+function recordList(actual: 1 | 2) {
+  const path = `evidence/R1/list-${actual}.json`;
+  writeFileSync(join(runDir, path), JSON.stringify({ expected: 2, actual }));
+  runRecordCaseCommand({
+    ...params, id: "SC-01", source: "PRD §1", evidence: [`列表=${path}`],
+    ...(actual === 2
+      ? { status: "通过", passedReqs: "REQ-01", summary: "两项均可见" }
+      : { status: "失败", failedReqs: "REQ-01", summary: "只返回一项" }),
+  });
+}
+
+async function expectDecision(headline: string, recommendation: string) {
+  const get = async (suffix: string) => {
+    const response = await fetch(api + suffix);
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  type Summary = { latestConclusion: string; latestConclusionDetail: string };
+  const { runs } = await get("") as { runs: Summary[] };
+  const detail = await get(`/${params.runId}?round=R1`) as Summary;
+  const { overview } = await get(`/${params.runId}/rounds/R1/export/preview`) as {
+    overview: { recommendation: string; verdictHeadline: string; verdictReason: string; textSummary: string };
+  };
+  const text = exportOverviewCommand({ ...params, format: "text" }).textSummary!;
+  const html = readFileSync(exportOverviewCommand({ ...params, format: "html" }).outPath!, "utf8");
+  const report = reportRenderCommand(params).reportMarkdown;
+  const reason = overview.verdictReason;
+  expect(reason.trim()).not.toBe("");
+  for (const [surface, result] of Object.entries({ list: runs[0], detail })) {
+    expect.soft(result?.latestConclusion, surface).toBe(headline);
+    expect.soft(result?.latestConclusionDetail, surface).toContain(reason);
+  }
+  expect.soft(overview, "share preview").toMatchObject({ recommendation, verdictHeadline: headline, textSummary: text });
+  expect.soft(text).toContain(`结论：${headline}（${reason}）`);
+  expect.soft(html.match(/class="verdict-label">([^<]*)</)?.[1]).toBe(headline);
+  expect.soft(html.match(/class="verdict-reason">([^<]*)</)?.[1]).toBe(reason);
+  expect.soft(report).toContain(`**提测建议**：**${headline}**`);
+  expect.soft(report).toContain(reason);
+  return { text, html, reason };
+}
+
+it("keeps a new round undecided on every surface, including a direct export", async () => {
+  const { text, html } = await expectDecision("待判定", "pending");
+  expect(text + html).not.toContain("核心业务场景均已验证通过");
+});
+
+it("blocks a failed core case before a defect card or report exists", async () => {
+  planList();
+  recordList(1);
+  const { text, html } = await expectDecision("不建议提测", "block");
+  expect(text).toContain("通过 0 / 失败 1");
+  expect(text + html).not.toMatch(/未发现(?:已证实.*的)?产品缺陷|核心业务场景均已验证通过/);
+});
+
+it("recomputes after a pass turns into a failure without rewriting the old report", async () => {
+  planList();
+  recordList(2);
+  reportRenderCommand({ ...params, write: true });
+  const pass = await expectDecision("建议提测", "pass");
+  expect(pass.html).toContain("本轮未发现");
+  recordList(1);
+  const { text } = await expectDecision("不建议提测", "block");
+  expect(text).not.toContain("<请用");
+});
+
+it("keeps a blocked core item visible alongside a valid pass", async () => {
+  planList(true);
+  recordList(2);
+  runRecordCaseCommand({
+    ...params, id: "SC-02", source: "PRD §2", status: "阻塞", summary: "缺少详情权限",
+    reason: "缺少权限", owner: "测试", next: "获取权限后查看详情", done: "详情可见",
+  });
+  const { text } = await expectDecision("有条件提测", "conditional");
+  expect(text).toContain("核心场景闭环 1/2");
+});
+
+it("blocks an active P1 despite a stale pass and retains an amendment through forced rendering", async () => {
+  planList();
+  recordList(2);
+  runVerdictCommand({ ...params, recommendation: "pass", headline: "初测列表两项均可见" });
+  const initial = reportRenderCommand({ ...params, write: true });
+  runBugCommand({
+    ...params, id: "BUG-01", severity: "P1", side: "backend", cases: "SC-01",
+    reqs: "REQ-01", title: "列表漏项", expected: "两项", actual: "一项",
+  });
+  const conflict = await expectDecision("不建议提测", "block");
+  expect.soft(conflict.reason).toContain("复核");
+
+  recordList(1);
+  const note = "复查列表发现漏项";
+  runAmendCommand({ ...params, conclusion: "不建议提测", note });
+  const amendedReport = readFileSync(initial.reportPath, "utf8");
+  expect(amendedReport).toContain(note);
+  expect(amendedReport).toContain("初测列表两项均可见");
+  const amended = await expectDecision("不建议提测", "block");
+  expect.soft(amended.reason).toContain(note);
+  reportRenderCommand({ ...params, write: true, force: true });
+  const report = readFileSync(initial.reportPath, "utf8");
+  expect.soft(report).toContain("AMD-01");
+  expect.soft(report).toContain(note);
+  expect.soft(report).not.toContain("暂无后续更正");
+  const { text, html } = await expectDecision("不建议提测", "block");
+  expect(text).toContain(note);
+  expect(html).toContain(note);
+});
+
+it("rejects conflicting release advice at strict verification, not an accurately reported failure", () => {
+  planList();
+  recordList(1);
+  runBugCommand({ ...params, id: "BUG-01", title: "列表漏项", severity: "P1", cases: "SC-01" });
+  runVerdictCommand({ ...params, recommendation: "pass", headline: "两项可见" });
+  cleanupGenCommand(params);
+  const initial = reportRenderCommand({ ...params, write: true });
+  writeFileSync(initial.detailsPath, initial.detailsMarkdown.replace(/<按需补充[^>]+>/g, "合成数据，未连接业务系统。"));
+  const verify = () => evidenceVerifyCommand({ ...params, requireActions: true });
+  expect(evidenceVerifyCommand(params).ok).toBe(true);
+  const conflict = verify();
+  expect(conflict.gates.report.issues.join()).toMatch(/冲突.*复核/);
+  expect(conflict.ok).toBe(false);
+
+  runAmendCommand({ ...params, conclusion: "不建议提测", note: "确认漏项" });
+  expect(verify().ok).toBe(true);
+  const refreshed = reportRenderCommand({ ...params, write: true, force: true });
+  expect(verify().ok).toBe(true);
+  writeFileSync(refreshed.reportPath, refreshed.reportMarkdown.replace("**当前最新结论**：**不建议提测**", "**当前最新结论**：**建议提测**"));
+  expect(verify().ok).toBe(false);
+});
+
+it("does not approve a historical matrix by inferring a verdict from silence", async () => {
+  planList();
+  writeFileSync(join(runDir, "proof.txt"), "two items");
+  const reportPath = join(runDir, "report-R1.md");
+  const matrix = [
+    "## 1. 覆盖矩阵", "| 用例 | 结果 | 证据 |", "| --- | --- | --- |",
+    "| SC-01 | 通过 | [列表](proof.txt) |",
+  ].join("\n");
+  writeFileSync(reportPath, matrix);
+  await expectDecision("待人工复核", "review");
+  writeFileSync(reportPath, "- 结论：可提测\n\n" + matrix);
+  await expectDecision("可提测", "pass");
+  writeFileSync(join(runDir, "proof.txt"), "");
+  await expectDecision("待判定", "pending");
+});
+
+it("respects a deferral or an unclear amendment even when all cases pass", async () => {
+  planList();
+  recordList(2);
+  runVerdictCommand({ ...params, recommendation: "pass", headline: "都可见" });
+  for (const conclusion of ["待判定", "待人工复核", "等产品确认"]) {
+    runAmendCommand({ ...params, conclusion, note: "范围可能有变" });
+    if (conclusion === "待判定") await expectDecision("待判定", "pending");
+    else await expectDecision("待人工复核", "review");
+  }
+});
+
+it("keeps a new failure even if a longer legacy matrix contains only passes", async () => {
+  planList();
+  writeFileSync(join(runDir, "proof.txt"), "observations");
+  writeFileSync(join(runDir, "report-R1.md"), [
+    "- 结论：可提测", "## 1. 覆盖矩阵", "| 用例 | 结果 | 证据 |", "| --- | --- | --- |",
+    "| SC-01 | 通过 | [列表](proof.txt) |", "| API-01 | 通过 | [准备](proof.txt) |",
+  ].join("\n"));
+  runRecordCaseCommand({
+    ...params, id: "SC-01", status: "失败", failedReqs: "REQ-01", evidence: ["复测=proof.txt"],
+  });
+  const { text } = await expectDecision("不建议提测", "block");
+  expect(text).toContain("通过 0 / 失败 1");
+});
+
+it("flags a stale generated report after a verdict change without overwriting notes", async () => {
+  planList();
+  recordList(2);
+  runVerdictCommand({ ...params, recommendation: "pass", headline: "初测可见" });
+  cleanupGenCommand(params);
+  const initial = reportRenderCommand({ ...params, write: true });
+  writeFileSync(initial.detailsPath, initial.detailsMarkdown.replace(/<按需补充[^>]+>/g, "本地合成样本"));
+  const verify = () => evidenceVerifyCommand({ ...params, requireActions: true });
+  expect(verify().ok).toBe(true);
+  const note = "复查发现权限问题";
+  runVerdictCommand({ ...params, recommendation: "block", headline: note });
+  const saved = readFileSync(initial.reportPath, "utf8");
+  expect.soft(saved).toContain("**当前最新结论**：**不建议提测**");
+  expect.soft(saved).toContain("正文待刷新");
+  expect.soft(saved).toContain("初测可见");
+  expect(verify().ok).toBe(false);
+  const rendered = reportRenderCommand({ ...params, write: true, force: true });
+  expect(rendered.reportMarkdown).not.toContain("正文待刷新");
+  expect(verify().ok).toBe(true);
+  writeFileSync(rendered.reportPath, rendered.reportMarkdown.replace("**不建议提测**", "建议提测，已覆核"));
+  expect(verify().ok).toBe(false);
+});
+
+it("keeps manually written risk notes and the historical explanation after amendment", () => {
+  planList();
+  recordList(2);
+  const first = reportRenderCommand({ ...params, write: true });
+  writeFileSync(first.reportPath, first.reportMarkdown
+    .replace("<请用 1–2 句写明产品级因果判断>", "初测时任务均可见")
+    .replace("本轮无已证实违反 PRD / 已确认预期的独立产品缺陷。", "### 环境与执行可信度\n切换账号耗时较长"));
+  runAmendCommand({ ...params, conclusion: "不建议提测", note: "需要补充测试" });
+  const second = reportRenderCommand({ ...params, write: true, force: true });
+  expect(second.reportMarkdown).toContain("初测时任务均可见");
+  expect(second.reportMarkdown).toContain("切换账号耗时较长");
+  expect(second.reportMarkdown).toContain("**提测建议**：**不建议提测**");
+  expect(second.reportMarkdown).not.toContain("**提测建议**：**建议提测**");
+});
+
+it("checks the effective amendment in older status blocks without requiring a new timestamp format", () => {
+  planList();
+  recordList(2);
+  runVerdictCommand({ ...params, recommendation: "pass", headline: "初测可见" });
+  cleanupGenCommand(params);
+  const initial = reportRenderCommand({ ...params, write: true });
+  writeFileSync(initial.detailsPath, initial.detailsMarkdown.replace(/<按需补充[^>]+>/g, "本地合成样本"));
+  runAmendCommand({ ...params, conclusion: "不建议提测", note: "需对齐环境" });
+  const old = readFileSync(initial.reportPath, "utf8")
+    .replace("更正时间", "更新时间").replace(/^> - \*\*判定依据\*\*.*\n/m, "");
+  writeFileSync(initial.reportPath, old);
+  const verify = () => evidenceVerifyCommand({ ...params, requireActions: true });
+  expect(verify().ok).toBe(true);
+  writeFileSync(initial.reportPath, old.replace("AMD-01", "AMD-00"));
+  expect(verify().ok).toBe(false);
+});
+
+it("does not lose failed requirements when another core case passes the same REQ", async () => {
+  planList(true);
+  const path = join(runDir, "charter.md");
+  writeFileSync(path, readFileSync(path, "utf8").replace("| REQ-02 | 可查看详情 |\n", "")
+    .replace("SC-02 | REQ-02", "SC-02 | REQ-01"));
+  recordList(1);
+  runRecordCaseCommand({ ...params, id: "SC-02", checks: ["详情显示正确=pass"], reqs: "REQ-01",
+    evidence: ["详情=evidence/R1/list-1.json"] });
+  const { text, reason } = await expectDecision("不建议提测", "block");
+  expect(text).toContain("需求完整验证 1/1（通过 0 / 失败 1）");
+  expect(reason).toContain("SC-01");
+  expect(reason).toContain("REQ-01");
+});
+
+it("ignores fixed and accepted defects and rechecks the on-disk proof before each decision", async () => {
+  planList();
+  recordList(2);
+  runBugCommand({ ...params, id: "BUG-01", title: "旧权限缺陷", severity: "P1", status: "fixed" });
+  runBugCommand({ ...params, id: "BUG-02", title: "已接受风险", severity: "P0", status: "wontfix" });
+  await expectDecision("建议提测", "pass");
+  runBugCommand({ ...params, id: "BUG-01", status: "reopened" });
+  runBugCommand({ ...params, id: "BUG-02", status: "not_retested" });
+  const { reason } = await expectDecision("不建议提测", "block");
+  expect(reason).toContain("BUG-01");
+  expect(reason).toContain("BUG-02");
+  runBugCommand({ ...params, id: "BUG-01", status: "fixed" });
+  runBugCommand({ ...params, id: "BUG-02", status: "fixed" });
+  writeFileSync(join(runDir, "evidence/R1/list-2.json"), "");
+  await expectDecision("待判定", "pending");
+});
+
+it("does not treat a failed assertion on a manually passed row as clean evidence", async () => {
+  planList();
+  recordList(2);
+  runRecordCaseCommand({ ...params, id: "SC-01", status: "通过", checks: ["刷新前列表完整=fail"], reqs: "REQ-01" });
+  const { reason } = await expectDecision("不建议提测", "block");
+  expect(reason).toContain("SC-01");
+  expect(reason).toContain("冲突");
+});
+
+it("does not fall back to a previous passing report when the structured results become unreadable", () => {
+  planList();
+  recordList(2);
+  runVerdictCommand({ ...params, recommendation: "pass", headline: "初测通过" });
+  cleanupGenCommand(params);
+  const initial = reportRenderCommand({ ...params, write: true });
+  writeFileSync(initial.detailsPath, initial.detailsMarkdown.replace(/<按需补充[^>]+>/g, "合成样本"));
+  const ledger = join(runDir, "case-results-R1.json");
+  for (const contents of ["{", '{"round":"R1","cases":[]}', null]) {
+    if (contents === null) rmSync(ledger);
+    else writeFileSync(ledger, contents);
+    expect.soft(exportOverviewCommand({ ...params, format: "text" }).textSummary).not.toContain("结论：建议提测");
+    expect.soft(evidenceVerifyCommand({ ...params, requireActions: true }).ok).toBe(false);
+  }
+});

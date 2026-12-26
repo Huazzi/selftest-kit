@@ -207,8 +207,13 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
   const plan = lint?.plan;
   const reqCoverage = lint && requirementCoverage(runDir, lint, matrix.rows);
   const assertionCoverage = summarizeAssertions(runDir, matrix.rows);
-  if (!plan?.coreCases.length) return { matrix, reqCoverage, assertionCoverage };
   const root = realpathSync(runDir);
+  const evidenced = new Set(matrix.rows.filter(row =>
+    ["pass", "fail", "partial"].includes(row.normalizedStatus) &&
+    row.evidenceLinks.some(link => hasLocalEvidence(root, link.target))));
+  const summary = { matrix, reqCoverage, assertionCoverage, evidencedCount: evidenced.size,
+    charterValid: lint?.ok ?? false };
+  if (!plan?.coreCases.length) return { ...summary, coreCoverage: undefined };
 
   const missing: string[] = [];
   const invalid: string[] = [];
@@ -222,7 +227,7 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
     if (!row) missing.push(id);
     else if (rows.length !== 1 || row.normalizedStatus === "other") invalid.push(id);
     else if (["pass", "fail", "partial"].includes(row.normalizedStatus)) {
-      if (!row.evidenceLinks.some(link => hasLocalEvidence(root, link.target))) withoutEvidence.push(id);
+      if (!evidenced.has(row)) withoutEvidence.push(id);
       else {
         groupsWithResults.add(group);
         if (row.normalizedStatus === "pass") passed++;
@@ -241,7 +246,7 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
   const warning = unfinished.length
     ? `核心验证不足，${total} 项中通过 ${passed}、失败 ${failed}、部分覆盖 ${partial}。请核对 ${unfinished.join("、")}，优先补测可执行断言，仍有缺口时报告受限结论。`
     : undefined;
-  return { matrix, reqCoverage, assertionCoverage, coreCoverage: {
+  return { ...summary, coreCoverage: {
     total, passed, failed, partial, unfinished, missing, invalid, withoutEvidence, untouchedGroups,
     independentChecks, warning,
   } };

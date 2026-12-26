@@ -338,6 +338,7 @@ export function parseCoverageFromCaseResultsJson(
   if (!existsSync(jsonPath)) return null;
   try {
     const parsed = JSON.parse(readFileSync(jsonPath, "utf8")) as {
+      round?: string;
       cases?: Array<{
         id?: string;
         caseId?: string;
@@ -362,6 +363,7 @@ export function parseCoverageFromCaseResultsJson(
         evidence?: Array<string | { label?: string; path?: string; target?: string }>;
       }>;
     };
+    if (parsed.round && parsed.round !== roundName) return null;
     if (!Array.isArray(parsed.cases) || parsed.cases.length === 0) return null;
 
     const rows: CoverageMatrixRow[] = [];
@@ -658,8 +660,7 @@ function attachFollowUps(rows: CoverageMatrixRow[], markdown: string) {
 
 /**
  * 3-tier coverage resolution:
- * 1) `case-results-R<n>.json` (preferred when present and rich; if legacy minimal without
- *    descriptions while markdown has more rows or richer summary, merges cleanly)
+ * 1) `case-results-R<n>.json` (an older report may contain additional legacy rows)
  * 2) `details-R<n>.md` (`## 1. 完整覆盖矩阵`)
  * 3) `report-R<n>.md` (`## 1. 覆盖矩阵`, legacy fallback)
  */
@@ -696,12 +697,20 @@ export function resolveCoverageMatrix(params: {
 
   // Tier 1: case-results-R<n>.json
   if (fromJson && fromJson.length > 0) {
-    // If legacy markdown had extra gate rows (e.g. "环境白名单门禁") not in case-results.json,
-    // prefer whichever has full coverage; if JSON has summaries or detailsMarkdown exists, use JSON.
+    // A longer legacy table may supply extra gate rows, never override a newer result.
     const jsonHasSummary = fromJson.some((r) => r.summary.length > 0);
     if (jsonHasSummary || fromDetails.length > 0 || fromReport.length <= fromJson.length) {
       return result("case-results-json", fromJson);
     }
+    const ids = new Set(fromJson.map(row => row.caseId.split(/\s+/)[0]));
+    return result("case-results-json", [
+      ...fromJson, ...fromReport.filter(row => !ids.has(row.caseId.split(/\s+/)[0])),
+    ]);
+  }
+
+  // An empty or unreadable ledger cannot inherit a passing snapshot from a previous render.
+  if (existsSync(join(params.runDir, `case-results-${params.roundName}.json`))) {
+    return result("case-results-json", []);
   }
 
   // Tier 2: details-R<n>.md

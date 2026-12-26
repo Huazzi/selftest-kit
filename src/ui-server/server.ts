@@ -39,6 +39,7 @@ import {
   findRunDir,
   loadRunFile,
 } from "../core/run-store.js";
+import { decideRound, readRoundDecision } from "../core/round-decision.js";
 import { ConfigSchema, type RunFile, type SelftestConfig } from "../core/schemas.js";
 import { isExecutionStep, readStepLog } from "../core/step-log.js";
 import { atomicWriteFile, ensureDir, findPackageRoot } from "../utils/fs.js";
@@ -56,12 +57,10 @@ import {
   parseDetailsSections,
   parseStructuredReport,
   parseVisualComparisons,
-  resolveCoverageMatrix,
   scanRoundAttachments,
   type CoverageMatrixRow,
 } from "./report-parser.js";
-import { coverageText, requirementCoverage } from "../core/core-coverage.js";
-import { lintCharterMarkdown } from "../core/charter-linter.js";
+import { coverageText, reviewCore } from "../core/core-coverage.js";
 
 export type { CoverageMatrixRow };
 export { parseCoverageMatrixFromMarkdown as parseCoverageMatrix };
@@ -306,36 +305,6 @@ function extractTitleFromCharter(runDir: string, fallback: string): string {
     .trim() || fallback;
 }
 
-function cleanConclusionLine(raw: string): string {
-  return raw
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/^\s*(?:>\s*)?[-*•]\s*/, "")
-    .replace(/\*\*/g, "")
-    .replace(/!?\[([^\]]*)\]\([^)]+\)/g, "$1")
-    .replace(/^(?:提测建议|直接理由|结论)[：:]\s*/, "")
-    .trim();
-}
-
-function summarizeConclusion(raw: string, reasonOverride?: string): { label: string; detail: string } {
-  const clean = cleanConclusionLine(raw);
-  const detail = reasonOverride ? cleanConclusionLine(reasonOverride) : clean;
-  if (!clean) return { label: "已完成", detail: "" };
-  if (/暂不建议|不建议|不具备放行|不能放行|不可提测|不予提测|暂缓提测/.test(clean)) {
-    return { label: "不建议提测", detail };
-  }
-  if (/有风险|带风险|风险提测|谨慎放行|有条件放行|有条件提测/.test(clean)) {
-    return { label: "有条件提测", detail };
-  }
-  if (/(?<![不未暂])(?:可提测|建议提测|可以放行|具备放行|可放行)/.test(clean)) {
-    return { label: "可提测", detail };
-  }
-  if (clean.includes("待执行") || clean.includes("未执行")) {
-    return { label: "待执行", detail };
-  }
-  const shortLabel = clean.length > 10 ? `${clean.slice(0, 10)}…` : clean;
-  return { label: shortLabel, detail };
-}
-
 function hasRoundExecutionActivity(
   runDir: string,
   rf: RunFile,
@@ -355,154 +324,42 @@ function hasRoundExecutionActivity(
   return false;
 }
 
-function extractConclusionFromReport(
-  reportMd: string | null,
-  fallback?: { failedCount?: number; defectsCount?: number; blockedCount?: number },
-): {
-  label: string;
-  detail: string;
-} {
-  if (!reportMd) return { label: "待执行", detail: "" };
-  const cleanMd = reportMd.replace(/<!--[\s\S]*?-->/g, "");
-  const reasonMatch = cleanMd.match(/(?:\*\*)?直接理由(?:\*\*)?[：:]\s*([^\n]+)/);
-  const directReason = reasonMatch?.[1] ? cleanConclusionLine(reasonMatch[1]) : undefined;
-
-  const explicitMatch = cleanMd.match(/(?:\*\*)?(?:提测建议|结论)(?:\*\*)?[：:]\s*([^\n]+)/);
-  if (explicitMatch?.[1]) {
-    const cleanedLine = cleanConclusionLine(explicitMatch[1]);
-    return summarizeConclusion(cleanedLine, directReason || cleanedLine);
-  }
-  // Scan leading status block + ## 1. 结论摘要 (first 40 lines)
-  const headLines = cleanMd.split(/\r?\n/).slice(0, 40);
-  for (const line of headLines) {
-    const stripped = cleanConclusionLine(line);
-    if (!stripped || stripped.startsWith("#") || stripped.startsWith("|")) continue;
-    if (
-      /暂不建议|不建议|不具备放行|不能放行|不可提测|不予提测|暂缓提测|有风险|带风险|风险提测|谨慎放行|有条件放行|有条件提测|(?:(?<![不未暂])(?:可提测|建议提测|可以放行|具备放行|可放行))/.test(
-        stripped,
-      )
-    ) {
-      return summarizeConclusion(stripped, directReason || stripped);
-    }
-  }
-  // Mechanical safety net: never claim neutral "已完成" if failed cases or defects exist
-  const failedCount = fallback?.failedCount ?? 0;
-  const defectsCount = fallback?.defectsCount ?? 0;
-  const blockedCount = fallback?.blockedCount ?? 0;
-  if (failedCount > 0 || defectsCount > 0) {
-    return {
-      label: "存在缺陷",
-      detail: `本轮发现 ${defectsCount > 0 ? `${defectsCount} 个产品缺陷` : ""}${defectsCount > 0 && failedCount > 0 ? "、" : ""}${failedCount > 0 ? `${failedCount} 项失败用例` : ""}，请审阅报告。`,
-    };
-  }
-  if (blockedCount > 0) {
-    return {
-      label: "存在阻塞",
-      detail: `本轮存在 ${blockedCount} 项阻塞/未覆盖用例，请审阅报告。`,
-    };
-  }
-  return { label: "已完成", detail: "" };
-}
-
-function resolveRoundConclusion(params: {
-  runDir: string;
-  rf: RunFile;
-  roundObj: RunFile["rounds"][number];
-  reportMd: string | null;
-  failedCount?: number;
-  defectsCount?: number;
-  blockedCount?: number;
-}): { label: string; detail: string } {
-  const { runDir, rf, roundObj, reportMd } = params;
-  const latestAmd =
-    roundObj.amendments && roundObj.amendments.length > 0
-      ? roundObj.amendments[roundObj.amendments.length - 1]
-      : null;
-
-  if (latestAmd?.conclusion) {
-    return summarizeConclusion(latestAmd.conclusion);
-  }
-
-  if (roundObj.verdict) {
-    const rec = roundObj.verdict.recommendation;
-    const label =
-      rec === "pass" ? "建议提测" : rec === "conditional" ? "有条件提测" : "不建议提测";
-    const detail = [roundObj.verdict.headline, ...roundObj.verdict.reasons]
-      .filter(Boolean)
-      .join("。");
-    return { label, detail };
-  }
-
-  if (reportMd) {
-    let failedCount = params.failedCount;
-    let defectsCount = params.defectsCount;
-    let blockedCount = params.blockedCount;
-
-    if (failedCount === undefined || defectsCount === undefined) {
-      const cov = resolveCoverageMatrix({
-        runDir,
-        roundName: roundObj.round,
-        detailsMarkdown: existsSync(join(runDir, `details-${roundObj.round}.md`))
-          ? readFileSync(join(runDir, `details-${roundObj.round}.md`), "utf8")
-          : null,
-        reportMarkdown: reportMd,
+// Keep progress and previous-round context separate from the current recommendation.
+function roundSummary(
+  runDir: string,
+  rf: RunFile,
+  round: RunFile["rounds"][number],
+  reportMarkdown: string | null,
+  decision = readRoundDecision({ runDir, round, reportMarkdown }),
+) {
+  let executionStatus: string | null = null;
+  let previousConclusion: string | null = null;
+  if (!reportMarkdown && round.status === "open") {
+    for (let i = rf.rounds.indexOf(round) - 1; i >= 0; i -= 1) {
+      const previous = rf.rounds[i]!;
+      const reportPath = join(runDir, `report-${previous.round}.md`);
+      if (!existsSync(reportPath)) continue;
+      const prev = readRoundDecision({
+        runDir, round: previous, reportMarkdown: readFileSync(reportPath, "utf8"),
       });
-      const sr = parseStructuredReport({
-        reportMarkdown: reportMd,
-        detailsMarkdown: null,
-        roundName: roundObj.round,
-      });
-      failedCount = cov.counts.fail;
-      blockedCount = cov.counts.blocked;
-      defectsCount = sr.defects.length;
-    }
-
-    return extractConclusionFromReport(reportMd, {
-      failedCount,
-      defectsCount,
-      blockedCount,
-    });
-  }
-
-  // No report for this round yet: distinguish active execution / charter pending / not started
-  const roundIdx = rf.rounds.findIndex((r) => r.round === roundObj.round);
-  let prevNote = "";
-  for (let i = roundIdx - 1; i >= 0; i -= 1) {
-    const prev = rf.rounds[i]!;
-    const prevReportPath = join(runDir, `report-${prev.round}.md`);
-    if (existsSync(prevReportPath)) {
-      const prevRes = resolveRoundConclusion({
-        runDir,
-        rf,
-        roundObj: prev,
-        reportMd: readFileSync(prevReportPath, "utf8"),
-      });
-      prevNote = `上轮 ${prev.round}：${prevRes.label}`;
+      previousConclusion = `上轮 ${previous.round}：${prev.headline}`;
       break;
     }
+    if (previousConclusion || existsSync(join(runDir, `case-results-${round.round}.json`)) ||
+        hasRoundExecutionActivity(runDir, rf, round.round)) {
+      executionStatus = `${round.round} 执行中`;
+    } else {
+      executionStatus = existsSync(join(runDir, "charter.md")) ? "待确认清单" : "待执行";
+    }
   }
-
-  const active =
-    roundObj.status === "open" &&
-    (hasRoundExecutionActivity(runDir, rf, roundObj.round) || Boolean(prevNote));
-
-  if (active) {
-    return {
-      label: `${roundObj.round} 执行中`,
-      detail: prevNote
-        ? `${roundObj.round} 正在执行中，尚未生成本轮报告（${prevNote}）`
-        : `${roundObj.round} 正在执行中，尚未生成本轮报告`,
-    };
-  }
-
-  if (existsSync(join(runDir, "charter.md"))) {
-    return {
-      label: "待确认清单",
-      detail: "已生成 charter.md，等待确认清单后开始执行",
-    };
-  }
-
-  return { label: "待执行", detail: "" };
+  return {
+    latestConclusion: decision.headline,
+    latestConclusionDetail: decision.reason,
+    recommendation: decision.recommendation,
+    failureCount: decision.failureCount,
+    executionStatus,
+    previousConclusion,
+  };
 }
 
 function classifyEvidenceFile(
@@ -815,7 +672,7 @@ export function createUiServer(options: UiServerOptions): {
         return;
       }
 
-      const items: Array<{
+      const items: Array<ReturnType<typeof roundSummary> & {
         runId: string;
         slug: string;
         title: string;
@@ -824,8 +681,6 @@ export function createUiServer(options: UiServerOptions): {
         env: string;
         latestRound: string;
         latestStartedAt: string;
-        latestConclusion: string;
-        latestConclusionDetail: string;
         roundsCount: number;
         recordsCount: number;
         unregisteredCount: number;
@@ -843,13 +698,6 @@ export function createUiServer(options: UiServerOptions): {
           const reportMd = existsSync(reportPath)
             ? readFileSync(reportPath, "utf8")
             : null;
-          const conclusion = resolveRoundConclusion({
-            runDir: full,
-            rf,
-            roundObj: latest,
-            reportMd,
-          });
-
           items.push({
             runId: rf.runId,
             slug: rf.slug ?? entry.replace(`${rf.runId}-`, ""),
@@ -859,8 +707,7 @@ export function createUiServer(options: UiServerOptions): {
             env: rf.env,
             latestRound: latest.round,
             latestStartedAt: latest.startedAt,
-            latestConclusion: conclusion.label,
-            latestConclusionDetail: conclusion.detail,
+            ...roundSummary(full, rf, latest, reportMd),
             roundsCount: rf.rounds.length,
             recordsCount: rf.records.length,
             unregisteredCount: rf.unregistered.filter(u => !u.resolution).length,
@@ -1143,12 +990,8 @@ export function createUiServer(options: UiServerOptions): {
           ? verifyRunEvidence({ runDir, round: roundName })
           : null;
 
-        const coverageResolved = resolveCoverageMatrix({
-          runDir,
-          roundName,
-          detailsMarkdown,
-          reportMarkdown,
-        });
+        const review = reviewCore(runDir, roundName, reportPath);
+        const coverageResolved = review.matrix;
 
         const structuredReport = parseStructuredReport({
           reportMarkdown,
@@ -1204,23 +1047,14 @@ export function createUiServer(options: UiServerOptions): {
           (u) => u.round === roundName && !u.resolution,
         );
 
-        const conclusion = resolveRoundConclusion({
-          runDir,
-          rf: runFile,
-          roundObj,
-          reportMd: reportMarkdown,
-          failedCount: coverageResolved.counts.fail,
-          defectsCount: structuredReport.defects.length,
-          blockedCount: coverageResolved.counts.blocked,
-        });
-
         sendJson(res, 200, {
           title: extractTitleFromCharter(runDir, runFile.slug ?? runFile.runId),
           runDir,
           runFile,
           activeRound: roundObj,
-          latestConclusion: conclusion.label,
-          latestConclusionDetail: conclusion.detail,
+          ...roundSummary(runDir, runFile, roundObj, reportMarkdown, decideRound({
+            round: roundObj, review, defects: resolvedDefects.defects, reportMarkdown,
+          })),
           charterMarkdown,
           reportFileName,
           reportMarkdown,
@@ -1232,7 +1066,7 @@ export function createUiServer(options: UiServerOptions): {
           defectSource: resolvedDefects.source,
           addendums,
           coverageSource: coverageResolved.source,
-          reqCoverageText: charterMarkdown ? coverageText(requirementCoverage(runDir, lintCharterMarkdown(charterMarkdown), coverageResolved.rows)) : "",
+          reqCoverageText: coverageText(review.reqCoverage),
           coverageRows: coverageResolved.rows,
           coverageCounts: coverageResolved.counts,
           visualComparisons,

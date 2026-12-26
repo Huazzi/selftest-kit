@@ -1,18 +1,32 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteFile } from "../utils/fs.js";
+import {
+  DECISION_MARKER, parseRecommendation, readRoundDecision,
+  renderDecision, reportRecommendation, type RoundDecision,
+} from "./round-decision.js";
 import type { RoundAmendment, RunRound } from "./schemas.js";
 
 export const STATUS_START_MARKER = "<!-- selftest:status:start -->";
 export const STATUS_END_MARKER = "<!-- selftest:status:end -->";
+const STALE_NOTICE = "> - 正文待刷新，以下为上次生成的报告。";
+const HISTORY_NOTICE = "> - 本次更正取代下方原结论，原报告正文保留。";
 
-export function renderStatusBlock(roundObj: RunRound): string {
+export function renderStatusBlock(
+  roundObj: RunRound,
+  decision: RoundDecision,
+  mode: "current" | "stale" | "amend" = "current",
+): string {
   const amendments: RoundAmendment[] = roundObj.amendments ?? [];
   if (amendments.length === 0) {
     return [
       STATUS_START_MARKER,
       `> **最新状态摘要（${roundObj.round}，自动维护；历史正文保留不覆盖）**`,
-      `> - **当前状态**：暂无后续更正，以下方首次执行正文为准。`,
+      ...(mode === "stale" ? [
+        `> - **当前最新结论**：**${decision.headline}**`,
+        `> - **判定依据**：${decision.reason}`,
+        STALE_NOTICE,
+      ] : ["> - **当前状态**：暂无后续更正，以下方首次执行正文为准。"]),
       STATUS_END_MARKER,
     ].join("\n");
   }
@@ -26,7 +40,10 @@ export function renderStatusBlock(roundObj: RunRound): string {
   const lines = [
     STATUS_START_MARKER,
     `> **最新状态摘要（${roundObj.round}，自动汇总；历史正文与证据保留不覆盖）**`,
-    `> - **当前最新结论**：**${latest.conclusion}**（更新时间：${latest.timestamp.slice(0, 19).replace("T", " ")}）`,
+    `> - **当前最新结论**：**${decision.headline}**（更正时间：${latest.timestamp.slice(0, 19).replace("T", " ")}）`,
+    `> - **判定依据**：${decision.reason}`,
+    ...(mode === "stale" ? [STALE_NOTICE] : []),
+    ...(mode === "amend" ? [HISTORY_NOTICE] : []),
   ];
 
   if (allResolved.length > 0) {
@@ -49,6 +66,34 @@ export function renderStatusBlock(roundObj: RunRound): string {
   return lines.join("\n");
 }
 
+function matchesBody(content: string, decision: RoundDecision): boolean {
+  if (content.includes(DECISION_MARKER)) {
+    return content.includes(renderDecision(decision) + "\n");
+  }
+  const recorded = reportRecommendation(content);
+  return !recorded || recorded === decision.recommendation;
+}
+
+/** Older reports can contain only a hand-written verdict or an amendment over historical text. */
+export function reportDecisionIssues(markdown: string, round: RunRound, decision: RoundDecision): string[] {
+  const issues = decision.conflict ? [decision.conflict] : [];
+  const content = markdown.replace(/\r\n/g, "\n");
+  const status = content.match(/<!-- selftest:status:start -->([\s\S]*?)<!-- selftest:status:end -->/)?.[1] ?? "";
+  const latest = round.amendments.at(-1);
+  const current = status.match(/\*\*当前最新结论\*\*：\*\*(.+?)\*\*/)?.[1];
+  if ((latest || current) && (!current || parseRecommendation(current) !== decision.recommendation)) {
+    issues.push("报告顶部结论与当前提测建议不一致，请核对最新更正");
+  }
+  if (latest && (!status.includes("`" + latest.id + "`") || !status.includes(latest.note))) {
+    issues.push(`报告缺少最新更正 ${latest.id} 或更正理由，请核对记录`);
+  }
+  const historical = latest && (status.includes(HISTORY_NOTICE) || !status.includes("**判定依据**"));
+  if (status.includes(STALE_NOTICE) || (!historical && !matchesBody(content, decision))) {
+    issues.push(`报告提测建议或理由与当前判定不一致，应为「${decision.headline}」，请刷新并复核`);
+  }
+  return issues;
+}
+
 /**
  * Updates the delimited status block at the top of `report-R<n>.md` without modifying
  * any historical report body text. If markers are absent, inserts the block right after
@@ -57,6 +102,7 @@ export function renderStatusBlock(roundObj: RunRound): string {
 export function syncReportStatusBlock(
   runDir: string,
   roundObj: RunRound,
+  mode: "amend" | "facts" = "amend",
 ): { reportPath: string; updated: boolean } {
   const reportPath = join(runDir, `report-${roundObj.round}.md`);
   if (!existsSync(reportPath)) {
@@ -64,10 +110,15 @@ export function syncReportStatusBlock(
   }
 
   const content = readFileSync(reportPath, "utf8");
-  const block = renderStatusBlock(roundObj);
-
   const startIdx = content.indexOf(STATUS_START_MARKER);
   const endIdx = content.indexOf(STATUS_END_MARKER);
+  if (mode === "facts" && (startIdx < 0 || endIdx <= startIdx ||
+      !content.includes(DECISION_MARKER) && !content.includes("<!-- selftest:narrative:verdict:start -->"))) {
+    return { reportPath, updated: false };
+  }
+  const decision = readRoundDecision({ runDir, round: roundObj, reportMarkdown: content });
+  const block = renderStatusBlock(roundObj, decision, mode === "amend" ? "amend"
+    : matchesBody(content.replace(/\r\n/g, "\n"), decision) ? "current" : "stale");
 
   let nextContent: string;
   if (startIdx >= 0 && endIdx > startIdx) {
@@ -87,6 +138,7 @@ export function syncReportStatusBlock(
     }
   }
 
+  if (nextContent === content) return { reportPath, updated: false };
   atomicWriteFile(reportPath, nextContent);
   return { reportPath, updated: true };
 }

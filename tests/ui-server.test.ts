@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanupGenCommand } from "../src/commands/cleanup.js";
 import { runInit } from "../src/commands/init.js";
-import { addRecord, loadRunFile, nextRound, startRun } from "../src/core/run-store.js";
+import { addRecord, addRoundAmendment, loadRunFile, nextRound, startRun } from "../src/core/run-store.js";
 import { createUiServer } from "../src/ui-server/server.js";
 import {
   parseDetailsSections,
@@ -543,6 +543,70 @@ process.stdin.on("data", (d) => {
     }
   });
 
+  it("keeps a passing R1 as context while R2 has no results of its own", async () => {
+    const repo = makeTempDir();
+    runInit({ cwd: repo, projectName: "previous-conclusion" });
+    const runsDir = join(repo, "selftest", "runs");
+    const { runId, runDir } = startRun({
+      runsDir, slug: "retake", branch: "main", commit: "aaa1111", env: "test",
+    });
+    writeFileSync(join(runDir, "evidence", "R1", "list.json"), '{"total":2}');
+    writeFileSync(join(runDir, "report-R1.md"), [
+      "# R1", "- 结论：可提测", "", "## 1. 覆盖矩阵",
+      "| 用例 | 结果 | 检查要点 | 证据 |",
+      "| --- | --- | --- | --- |",
+      "| API-01 | 通过 | 共两项 | [列表](evidence/R1/list.json) |",
+    ].join("\n"));
+    nextRound({ runsDir, runId, commit: "bbb2222" });
+    const srv = createUiServer({ cwd: repo });
+    const { url } = await srv.start(0);
+    try {
+      const list = await (await fetch(`${url}/api/runs`)).json() as { runs: unknown[] };
+      const detail = await (await fetch(`${url}/api/runs/${runId}?round=R2`)).json();
+      for (const view of [list.runs[0], detail]) {
+        expect(view).toMatchObject({
+          latestConclusion: "待判定",
+          recommendation: "pending",
+          latestConclusionDetail: expect.not.stringContaining("可提测"),
+          executionStatus: "R2 执行中",
+          previousConclusion: "上轮 R1：可提测",
+        });
+      }
+    } finally {
+      await srv.close();
+    }
+  });
+
+  it("copies the current suggestion when an amendment arrives after opening the share preview", async () => {
+    const repo = makeTempDir();
+    runInit({ cwd: repo, projectName: "share-amendment" });
+    const runsDir = join(repo, "selftest", "runs");
+    const { runId } = startRun({
+      runsDir, slug: "share", branch: "main", commit: "aaa1111", env: "test",
+    });
+    const srv = createUiServer({ cwd: repo });
+    const { url } = await srv.start(0);
+    const base = `${url}/api/runs/${runId}/rounds/R1/export`;
+    try {
+      const preview = await fetch(`${base}/preview`);
+      expect(await preview.json()).toMatchObject({ overview: { recommendation: "pending" } });
+      addRoundAmendment({
+        runsDir, runId, round: "R1", conclusion: "不建议提测", note: "验收入口不可用",
+      });
+      const copy = await fetch(`${base}/overview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format: "text" }),
+      });
+      expect(copy.status).toBe(200);
+      expect(await copy.json()).toMatchObject({
+        textSummary: expect.stringMatching(/结论：不建议提测.*验收入口不可用/),
+      });
+    } finally {
+      await srv.close();
+    }
+  });
+
   it("reports in-progress R2 status instead of 待执行 and detects non-standard do-not-release phrasing & defect fallback", async () => {
     const repo = mkdtempSync(join(tmpdir(), "selftest-status-bug-"));
     tempDirs.push(repo);
@@ -573,10 +637,11 @@ process.stdin.on("data", (d) => {
     const { url } = await srv.start(0);
     try {
       const whileRunning = (await (await fetch(`${url}/api/runs`)).json()) as {
-        runs: Array<{ latestConclusion: string; latestConclusionDetail: string }>;
+        runs: Array<{ latestConclusion: string; executionStatus: string; previousConclusion: string }>;
       };
-      expect(whileRunning.runs[0]?.latestConclusion).toBe("R2 执行中");
-      expect(whileRunning.runs[0]?.latestConclusionDetail).toContain("上轮 R1：不建议提测");
+      expect(whileRunning.runs[0]?.latestConclusion).toBe("待判定");
+      expect(whileRunning.runs[0]?.executionStatus).toBe("R2 执行中");
+      expect(whileRunning.runs[0]?.previousConclusion).toBe("上轮 R1：不建议提测");
 
       // Write report-R2.md using "暂不建议...放行" (no literal "提测")
       writeFileSync(

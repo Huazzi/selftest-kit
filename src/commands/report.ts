@@ -16,8 +16,10 @@ import { lintCharterMarkdown } from "../core/charter-linter.js";
 import { loadConfig, resolveEffectiveRepoMode } from "../core/config.js";
 import { reportAssets } from "../core/assets.js";
 import { coverageText, reviewCore } from "../core/core-coverage.js";
+import { renderStatusBlock, syncReportStatusBlock } from "../core/report-status.js";
+import { decideRound, renderDecision, reportRecommendation } from "../core/round-decision.js";
 import {
-  loadDefectsFile,
+  resolveRoundDefects,
   renderDefectsForReport,
 } from "../core/defect-store.js";
 import { findRunDir, loadRunFile } from "../core/run-store.js";
@@ -29,7 +31,6 @@ import {
 import {
   computeCoverageCounts,
   groupPending,
-  resolveCoverageMatrix,
 } from "../ui-server/report-parser.js";
 import { detailedTiming } from "../core/timing.js";
 import { replaceTimingBlock, timingBlock } from "../core/timing-report.js";
@@ -82,7 +83,8 @@ export function runRecordCaseCommand(params: {
   const runsDir = join(loaded.workspaceRoot, "runs");
   const runDir = findRunDir(runsDir, params.runId);
   const runFile = loadRunFile(runDir);
-  if (!runFile.rounds.some((r) => r.round === params.round)) {
+  const roundObj = runFile.rounds.find((r) => r.round === params.round);
+  if (!roundObj) {
     throw new CliError(`Round "${params.round}" not found in run ${params.runId}.`, 2);
   }
 
@@ -340,6 +342,7 @@ export function runRecordCaseCommand(params: {
   StoredCaseResultSchema.parse({...item,updatedAt:new Date().toISOString()});
   const saved = params.dryRun ? {filePath:caseResultsFilePath(runDir,params.round),replaced:!!existing,file:existingFile}
     : upsertCaseResult(runDir, params.round, item);
+  if (!params.dryRun) syncReportStatusBlock(runDir, roundObj, "facts");
   const review = reviewCore(runDir, params.round);
 
   return {
@@ -481,15 +484,9 @@ export function reportRenderCommand(params: {
     : null;
   const preservedDetails = extractNarrativeBlocks(existingDetailsMd);
   const preservedReport = extractNarrativeBlocks(existingReportMd);
-  const resolved = resolveCoverageMatrix({
-    runDir,
-    roundName: params.round,
-    detailsMarkdown: existingDetailsMd,
-    reportMarkdown: existingReportMd,
-  });
-
-  const counts = resolved.counts;
   const review = reviewCore(runDir, params.round, reportPath);
+  const resolved = review.matrix;
+  const counts = resolved.counts;
   const reqCov = review.reqCoverage;
   const reqCoverageLine = coverageText(reqCov);
 
@@ -720,37 +717,32 @@ export function reportRenderCommand(params: {
       : ["暂无待补验证项。"];
 
   const cleanupFile = roundObj.cleanup.sqlFile ?? `cleanup-${params.round}.sql`;
-  const structuredDefectsFile = loadDefectsFile(runDir, params.round);
-  const structuredDefects = structuredDefectsFile?.defects ?? [];
-  const verdictDefault = roundObj.verdict
-    ? [
-        `- **提测建议**：**${
-          roundObj.verdict.recommendation === "pass"
-            ? "建议提测"
-            : roundObj.verdict.recommendation === "conditional"
-              ? "有条件提测"
-              : "不建议提测"
-        }**`,
-        `- **直接理由**：${[roundObj.verdict.headline, ...roundObj.verdict.reasons].filter(Boolean).join("。")}`,
-      ].join("\n")
-    : [
-        `- **提测建议**：**${counts.fail > 0 ? "不建议提测" : review.coreCoverage?.unfinished.length ? "有风险提测" : "可提测"}**（请结合缺陷严重度与未覆盖风险复核）`,
-        "- **直接理由**：<请用 1–2 句写明产品级因果判断>",
-      ].join("\n");
+  const resolvedDefects = resolveRoundDefects({ runDir, round: params.round, reportMarkdown: existingReportMd });
+  const structuredDefects = resolvedDefects.source === "defects-json" ? resolvedDefects.defects : [];
+  const decision = decideRound({
+    round: roundObj, review, defects: resolvedDefects.defects, reportMarkdown: existingReportMd,
+  });
+  // Older anchored narratives included the generated label. Only the explanation is editable.
+  const narrative = preservedReport.verdict?.replace(/^-\s*\*\*提测建议\*\*[：:].*$/gm, "").trim();
+  const previous = existingReportMd && reportRecommendation(existingReportMd);
+  const superseded = roundObj.verdict || roundObj.amendments.length ||
+    (previous && previous !== decision.recommendation);
+  const verdictNotes = superseded
+    ? narrative ? ["> 以下保留原报告说明，以最新判定为准。", ...wrapNarrative("verdict", {}, narrative)] : []
+    : wrapNarrative("verdict", {}, narrative || "- **直接理由**：<请用 1–2 句写明产品级因果判断>");
+  const riskNotes = preservedReport.defects
+    ?.replace(/^(?:本轮无已证实违反 PRD \/ 已确认预期的独立产品缺陷。|暂无有效实测结果。)$/gm, "").trim();
   const defectsDefault =
     structuredDefects.length > 0
       ? renderDefectsForReport(structuredDefects)
-      : counts.fail > 0
+      : decision.failureCount > 0
         ? "<存在失败场景，请在此按产品短卡片格式逐项列出独立缺陷 [BUG-01] 及核心证据链接>"
-        : "本轮无已证实违反 PRD / 已确认预期的独立产品缺陷。";
+        : review.evidencedCount ? "本轮无已证实违反 PRD / 已确认预期的独立产品缺陷。" : "暂无有效实测结果。";
 
   const reportMarkdown = params.timingOnly ? replaceTimingBlock(existingReportMd!, timing) : [
     `# 自测报告：${title} · ${params.round}`,
     "",
-    "<!-- selftest:status:start -->",
-    `> **最新状态摘要（${params.round}，自动维护；历史正文保留不覆盖）**`,
-    "> - **当前状态**：首次执行报告，暂无后续更正。",
-    "<!-- selftest:status:end -->",
+    renderStatusBlock(roundObj, decision),
     "",
     `> **元信息**：\`runId=${runFile.runId}\` ｜ 轮次 \`${params.round}\` ｜ 仓库模式 \`${repoMode}\` ｜ 本地工作区 \`${runFile.branch}\` (\`${roundObj.commit}\`)${
       roundObj.targetRef ? ` ｜ 目标版本 \`${roundObj.targetRef}\`` : ""
@@ -758,13 +750,8 @@ export function reportRenderCommand(params: {
     "",
     "## 1. 结论摘要",
     "",
-    ...(roundObj.verdict
-      ? [
-          "<!-- selftest:narrative:verdict:start -->",
-          verdictDefault,
-          "<!-- selftest:narrative:verdict:end -->",
-        ]
-      : wrapNarrative("verdict", preservedReport, verdictDefault)),
+    renderDecision(decision),
+    ...verdictNotes,
     `- **需求点覆盖**：${reqSummaryDetail}`,
     ...(reqCov?.warnings ?? []).map(warning => "- **覆盖复核** " + warning),
     ...(review.assertionCoverage
@@ -786,7 +773,8 @@ export function reportRenderCommand(params: {
           defectsDefault,
           "<!-- selftest:narrative:defects:end -->",
         ]
-      : wrapNarrative("defects", preservedReport, defectsDefault)),
+      : wrapNarrative("defects", {}, resolvedDefects.defects.length && riskNotes
+          ? riskNotes : [defectsDefault, riskNotes].filter(Boolean).join("\n\n"))),
     "",
     "## 3. 待补验证",
     "",

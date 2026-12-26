@@ -222,7 +222,10 @@ describe("Batch 2: step-log metrics, exec wrapper, report amendments, and prefli
 
     const contentAfter2 = readFileSync(reportPath, "utf8");
     expect(contentAfter2.split(STATUS_START_MARKER)).toHaveLength(2);
-    expect(contentAfter2).toContain("**当前最新结论**：**可提测**");
+    // An amendment is retained as written, but cannot establish a pass without results.
+    expect(contentAfter2).toContain("**当前最新结论**：**待判定**");
+    expect(contentAfter2).toContain("→ **可提测**：已核验测试服部署版本与分支一致");
+    expect(contentAfter2).toContain("缺少实测依据");
     expect(contentAfter2).toContain("ENV-01、DEPLOY-SHA");
     expect(contentAfter2).toContain("AMD-01");
     expect(contentAfter2).toContain("AMD-02");

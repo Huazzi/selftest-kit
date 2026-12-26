@@ -2,6 +2,9 @@ import { join, resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { pendingPreview } from "../ui-server/report-parser.js";
 import { reviewCore } from "../core/core-coverage.js";
+import { resolveRoundDefects } from "../core/defect-store.js";
+import { decideRound } from "../core/round-decision.js";
+import { reportDecisionIssues } from "../core/report-status.js";
 import { loadConfig } from "../core/config.js";
 import {
   verifyRunEvidence,
@@ -91,7 +94,8 @@ export function evidenceVerifyCommand(params: {
     round: params.round,
     reportFileName: params.reportFile,
   });
-  const { matrix, coreCoverage, reqCoverage, assertionCoverage } = reviewCore(runDir, params.round, report.reportPath);
+  const review = reviewCore(runDir, params.round, report.reportPath);
+  const { matrix, coreCoverage, reqCoverage, assertionCoverage } = review;
   const reportText = existsSync(report.reportPath)
     ? readFileSync(report.reportPath, "utf8")
     : "";
@@ -102,7 +106,17 @@ export function evidenceVerifyCommand(params: {
       `报告/明细仍含 ${report.placeholders.length} 处未填写模板占位符`,
     );
   }
-  const hasFailedCases = matrix.rows.some((r) => r.normalizedStatus === "fail");
+  const round = loadRunFile(runDir).rounds.find(r => r.round === params.round);
+  const decision = round && decideRound({
+    round, review, reportMarkdown: reportText,
+    defects: resolveRoundDefects({ runDir, round: params.round, reportMarkdown: reportText }).defects,
+  });
+  if (params.requireActions && round && decision) {
+    const issues = reportDecisionIssues(reportText, round, decision);
+    reportIssues.push(...issues);
+    report.warnings.push(...issues);
+  }
+  const hasFailedCases = decision ? decision.failureCount > 0 : matrix.counts.fail > 0;
   const missingDefectCards =
     Boolean(params.requireActions) &&
     hasFailedCases &&
@@ -158,7 +172,7 @@ export function evidenceVerifyCommand(params: {
     report.missingLinks.length === 0 &&
     report.emptyFiles.length === 0 &&
     report.escapedPaths.length === 0;
-  const reportOk = report.placeholders.length === 0 && !missingDefectCards;
+  const reportOk = reportIssues.length === 0;
   const assertionsOk = assertionIssues.length === 0;
   const sanitizeOk = report.sanitize.clean;
 
@@ -203,7 +217,6 @@ export function evidenceVerifyCommand(params: {
   if (loaded.config.execution?.metrics?.detailed_timing && params.requireActions &&
       !params.reportFile && !params.groupActions) {
     try {
-      const round = loadRunFile(runDir).rounds.find(r => r.round === params.round);
       if (round?.status === "open" || (round?.status === "closed" && round.deliveryTiming)) {
         // A successful strict verification seals this segment. Only a new
         // start/resume permits another endpoint, even when later reviews fail.
@@ -222,5 +235,5 @@ export function evidenceVerifyCommand(params: {
       report.warnings.push("未能记录本次核证耗时，请检查轮次与日志写入权限。");
     }
   }
-  return { ...report, gates, coreCoverage, reqCoverage, assertionCoverage, groupedActions: params.groupActions ? preview : undefined };
+  return { ...report, gates, decision, coreCoverage, reqCoverage, assertionCoverage, groupedActions: params.groupActions ? preview : undefined };
 }

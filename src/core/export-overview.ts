@@ -14,10 +14,10 @@ import {
   scanTextForSecrets,
   type SanitizeFinding,
 } from "./sanitizer.js";
-import type { RoundVerdict, SelftestConfig } from "./schemas.js";
+import { decideRound, type Recommendation } from "./round-decision.js";
+import type { SelftestConfig } from "./schemas.js";
 import {
   parseStructuredReport,
-  resolveCoverageMatrix,
   type CoverageMatrixRow,
   type ParsedTable,
 } from "../ui-server/report-parser.js";
@@ -36,7 +36,7 @@ export interface OverviewExportSafety {
 export interface OverviewExportResult {
   fileName: string;
   title: string;
-  recommendation: "pass" | "conditional" | "block";
+  recommendation: Recommendation;
   verdictHeadline: string;
   verdictReason: string;
   html: string;
@@ -141,70 +141,6 @@ function extractTitle(runDir: string, fallback: string): string {
   );
 }
 
-function resolveVerdict(params: {
-  explicit?: RoundVerdict;
-  summaryProse: string | null;
-  defects: StoredDefect[];
-  unfinishedCoreCount: number;
-}): { recommendation: "pass" | "conditional" | "block"; headline: string; reason: string } {
-  if (params.explicit) {
-    const rec = params.explicit.recommendation;
-    const label =
-      rec === "pass" ? "建议提测" : rec === "conditional" ? "有条件提测" : "不建议提测";
-    return {
-      recommendation: rec,
-      headline: label,
-      reason: [params.explicit.headline, ...params.explicit.reasons]
-        .filter(Boolean)
-        .join("。"),
-    };
-  }
-
-  const prose = stripDeadLinksAndToolNoise(params.summaryProse ?? "");
-  const activeDefects = params.defects.filter(
-    (d) => d.status !== "fixed" && d.status !== "wontfix",
-  );
-  const hasHigh = activeDefects.some((d) => d.severity === "P0" || d.severity === "P1");
-
-  let recommendation: "pass" | "conditional" | "block";
-  if (/不建议(?:直接)?提测|禁止提测|阻断/.test(prose) || hasHigh) {
-    recommendation = "block";
-  } else if (
-    /有风险|有条件|受限/.test(prose) ||
-    activeDefects.length > 0 ||
-    params.unfinishedCoreCount > 0
-  ) {
-    recommendation = "conditional";
-  } else {
-    recommendation = "pass";
-  }
-
-  const headline =
-    recommendation === "pass"
-      ? "建议提测"
-      : recommendation === "conditional"
-        ? "有条件提测"
-        : "不建议提测";
-
-  let reason = prose
-    .replace(/^(?:不建议(?:直接)?提测|建议提测|可提测|有条件提测|有风险提测)[。.\s]*/, "")
-    .trim();
-  if (!reason) {
-    if (activeDefects.length > 0) {
-      const p1Count = activeDefects.filter(
-        (d) => d.severity === "P0" || d.severity === "P1",
-      ).length;
-      reason = `本轮确认 ${activeDefects.length} 个独立产品缺陷${p1Count > 0 ? `，其中 ${p1Count} 个为高优先级问题` : ""}，建议优先修复并复测。`;
-    } else if (params.unfinishedCoreCount > 0) {
-      reason = `本轮未发现产品缺陷，但仍有 ${params.unfinishedCoreCount} 项核心场景未完全闭环，建议结合下方待补说明评估放行。`;
-    } else {
-      reason = "本轮核心业务场景均已验证通过，未发现产品缺陷，具备提测条件。";
-    }
-  }
-
-  return { recommendation, headline, reason };
-}
-
 function severityOrder(sev: DefectSeverity): number {
   return sev === "P0" ? 0 : sev === "P1" ? 1 : sev === "P2" ? 2 : 3;
 }
@@ -263,14 +199,9 @@ export function buildOverviewExport(params: {
         roundName: params.round,
       })
     : null;
-  const resolvedMatrix = resolveCoverageMatrix({
-    runDir: params.runDir,
-    roundName: params.round,
-    detailsMarkdown: detailsMd,
-    reportMarkdown: reportMd,
-  });
-  const counts = resolvedMatrix.counts;
   const review = reviewCore(params.runDir, params.round, reportPath);
+  const resolvedMatrix = review.matrix;
+  const counts = resolvedMatrix.counts;
   const charterLint = charterMd ? lintCharterMarkdown(charterMd) : null;
 
   const resolvedDefects = resolveRoundDefects({
@@ -282,13 +213,7 @@ export function buildOverviewExport(params: {
     (a, b) => severityOrder(a.severity) - severityOrder(b.severity),
   );
 
-  const unfinishedCoreCount = review.coreCoverage?.unfinished.length ?? 0;
-  const verdict = resolveVerdict({
-    explicit: roundObj.verdict,
-    summaryProse: structured?.summaryProseMarkdown ?? null,
-    defects,
-    unfinishedCoreCount,
-  });
+  const verdict = decideRound({ round: roundObj, review, defects: resolvedDefects.defects, reportMarkdown: reportMd });
 
   // Compute key metrics
   const reqActive = review.reqCoverage?.verified ?? review.reqCoverage?.validVerified;
@@ -387,17 +312,16 @@ export function buildOverviewExport(params: {
       ? roundObj.deployedVersion
       : "");
 
-  const verdictTone =
-    verdict.recommendation === "pass"
-      ? "pass"
-      : verdict.recommendation === "conditional"
-        ? "warn"
-        : "fail";
+  const verdictTone = verdict.recommendation === "pass" ? "pass"
+    : verdict.recommendation === "block" ? "fail" : "warn";
+  const noCards = verdict.failureCount
+    ? `${verdict.failureCount} 项失败场景待归并为缺陷`
+    : !review.evidencedCount ? "暂无有效实测结果" : "本轮未发现已证实的产品缺陷";
 
   // Build defect entries HTML
   const defectEntriesHtml =
     defects.length === 0
-      ? `<div class="zero-defects">本轮未发现已证实违反 PRD 或已确认预期的产品缺陷。</div>`
+      ? `<div class="zero-defects">${noCards}</div>`
       : defects
           .map((d) => {
             const sevGroup = d.severity === "P0" ? "P1" : d.severity;
@@ -711,7 +635,7 @@ export function buildOverviewExport(params: {
     }
     .segmented-item:hover { color: var(--ink); }
     .segmented-item[aria-pressed="true"] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(17,24,28,0.08); }
-    .zero-defects { padding: 18px 20px; background: var(--pass-bg); border-left: 3px solid var(--pass); color: var(--pass); font-weight: 600; }
+    .zero-defects { padding: 18px 20px; background: var(--${verdictTone}-bg); border-left: 3px solid var(--${verdictTone}); color: var(--${verdictTone}); font-weight: 600; }
     .defect-list { display: flex; flex-direction: column; }
     .defect-entry { padding: 24px 0 24px 18px; border-top: 1px solid var(--line); border-left: 3px solid var(--info); }
     .defect-entry:first-child { padding-top: 4px; border-top: none; }
@@ -850,9 +774,9 @@ export function buildOverviewExport(params: {
             <div class="metric-sub">通过 ${corePassed} / 失败 ${coreFailed}</div>
           </div>
           <div class="metric-cell">
-            <div class="metric-value ${defects.length > 0 ? "is-fail" : "is-pass"}">${defects.length}</div>
+            <div class="metric-value ${defects.length > 0 ? "is-fail" : verdictTone === "pass" ? "is-pass" : ""}">${defects.length}</div>
             <div class="metric-label">独立产品缺陷</div>
-            <div class="metric-sub">${defectSubParts.length > 0 ? defectSubParts.join(" · ") : "无活跃缺陷"}</div>
+            <div class="metric-sub">${defectSubParts.length > 0 ? defectSubParts.join(" · ") : noCards}</div>
           </div>
         </div>
       </section>
@@ -977,7 +901,7 @@ export function buildOverviewExport(params: {
   // Concise IM / Feishu Group Summary Text
   const textLines: string[] = [
     `【测试总览】${title}（${testDate}）`,
-    `结论：${verdict.headline}${verdict.reason ? `（${verdict.reason.slice(0, 120)}）` : ""}`,
+    `结论：${verdict.headline}（${verdict.reason}）`,
     reqTotal > 0
       ? `覆盖：需求完整验证 ${reqCompleted}/${reqTotal}（通过 ${reqPassed} / 失败 ${reqFailed}）${reqPartial > 0 ? `，部分验证 ${reqPartial}` : ""}；核心场景闭环 ${coreClosed}/${coreTotal}`
       : `覆盖：业务场景通过 ${counts.pass}/${counts.total}，失败 ${counts.fail}`,
@@ -992,7 +916,7 @@ export function buildOverviewExport(params: {
       textLines.push(`- 另有 ${defects.length - topDefects.length} 个缺陷（详见附件）`);
     }
   } else {
-    textLines.push("缺陷：本轮未发现产品缺陷");
+    textLines.push(`缺陷：${noCards}`);
   }
   if (pendingCount > 0) {
     textLines.push(
@@ -1005,9 +929,9 @@ export function buildOverviewExport(params: {
     title,
     recommendation: verdict.recommendation,
     verdictHeadline: verdict.headline,
-    verdictReason: verdict.reason,
+    verdictReason: cleanLocalAbsolutePaths(verdict.reason).cleaned,
     html,
-    textSummary: textLines.join("\n"),
+    textSummary: cleanLocalAbsolutePaths(textLines.join("\n")).cleaned,
     estimatedHtmlBytes: Buffer.byteLength(html, "utf8"),
     defectCount: defects.length,
     pendingCount,

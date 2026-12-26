@@ -19,6 +19,7 @@ import {
   type OverviewImageMode,
 } from "../core/export-overview.js";
 import { findRunDir, loadRunFile, saveRunFile } from "../core/run-store.js";
+import { syncReportStatusBlock } from "../core/report-status.js";
 import { RoundVerdictSchema } from "../core/schemas.js";
 import { atomicWriteFile, ensureDir } from "../utils/fs.js";
 import { CliError } from "../utils/output.js";
@@ -96,7 +97,8 @@ export function runBugCommand(params: {
   });
   const runDir = findRunDir(join(loaded.workspaceRoot, "runs"), params.runId);
   const runFile = loadRunFile(runDir);
-  if (!runFile.rounds.some((r) => r.round === params.round)) {
+  const roundObj = runFile.rounds.find((r) => r.round === params.round);
+  if (!roundObj) {
     throw new CliError(`Round "${params.round}" not found in run ${params.runId}.`, 2);
   }
 
@@ -215,6 +217,7 @@ export function runBugCommand(params: {
   }
 
   const res = upsertDefect(runDir, params.round, incoming);
+  syncReportStatusBlock(runDir, roundObj, "facts");
   return {
     mode: "upsert" as const,
     runId: runFile.runId,
@@ -270,6 +273,7 @@ export function runVerdictCommand(params: {
   });
   roundObj.verdict = verdict;
   saveRunFile(runDir, runFile);
+  syncReportStatusBlock(runDir, roundObj, "facts");
 
   return {
     runId: runFile.runId,

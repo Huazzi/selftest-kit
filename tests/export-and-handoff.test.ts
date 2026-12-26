@@ -378,9 +378,11 @@ describe("export and handoff (X01-X08)", () => {
     const dir = makeTmpDir();
     const { runId, runDir } = setupWorkspaceWithRun(dir);
 
-    // Zero defects
+    // Two failed cases, no defect cards yet.
     const ovZero = exportOverviewCommand({ cwd: dir, runId, round: "R1", format: "html", images: "none" });
-    expect(readFileSync(ovZero.outPath!, "utf8")).toContain("本轮未发现");
+    const html = readFileSync(ovZero.outPath!, "utf8");
+    expect(html).toContain("2 项失败场景待归并");
+    expect(html).not.toContain("本轮未发现");
     expect(() => exportBugsCommand({ cwd: dir, runId, round: "R1" })).toThrow(/0 个独立产品缺陷/);
 
     // Add 1 defect and test local prompt + HTTP endpoints

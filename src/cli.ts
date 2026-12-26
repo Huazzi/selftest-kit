@@ -1763,7 +1763,7 @@ export function buildProgram(): Command {
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--report <file>", "Optional report filename inside runDir (default: report-<round>.md)")
-    .option("--require-actions", "Require a matrix and actionable follow-ups for every unfinished case")
+    .option("--require-actions", "Check release advice, coverage matrix and actionable follow-ups for every unfinished case")
     .option("--group-actions", "Preview a compact follow-up table without modifying the report")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
@@ -1782,6 +1782,7 @@ export function buildProgram(): Command {
         (r) =>
           [
             `Evidence verify: ${r.ok ? "PASS" : "FAIL"} (${r.reportPath})`,
+            ...(r.decision ? [`  提测建议：${r.decision.headline}（${r.decision.reason}）`] : []),
             `  Gates: files=${r.gates.files.ok ? "PASS" : "FAIL"} | report=${r.gates.report.ok ? "PASS" : "FAIL"} | assertions=${r.gates.assertions.ok ? "PASS" : "FAIL"} | sanitize=${r.gates.sanitize.ok ? "PASS" : "FAIL"} | coverage=core ${r.gates.coverage.coreClosed}/${r.gates.coverage.coreTotal}`,
             ...(r.reqCoverage ? [`  ${coverageText(r.reqCoverage)}`] : []),
             ...(r.assertionCoverage
