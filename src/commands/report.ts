@@ -37,6 +37,7 @@ import { detailedTiming } from "../core/timing.js";
 import { replaceTimingBlock, timingBlock } from "../core/timing-report.js";
 import { atomicWriteFile } from "../utils/fs.js";
 import { CliError } from "../utils/output.js";
+import { readCleanupScript } from "./cleanup.js";
 
 function splitCsvIds(raw?: string): string[] | undefined {
   if (raw === undefined) return undefined;
@@ -790,7 +791,8 @@ export function reportRenderCommand(params: {
         ]
       : ["暂无待补验证项。"];
 
-  const cleanupFile = roundObj.cleanup.sqlFile ?? `cleanup-${params.round}.sql`;
+  const cleanup = readCleanupScript(runDir, runFile, roundObj, loaded.config.database.cleanup_table_order);
+  const cleanupFile = cleanup.fileName;
   const resolvedDefects = resolveRoundDefects({ runDir, round: params.round, reportMarkdown: existingReportMd });
   const structuredDefects = resolvedDefects.source === "defects-json" ? resolvedDefects.defects : [];
   const decision = decideRound({
@@ -862,15 +864,15 @@ export function reportRenderCommand(params: {
     "",
     "## 5. 数据清理与附件索引",
     "",
-    roundUnregistered.length || (!roundObj.cleanup.sqlFile && roundObj.status !== "cleaned")
-      ? `- **数据库登记**：共 ${recordsByTable.size} 张表 ${roundRecords.length} 行，未核对例外 ${roundUnregistered.length} 条。**禁止执行清理**，逐项核对后重新生成清理脚本。`
+    cleanup.blocked
+      ? `- **数据库登记**：共 ${recordsByTable.size} 张表 ${roundRecords.length} 行，未核对例外 ${roundUnregistered.length} 条。**禁止执行清理**，请核对账本及 \`database.cleanup_table_order\` 后重新生成清理脚本。`
       : `- **数据库登记**：共 ${recordsByTable.size} 张表 ${roundRecords.length} 行，未登记/共享副作用 ${roundUnregistered.length} 条；清理脚本 [${cleanupFile}](${cleanupFile})（精确 \`WHERE id IN\`，**仅生成、未执行**；人工核对行数执行后运行 \`selftest cleanup mark-cleaned --run ${runFile.runId} --round ${params.round}\`）`,
     ...(roundUnregistered.length > 0
       ? roundUnregistered.map(
           (u) => `  - 共享/未登记：\`${u.table}\`（${u.case}）— ${u.reason}`,
         )
       : []),
-    `- **附件索引**：[执行明细](details-${params.round}.md) · [自测清单](charter.md) · [结构化结果](case-results-${params.round}.json) · [清理SQL](${cleanupFile}) · [DB账本](run.json)`,
+    `- **附件索引**：[执行明细](details-${params.round}.md) · [自测清单](charter.md) · [结构化结果](case-results-${params.round}.json)${cleanup.blocked ? "" : ` · [清理SQL](${cleanupFile})`} · [DB账本](run.json)`,
     "",
     ...(timing ? [timing] : []),
     ...reportAssets(runDir, params.round),

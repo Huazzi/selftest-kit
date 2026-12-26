@@ -14,7 +14,7 @@ import {
 import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
-import { cleanupMarkCleanedCommand } from "../commands/cleanup.js";
+import { cleanupMarkCleanedCommand, readCleanupScript } from "../commands/cleanup.js";
 import { runDispatchAnalyze } from "../commands/dispatch.js";
 import { runDoctor } from "../commands/doctor.js";
 import {
@@ -755,6 +755,21 @@ export function createUiServer(options: UiServerOptions): {
 
         const ext = extname(realFile).toLowerCase();
         const contentType = MIME_TYPES[ext] ?? "application/octet-stream";
+        // Historical reports may still link to a script generated before
+        // circular dependencies blocked cleanup. Keep the original on disk.
+        const cleanupRound = relative(realRoot, realFile).match(/^cleanup-(R[1-9]\d*)\.sql$/)?.[1];
+        if (cleanupRound) {
+          const run = loadRunFile(runDir);
+          const round = run.rounds.find(r => r.round === cleanupRound);
+          if (round) {
+            const script = readCleanupScript(runDir, run, round, ws.config.database.cleanup_table_order);
+            if (script.blocked) {
+              res.writeHead(200, { "Content-Type": contentType, "Cache-Control": "no-store" });
+              res.end(`${script.sql ?? "-- BLOCKED\n"}-- Review the original file locally for audit only.\n`);
+              return;
+            }
+          }
+        }
         res.writeHead(200, {
           "Content-Type": contentType,
           "Cache-Control": "no-store",
@@ -978,13 +993,9 @@ export function createUiServer(options: UiServerOptions): {
             content: readFileSync(join(runDir, fileName), "utf8"),
           }));
 
-        const cleanupFileName =
-          roundObj.cleanup.sqlFile ?? `cleanup-${roundName}.sql`;
-        const cleanupPath = join(runDir, cleanupFileName);
-        const blocked = runFile.unregistered.some(u => u.round === roundName && !u.resolution);
-        const cleanupSql = !blocked && existsSync(cleanupPath)
-          ? readFileSync(cleanupPath, "utf8")
-          : null;
+        const { fileName: cleanupFileName, sql: cleanupSql } = readCleanupScript(
+          runDir, runFile, roundObj, ws.config.database.cleanup_table_order,
+        );
 
         const evidenceVerify = reportMarkdown
           ? verifyRunEvidence({ runDir, round: roundName })

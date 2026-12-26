@@ -38,13 +38,13 @@ function validateTableIdentifier(table: string): void {
  * Uses both explicit `record.parent` ("parent_table:id") relationships and optional
  * `configuredTableOrder` (child-first order from config.yaml).
  */
-function sortTablesChildFirst(
-  tables: string[],
+export function sortTablesChildFirst(
   records: RunRecord[],
   configuredTableOrder: string[],
-): { ordered: string[]; warnings: string[] } {
-  const tableSet = new Set(tables);
-  const warnings: string[] = [];
+): { ordered: string[]; conflict?: string } {
+  const tableSet = new Set(records.map(r => r.table));
+  const tables = [...tableSet];
+  tables.forEach(validateTableIdentifier);
 
   // Edge u -> v means "delete u BEFORE v" (u is child, v is parent)
   const edges = new Map<string, Set<string>>();
@@ -74,17 +74,15 @@ function sortTablesChildFirst(
     addEdge(rec.table, parentTable);
   }
 
-  // 2. Apply configured table order (child first) when it doesn't directly contradict parent pointers
+  // Both sources are constraints. Dropping a contradictory edge would hide a
+  // conflict in a two-table cycle that a longer cycle correctly exposes.
   const orderIndex = new Map<string, number>();
   configuredTableOrder.forEach((t, idx) => orderIndex.set(t, idx));
   const configuredInScope = configuredTableOrder.filter((t) => tableSet.has(t));
   for (let i = 0; i < configuredInScope.length - 1; i += 1) {
     const earlier = configuredInScope[i]!;
     const later = configuredInScope[i + 1]!;
-    // Avoid introducing a direct 2-cycle if parent pointer already says the opposite
-    if (!edges.get(later)?.has(earlier)) {
-      addEdge(earlier, later);
-    }
+    addEdge(earlier, later);
   }
 
   // Kahn's algorithm with deterministic priority (configured order, then alphabetical)
@@ -114,14 +112,17 @@ function sortTablesChildFirst(
   }
 
   if (ordered.length < tables.length) {
-    const remaining = tables.filter((t) => !ordered.includes(t)).sort(compareTie);
-    warnings.push(
-      `Detected circular table dependency among [${remaining.join(", ")}]; verify deletion order manually before executing.`,
-    );
-    ordered.push(...remaining);
+    // Include the remaining constraints, not an executable partial order.
+    // Tables downstream of the cycle can also be waiting on these edges.
+    const remaining = tables.filter(t => inDegree.get(t)! > 0).sort(compareTie);
+    const constraints = remaining.flatMap(t => [...edges.get(t)!].map(parent => `${t} -> ${parent}`));
+    return {
+      ordered: [],
+      conflict: `BLOCKED: circular table dependency (${constraints.join(", ")}). Check record.parent and database.cleanup_table_order (child first), then rerun selftest cleanup gen.`,
+    };
   }
 
-  return { ordered, warnings };
+  return { ordered };
 }
 
 export function planCleanup(
@@ -134,34 +135,28 @@ export function planCleanup(
   const roundUnregistered = runFile.unregistered.filter(
     (u) => u.round === roundName && !u.resolution,
   );
-  if (roundUnregistered.length) {
-    const message = "BLOCKED: unresolved ledger exceptions. Review with record list and record correct.";
+  const { ordered, conflict } = roundUnregistered.length
+    ? { ordered: [], conflict: "BLOCKED: unresolved ledger exceptions. Review with record list and record correct." }
+    : sortTablesChildFirst(roundRecords, configuredTableOrder);
+  if (conflict) {
     const lines = roundUnregistered.map(u =>
       "-- [UNREGISTERED] table=" + u.table + " case=" + u.case + " reason=" + u.reason,
     );
     return {
       blocked: true, runId: runFile.runId, round: roundName, groups: [], totalRows: 0,
-      unregistered: roundUnregistered, warnings: [message],
-      sql: ["-- " + message, ...lines.map(line => line.replace(/[\r\n\u2028\u2029]/g, " "))].join("\n") + "\n",
+      unregistered: roundUnregistered, warnings: [conflict],
+      sql: ["-- " + conflict, ...lines.map(line => line.replace(/[\r\n\u2028\u2029]/g, " "))].join("\n") + "\n",
     };
   }
 
   const idsByTable = new Map<string, string[]>();
   for (const rec of roundRecords) {
-    validateTableIdentifier(rec.table);
     const list = idsByTable.get(rec.table) ?? [];
     if (!list.includes(rec.id)) {
       list.push(rec.id);
     }
     idsByTable.set(rec.table, list);
   }
-
-  const tables = Array.from(idsByTable.keys());
-  const { ordered, warnings } = sortTablesChildFirst(
-    tables,
-    roundRecords,
-    configuredTableOrder,
-  );
 
   const groups: TableCleanupGroup[] = ordered.map((table) => {
     const ids = idsByTable.get(table)!;
@@ -191,10 +186,6 @@ export function planCleanup(
     headerLines.push("-- No registered write records for this round.");
   }
 
-  for (const w of warnings) {
-    headerLines.push(`-- WARNING: ${w}`);
-  }
-
   const sqlBlocks = [headerLines.join("\n")];
   if (groups.length > 0) {
     sqlBlocks.push("BEGIN;");
@@ -213,7 +204,7 @@ export function planCleanup(
     groups,
     totalRows,
     unregistered: roundUnregistered,
-    warnings,
+    warnings: [],
     sql: `${sqlBlocks.join("\n\n")}\n`,
   };
 }

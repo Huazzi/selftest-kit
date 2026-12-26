@@ -37,7 +37,7 @@
             v-if="detail.roundUnregistered.length || detail.cleanupSql?.startsWith('-- BLOCKED')"
             class="field-hint st-fail"
           >
-            禁止执行旧脚本。请核对账本例外后重新生成清理脚本。
+            禁止执行旧脚本。请核对账本例外、父子表依赖和配置中的删除顺序后重新生成清理脚本。
           </p>
           <p v-else class="field-hint">
             按子表优先与精确主键生成，仅预览不自动执行；人工核对行数在测试库执行后标记已清理。
