@@ -8,7 +8,7 @@ import { evidenceVerifyCommand } from "../src/commands/evidence.js";
 import { runVerdictCommand } from "../src/commands/export.js";
 import { runInit } from "../src/commands/init.js";
 import { reportRenderCommand, runRecordCaseCommand } from "../src/commands/report.js";
-import { runStartCommand } from "../src/commands/run.js";
+import { runPaceCommand, runResumeCommand, runStartCommand } from "../src/commands/run.js";
 
 let runDir: string;
 let p: { cwd: string; runId: string; round: string; id: string };
@@ -223,4 +223,51 @@ it("never interprets malformed requirement metadata as satisfied", () => {
     expect(verify().ok).toBe(false);
     expect(verify().decision?.recommendation).not.toBe("pass");
   }
+});
+
+it("renders only unresolved assertion actions, separates contract review, and permits an honest limited report", () => {
+  runRecordCaseCommand({ ...p, plan: "响应状态;列表项;页面字段", reqs: "REQ-01",
+    requirements: ["响应状态=http", "列表项=array:data.list", "页面字段=json:data.title"] });
+  runRecordCaseCommand({ ...p, checks: ["@A01=pass", "@A02=pass"], evidence: [save(missing)] });
+  runRecordCaseCommand({ ...p, checks: ["@A03=pass"], evidence: [save({ ...missing, id: "req-2",
+    bodyStatus: "available", response: { data: { name: "PRIVATE_VALUE" } } }, "detail.json")] });
+  const report = render();
+  expect(report.stats.counts.partial).toBe(1);
+  expect(report.detailsMarkdown).toContain("断言 1/3");
+  expect(report.detailsMarkdown).not.toContain("PRIVATE_VALUE");
+  const actions = report.reportMarkdown.split("## 3. 待补验证")[1]!.split("## 4.")[0]!;
+  expect(actions).toMatch(/A02.*列表项.*req-1.*正文.*补采/);
+  expect(actions).toMatch(/A03.*页面字段.*data.title.*契约/);
+  expect(actions).not.toContain("响应状态");
+  const rejected = verify();
+  expect(rejected.gates.assertions.ok).toBe(false);
+  expect(rejected.gates.assertions.issues.join()).toMatch(/SC-01.*A02.*req-1/);
+  expect(rejected.gates.assertions.issues.join()).toMatch(/A03.*契约/);
+  expect(rejected.decision?.recommendation).toBe("conditional");
+
+  runRecordCaseCommand({ ...p, checks: ["@A02=pending", "@A03=pending"] });
+  render();
+  const limited = verify();
+  expect(limited.gates.assertions.issues).toEqual([]);
+  expect(limited.ok).toBe(true);
+  expect(limited.assertionCoverage?.supplements).toHaveLength(1);
+  expect(limited.assertionCoverage?.reviews).toHaveLength(1);
+  expect(limited.decision?.recommendation).toBe("conditional");
+});
+
+it("prioritizes only the affected assertion on resume, including a case absent from the plan", () => {
+  runRecordCaseCommand({ ...p, checks: ["删除状态=pass", "响应可读=pass"], reqs: "REQ-01",
+    requirements: ["删除状态=http", "响应可读=json:data"], evidence: [save(missing)] });
+  runRecordCaseCommand({ ...p, id: "SC-02", checks: ["另一分支=pass"], evidence: [save(missing)] });
+  const resume = runResumeCommand(p);
+  expect(resume.reusableCases).toEqual([]);
+  expect(resume.remainingCases).toMatchObject([
+    { id: "SC-01", status: "部分覆盖", pendingAssertions: ["响应可读"], next: expect.stringMatching(/A02.*req-1.*补采/) },
+    { id: "SC-02", status: "未执行", pendingAssertions: ["另一分支"] },
+  ]);
+  expect(runPaceCommand(p).assertionCoverage?.supplements).toHaveLength(2);
+  runRecordCaseCommand({ ...p, checks: ["@A02=pass"], evidence: [save({
+    ...missing, id: "req-2", bodyStatus: "available", response: { data: [] },
+  }, "fixed.json")] });
+  expect(runResumeCommand(p).reusableCases).toEqual([{ id: "SC-01", status: "通过" }]);
 });

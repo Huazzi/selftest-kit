@@ -406,6 +406,7 @@ export function runRecordCaseCommand(params: {
     rederivedReqs: hasExplicitReqFlags ? [] : [...affected],
     totalRecordedCases: saved.file.cases.length,
     item,
+    effectiveStatus: params.dryRun ? undefined : review.matrix.rows.find(r => r.caseId === caseId)?.result,
     coreCoverage: review.coreCoverage,
     reqCoverage: review.reqCoverage,
     assertionCoverage: review.assertionCoverage,
@@ -725,12 +726,23 @@ export function reportRenderCommand(params: {
   // Build grouped pending actions table from stored followUp objects
   // Include failed cases that carry explicit followUp OR still have pending/blocked assertions
   const rawFollowUpRows: string[][] = [];
+  const evidenceActions = review.assertionCoverage
+    ? [...review.assertionCoverage.supplements, ...review.assertionCoverage.reviews] : [];
   for (const c of stored.cases) {
-    const openChecks = (c.checks ?? []).filter(
-      (chk) => chk.status === "pending" || chk.status === "blocked",
+    const row = resolved.rows.find(r => r.caseId === c.id);
+    const actions = evidenceActions.filter(a => a.caseId === c.id);
+    for (const action of actions) {
+      rawFollowUpRows.push([
+        c.id, [action.assertionId, action.text, action.reason].filter(Boolean).join(" · "),
+        c.followUp?.owner ?? "测试", action.next, "材料可核对并已按业务预期判定该断言",
+      ]);
+    }
+    const openChecks = (row?.checks ?? []).filter(
+      (chk) => (chk.status === "pending" || chk.status === "blocked") && !actions.some(a => a.text === chk.text),
     );
-    const requiresFollowUp = ["部分覆盖", "阻塞", "未执行", "待确认"].includes(c.status);
-    if (c.status === "通过" && !openChecks.length) continue;
+    const status = row?.result ?? c.status;
+    const requiresFollowUp = ["部分覆盖", "阻塞", "未执行", "待确认"].includes(status);
+    if (status === "通过" && !openChecks.length) continue;
     if (!requiresFollowUp && !c.followUp && openChecks.length === 0) continue;
     if (c.followUp) {
       rawFollowUpRows.push([
@@ -749,7 +761,7 @@ export function reportRenderCommand(params: {
         `续测并补齐断言：${names}`,
         `全部剩余断言均获本地证据并确认通过或提交缺陷`,
       ]);
-    } else if (requiresFollowUp) {
+    } else if (requiresFollowUp && !actions.length) {
       rawFollowUpRows.push([
         c.id,
         "<待补充缺口原因>",

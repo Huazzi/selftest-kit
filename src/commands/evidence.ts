@@ -2,6 +2,7 @@ import { join, resolve } from "node:path";
 import { existsSync, readFileSync } from "node:fs";
 import { pendingPreview } from "../ui-server/report-parser.js";
 import { reviewCore } from "../core/core-coverage.js";
+import { describeEvidenceAction } from "../core/assertion-evidence.js";
 import { resolveRoundDefects } from "../core/defect-store.js";
 import { decideRound } from "../core/round-decision.js";
 import { reportDecisionIssues } from "../core/report-status.js";
@@ -134,11 +135,14 @@ export function evidenceVerifyCommand(params: {
     assertionIssues.push(...reqCoverage.issues);
     report.warnings.push(...reqCoverage.issues);
   }
-  if (assertionCoverage?.missingEvidence.length) {
-    const msg =
-      "已判定断言缺少有效本地证据：" + assertionCoverage.missingEvidence.join("、");
-    assertionIssues.push(msg);
-    report.warnings.push(msg);
+  if (assertionCoverage) {
+    for (const action of [...assertionCoverage.supplements, ...assertionCoverage.reviews]) {
+      const msg = describeEvidenceAction(action);
+      if (action.recordedStatus === "pass" || action.recordedStatus === "fail") {
+        assertionIssues.push("已判定断言缺少有效本地证据 " + msg);
+      }
+      report.warnings.push(msg);
+    }
   }
   if (coreCoverage?.warning) report.warnings.push(coreCoverage.warning);
   if (params.requireActions) {

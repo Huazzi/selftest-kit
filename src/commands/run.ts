@@ -2,6 +2,7 @@ import { observeTool } from "../core/tool-fingerprint.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadCaseResultsFile } from "../core/case-store.js";
+import { describeEvidenceAction } from "../core/assertion-evidence.js";
 import { lintCharterMarkdown } from "../core/charter-linter.js";
 import {
   type LoadedConfig,
@@ -222,7 +223,7 @@ export function runPaceCommand(params: Parameters<typeof runStatusCommand>[0] & 
     targetMin: params.targetMin,
   });
   if (!pace) throw new CliError("Need a step log with valid timestamps", 1);
-  const { coreCoverage, reqCoverage } = reviewCore(runDir, params.round);
+  const { coreCoverage, reqCoverage, assertionCoverage } = reviewCore(runDir, params.round);
   const sealPath = join(runDir, "baseline-seal-" + round.round + ".json");
   let sealedAt: string | undefined;
   if (existsSync(sealPath)) {
@@ -233,7 +234,7 @@ export function runPaceCommand(params: Parameters<typeof runStatusCommand>[0] & 
       }
     } catch { /* An incomplete manifest has no usable boundary. */ }
   }
-  return { ...pace, coreCoverage, reqCoverage, diagnostics: executionDiagnostics(steps, sealedAt) };
+  return { ...pace, coreCoverage, reqCoverage, assertionCoverage, diagnostics: executionDiagnostics(steps, sealedAt) };
 }
 
 export interface ResumeWorkItem {
@@ -293,7 +294,16 @@ export function runResumeCommand(params: {
   const pace = computeRoundPace(steps, { live: true, targetMin });
   const review = reviewCore(runDir, params.round);
   const stored = loadCaseResultsFile(runDir, params.round);
-  const storedById = new Map(stored.cases.map((c) => [c.id, c]));
+  const rows = new Map(review.matrix.rows.map(row => [row.caseId, row]));
+  const coverage = review.assertionCoverage;
+  const actions = coverage ? [...coverage.supplements, ...coverage.reviews] : [];
+  const storedById = new Map(stored.cases.map(c => {
+    const row = rows.get(c.id);
+    const next = actions.filter(a => a.caseId === c.id).map(describeEvidenceAction);
+    if (c.followUp) next.push(c.followUp.next);
+    return [c.id, { ...c, status: row?.result ?? "未执行", checks: row?.checks,
+      partialReqs: row?.partialReqs, next: next.join("。") || undefined }];
+  }));
 
   const charterPath = join(runDir, "charter.md");
   const charterMd = existsSync(charterPath) ? readFileSync(charterPath, "utf8") : "";
@@ -345,14 +355,14 @@ export function runResumeCommand(params: {
         status: hasRemainingWorkOnFail ? "失败(待补独立分支)" : status,
         ...(openChecks.length > 0 ? { pendingAssertions: openChecks } : {}),
         next:
-          rec?.followUp?.next ??
+          rec?.next ??
           (openChecks.length > 0 ? `补齐断言：${openChecks.join("、")}` : undefined),
         reason: rec?.followUp?.reason,
       });
     }
   }
 
-  for (const rec of stored.cases) {
+  for (const rec of storedById.values()) {
     if (seenIds.has(rec.id)) continue;
     const openChecks = (rec.checks ?? [])
       .filter((chk) => chk.status === "pending" || chk.status === "blocked")
@@ -380,7 +390,7 @@ export function runResumeCommand(params: {
         status: hasRemainingWorkOnFail ? "失败(待补独立分支)" : rec.status,
         ...(openChecks.length > 0 ? { pendingAssertions: openChecks } : {}),
         next:
-          rec.followUp?.next ??
+          rec.next ??
           (openChecks.length > 0 ? `补齐断言：${openChecks.join("、")}` : undefined),
         reason: rec.followUp?.reason,
       });
@@ -420,6 +430,7 @@ export function runResumeCommand(params: {
     },
     coreCoverage: review.coreCoverage,
     reqCoverage: review.reqCoverage,
+    assertionCoverage: review.assertionCoverage,
   };
 }
 

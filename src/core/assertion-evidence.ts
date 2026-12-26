@@ -23,6 +23,11 @@ export interface EvidenceAction {
   text: string;
   reason: string;
   next: string;
+  recordedStatus: CoverageAssertionItem["status"];
+}
+
+export function describeEvidenceAction(action: EvidenceAction) {
+  return [action.caseId, action.assertionId, action.text, action.reason, action.next].filter(Boolean).join(" · ");
 }
 
 export interface EvidenceObservation extends Omit<EvidenceAction, "next"> {
@@ -100,7 +105,8 @@ function inspectResponse(proof: ResponseProof, rule: string, round: string): Fin
 }
 
 export function checkEvidence(root: string, round: string, row: CoverageMatrixRow, check: CoverageAssertionItem): EvidenceObservation[] {
-  const identity = { caseId: row.caseId.split(/\s+/)[0]!, assertionId: check.id, text: check.text };
+  const identity = { caseId: row.caseId.split(/\s+/)[0]!, assertionId: check.id, text: check.text, recordedStatus: check.status };
+  if (!check.requirements && !check.evidence?.length && (check.status === "pending" || check.status === "blocked")) return [];
   const parsed = CaseAssertionSchema.shape.requirements.safeParse(check.requirements);
   if (!parsed.success) return [{ ...identity, requirement: "unknown", outcome: "review", reason: "证据要求格式错误" }];
   const legacy = !check.id && !check.requirements;

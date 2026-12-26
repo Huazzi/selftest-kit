@@ -45,7 +45,7 @@ function auditAssertions(
       const missing = evidence.filter(e => e.outcome === "missing");
       const review = evidence.filter(e => e.outcome === "review");
       const action = (items: EvidenceObservation[], next: string): EvidenceAction => ({
-        caseId: id, assertionId: chk.id, text: chk.text, next,
+        caseId: id, assertionId: chk.id, text: chk.text, recordedStatus: chk.status, next,
         reason: items.map(item => item.requirement + " " + item.reason).join("，"),
       });
       if (missing.length) supplements.push(action(missing, "补采并绑定断言证据，写入操作不得自动重放"));

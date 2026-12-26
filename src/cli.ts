@@ -10,6 +10,7 @@ import { apiRequestCommand, formatApiResult } from "./commands/api.js";
 import { apiBatchCommand, formatBatchResult } from "./commands/api-batch.js";
 import { charterLintCommand } from "./commands/charter.js";
 import { coverageText } from "./core/core-coverage.js";
+import { describeEvidenceAction } from "./core/assertion-evidence.js";
 import {
   cleanupGenCommand,
   cleanupMarkCleanedCommand,
@@ -906,6 +907,9 @@ export function buildProgram(): Command {
         (r) =>
           [
             `${r.dryRun ? "Preview (not saved)" : r.replaced ? "Updated" : "Recorded"} ${r.item.id} (${r.item.status}) -> ${r.filePath} (${r.totalRecordedCases} case(s) total)`,
+            ...(r.effectiveStatus && r.effectiveStatus !== r.item.status ? ["  核查后场景结果 " + r.effectiveStatus] : []),
+            ...(r.assertionCoverage?.supplements.filter(a => a.caseId === r.item.id).map(a => "  [待补证] " + describeEvidenceAction(a)) ?? []),
+            ...(r.assertionCoverage?.reviews.filter(a => a.caseId === r.item.id).map(a => "  [待复核] " + describeEvidenceAction(a)) ?? []),
             ...r.changes.map(c=>"  "+(c.id ? "@"+c.id+" " : "")+c.text+": "+c.before.join(",")+" -> "+c.after.join(",")+" ("+c.to+")"+
               (c.requirements ? " ["+c.requirements.join(", ")+"]" : "")),
             ...(r.rederivedReqs.length ? ["  Recalculated: " + r.rederivedReqs.join(", ")] : []),

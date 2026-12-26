@@ -1069,6 +1069,7 @@ export function createUiServer(options: UiServerOptions): {
           reqCoverageText: coverageText(review.reqCoverage),
           coverageRows: coverageResolved.rows,
           coverageCounts: coverageResolved.counts,
+          assertionCoverage: review.assertionCoverage,
           visualComparisons,
           externalResources,
           roundAttachments,

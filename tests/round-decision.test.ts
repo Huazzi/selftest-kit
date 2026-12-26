@@ -329,3 +329,26 @@ it("does not fall back to a previous passing report when the structured results 
     expect.soft(evidenceVerifyCommand({ ...params, requireActions: true }).ok).toBe(false);
   }
 });
+
+it("rechecks assertion material for workbench and sharing even before a report exists", async () => {
+  planList();
+  const path = "evidence/R1/list.json";
+  const archive = { id: "req-34", path: "/tasks", status: 200, bodyStatus: "available", response: { data: [] } };
+  writeFileSync(join(runDir, path), JSON.stringify(archive));
+  runRecordCaseCommand({ ...params, id: "SC-01", checks: ["列表可读=pass"], reqs: "REQ-01",
+    requirements: ["列表可读=array:data"], evidence: [path] });
+  await expectDecision("建议提测", "pass");
+  writeFileSync(join(runDir, path), JSON.stringify({ ...archive, bodyStatus: "unavailable", response: { data: ["PRIVATE_BODY"] } }));
+  const { text } = await expectDecision("待判定", "pending");
+  expect(text).toContain("核心场景闭环 0/1");
+  const detail = async () => (await fetch(api + "/" + params.runId + "?round=R1")).json();
+  const missing = await detail();
+  expect(missing).toMatchObject({ coverageCounts: { pass: 0, untested: 1 }, assertionCoverage: {
+    supplements: [{ caseId: "SC-01", assertionId: "A01", reason: expect.stringContaining("req-34") }], reviews: [],
+  } });
+  expect(JSON.stringify(missing)).not.toContain("PRIVATE_BODY");
+  writeFileSync(join(runDir, path), JSON.stringify({ ...archive, response: { items: [] } }));
+  expect(await detail()).toMatchObject({ assertionCoverage: {
+    supplements: [], reviews: [{ assertionId: "A01", next: expect.stringContaining("契约") }],
+  } });
+});
