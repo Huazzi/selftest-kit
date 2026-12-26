@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { cleanupGenCommand } from "../src/commands/cleanup.js";
 import { evidenceVerifyCommand } from "../src/commands/evidence.js";
-import { exportOverviewCommand, runBugCommand, runVerdictCommand } from "../src/commands/export.js";
+import { exportBugsCommand, exportOverviewCommand, runBugCommand, runVerdictCommand } from "../src/commands/export.js";
 import { runInit } from "../src/commands/init.js";
 import { reportRenderCommand, runRecordCaseCommand } from "../src/commands/report.js";
 import { reviewRoundCommand } from "../src/commands/review.js";
@@ -75,6 +75,10 @@ it("separates read-only previews, strict receipts and human review of a blocked 
   expect(exported.textSummary).toContain("不建议提测");
   expect(exported.textSummary).not.toMatch(/仅供预览|reviewer|已核对业务结果和风险/);
   const stored = readFileSync(file(receipt), "utf8");
+  for (const preview of [exported, exportOverviewCommand({ ...p, dryRun: true }), exportBugsCommand({ ...p, dryRun: true })]) {
+    expect(preview.delivery).toEqual({ status: "verified", label: read().label, revision: read().revision, reportReview: "current" });
+    expect(JSON.stringify(preview)).not.toMatch(/reviewer|已核对业务结果和风险/);
+  }
   expect(stored).not.toContain("private proof");
   expect(stored).toContain(by.by);
   expect(stored).toContain(by.note);
@@ -189,6 +193,57 @@ it("rejects a blank or foreign scenario proof in readiness and in REQ coverage",
   }
 });
 
+it("preserves authored observations without copying old generated defect cards into the next report", () => {
+  approvePlan();
+  const rendered = render(true);
+  const oldCard = rendered.detailsMarkdown.split("## 5. 缺陷与复现依据")[1]!.split("\n## ")[0]!;
+  const note = "补充观察，晚班账号可打开历史任务";
+  writeFileSync(rendered.reportPath, rendered.reportMarkdown
+    .replace("<!-- selftest:narrative:defects:start -->", "$&\n" + oldCard + "\n" + note));
+  for (let i = 0; i < 2; i++) {
+    const { reportMarkdown } = reportRenderCommand({ ...p, write: true, force: true });
+    expect(reportMarkdown).toContain(note);
+    expect(reportMarkdown.match(/### \[BUG-01\]/g)).toHaveLength(1);
+    expect(reportMarkdown).not.toContain("严重度 / 状态");
+    expect(stamp().ok).toBe(true);
+  }
+});
+
+it("keeps a high-priority finding in a report-only archive on repeated renders", () => {
+  const { reportPath } = render();
+  const card = "### [BUG-02] 任务详情\n- **P1 · 待修复**　学生无法通过列表打开详情\n- **实际**　错误页";
+  const input = readFileSync(reportPath, "utf8").replace("## 数据清理与附件索引",
+    "## 2. 待处理问题（产品视角）\n\n" + card + "\n\n## 数据清理与附件索引");
+  writeFileSync(reportPath, input, "utf8");
+  for (let i = 0; i < 2; i++) {
+    const current = reportRenderCommand({ ...p, write: true, force: true });
+    expect(current.decision.recommendation).toBe("block");
+    expect(current.reportMarkdown).toContain("学生无法通过列表打开详情");
+    expect(current.reportMarkdown.match(/### \[BUG-02\]/g)).toHaveLength(1);
+  }
+});
+
+it("requires the report to reflect a changed manual condition even when the recommendation is unchanged", () => {
+  approvePlan();
+  render();
+  runVerdictCommand({ ...p, recommendation: "conditional", headline: "试点班可用" });
+  const r = reportRenderCommand({ ...p, write: true, force: true });
+  expect(stamp().ok).toBe(true);
+  runVerdictCommand({ ...p, recommendation: "conditional", headline: "仅限已开通的教师" });
+  expect(readFileSync(r.reportPath, "utf8")).toContain("正文待刷新");
+  expect(stamp().gates.report.ok).toBe(false);
+  expect(reportRenderCommand({ ...p, write: true, force: true }).reportMarkdown).toContain("仅限已开通的教师");
+  expect(stamp().ok).toBe(true);
+});
+
+it("names an actual failed check before the agent has made a card", () => {
+  writeFileSync(file(proof), "error");
+  runRecordCaseCommand({ ...p, id: "SC-01", checks: ["展示任务=fail"], reqs: "REQ-01", evidence: [proof] });
+  const draft = reportRenderCommand({ ...p, write: true });
+  expect(draft.reportMarkdown).toMatch(/SC-01.*展示任务/);
+  expect(stamp().gates.report.missingDefectCards).toBe(true);
+});
+
 it("rejects a stale link on an active defect even when it was never rendered", () => {
   approvePlan();
   render(true);
@@ -230,6 +285,40 @@ it("requires a refresh once an independent blocked branch on a failing case has 
   expect(stale.ok).toBe(false);
   reportRenderCommand({ ...p, write: true, force: true });
   expect(stamp().delivery.status).toBe("verified");
+});
+
+it("keeps operational details off the main page, preserves an observation and omits empty sections", () => {
+  approvePlan();
+  const r = render();
+  expect(r.reportMarkdown).toContain("已验证展示任务，未发现异常");
+  expect(r.reportMarkdown).not.toMatch(/## 2\.|## 3\.|REQ-01|覆盖|暂无后续更正|未执行|已闭环|<请用|独立断言|数据库登记/);
+  expect(r.reportMarkdown).toContain("[执行明细](details-R1.md)");
+  expect(r.reportMarkdown).toMatch(/<details>\s*<summary>耗时构成<\/summary>/);
+  expect(r.detailsMarkdown).toMatch(/REQ-01[\s\S]*场景统计/);
+  expect(r.detailsMarkdown).toContain("独立断言");
+  const note = "只观察过到期按钮，未核对截止瞬间";
+  const anchor = "<!-- selftest:narrative:ui-view:start -->";
+  writeFileSync(r.detailsPath, r.detailsMarkdown.replace(anchor, anchor + "\n" + note));
+  const again = reportRenderCommand({ ...p, write: true, force: true });
+  expect(again.detailsMarkdown).toContain(note);
+  expect(again.reportMarkdown).not.toContain(note);
+  expect(again.stats.totalCases).toBe(1);
+  expect(stamp().ok).toBe(true);
+});
+
+it("protects the cleanup warning even without generated SQL or after the ledger changes", () => {
+  approvePlan();
+  render();
+  const run = loadRunFile(dir);
+  run.unregistered.push({ round: "R1", table: "jobs", case: "SC-01", createdBy: "API", reason: "归属待确认" });
+  saveRunFile(dir, run);
+  expect(stamp().gates.report.issues.join()).toContain("清理提示");
+  const r = reportRenderCommand({ ...p, write: true, force: true });
+  expect(r.reportMarkdown.indexOf("禁止执行清理")).toBeGreaterThan(0);
+  expect(r.reportMarkdown.indexOf("禁止执行清理")).toBeLessThan(r.reportMarkdown.indexOf("## 1."));
+  expect(r.reportMarkdown).not.toContain("归属待确认");
+  expect(r.detailsMarkdown).toContain("归属待确认");
+  expect(stamp().ok).toBe(true);
 });
 
 it("invalidates a changed proof even with the same path, byte count and decision, then requires fresh human review", () => {
@@ -401,4 +490,33 @@ it("checks the same revision in workbench list, detail, export preview and revie
     appendFileSync(file("step-log-R1.jsonl"), "{");
     expect(await (await fetch(one)).json()).toMatchObject({ delivery: { status: "stale", invalidLog: true } });
   } finally { await server.close(); }
+});
+
+it("invalidates review before rendering only when cleanup order changes the actual dependency conflict", () => {
+  approvePlan();
+  const run = loadRunFile(dir);
+  for (const [table, parent] of [["jobs", null], ["members", "jobs:1"], ["notes", null]] as const) {
+    run.records.push({ round: p.round, table, parent, id: "1", case: "SC-01", createdBy: "API", marker: null });
+  }
+  saveRunFile(dir, run);
+  const report = render();
+  expect(report.reportMarkdown).not.toContain("禁止执行清理");
+  const signed = review(stamp().delivery.revision);
+  expect(signed.reportReview).toBe("current");
+  const cfg = join(p.cwd, "selftest/config.yaml");
+  const raw = readFileSync(cfg, "utf8");
+  const setOrder = (...order: string[]) => writeFileSync(cfg,
+    raw.replace(/^database:$/m, "database:\n  cleanup_table_order: " + JSON.stringify(order)));
+
+  setOrder("notes", "members", "jobs");
+  expect(read().revision).toBe(signed.revision);
+  setOrder("jobs", "members");
+  const expired = read();
+  expect(expired).toMatchObject({ status: "stale", reportReview: "stale", factsRevision: signed.factsRevision });
+  expect(expired.reportRevision).not.toBe(signed.reportRevision);
+  expect(() => exportOverviewCommand({ ...p, format: "text", expectedRevision: signed.revision })).toThrow(/版本已变化/);
+  expect(exportOverviewCommand({ ...p, format: "text" }).textSummary).toContain("仅供预览");
+  expect(readFileSync(report.reportPath, "utf8")).toBe(report.reportMarkdown);
+  setOrder("jobs", "unrelated", "members");
+  expect(read().revision).toBe(expired.revision);
 });

@@ -13,6 +13,7 @@ import {
   type DefectEvidence,
   type StoredDefect,
 } from "../core/defect-store.js";
+import { exportVersion } from "../core/export-delivery.js";
 import { buildBugsExport } from "../core/export-bugs.js";
 import {
   buildOverviewExport,
@@ -305,7 +306,7 @@ export function exportOverviewCommand(params: {
     round: params.round,
     config: loaded.config,
     expectedRevision: params.expectedRevision,
-    images: params.images ?? "defects",
+    images: format === "text" ? "none" : params.images ?? "defects",
   });
 
   if (format === "text") {
@@ -317,7 +318,7 @@ export function exportOverviewCommand(params: {
     }
     return {
       format: "text" as const,
-      delivery: result.delivery,
+      delivery: exportVersion(result.delivery),
       dryRun: Boolean(params.dryRun),
       outPath,
       fileName: result.fileName.replace(/\.html$/i, ".txt"),
@@ -337,7 +338,7 @@ export function exportOverviewCommand(params: {
 
   return {
     format: "html" as const,
-    delivery: result.delivery,
+    delivery: exportVersion(result.delivery),
     dryRun: Boolean(params.dryRun),
     outPath,
     fileName: result.fileName,
@@ -366,7 +367,7 @@ export function exportBugsCommand(params: {
     workspaceRoot: params.workspaceRoot,
   });
   const runDir = findRunDir(join(loaded.workspaceRoot, "runs"), params.runId);
-  const bugIds = params.bugs ? splitCsv(params.bugs) : undefined;
+  const bugIds = params.bugs !== undefined ? splitCsv(params.bugs) : undefined;
   const result = buildBugsExport({
     runDir,
     round: params.round,
@@ -384,7 +385,7 @@ export function exportBugsCommand(params: {
   }
 
   return {
-    delivery: result.delivery,
+    delivery: exportVersion(result.delivery),
     dryRun: Boolean(params.dryRun),
     outPath,
     fileName: result.fileName,

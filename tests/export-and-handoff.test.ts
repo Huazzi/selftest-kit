@@ -204,6 +204,7 @@ describe("export and handoff (X01-X08)", () => {
     const preview = exportOverviewCommand({ ...params, format: "text", dryRun: true });
     const { revision, label } = preview.delivery;
     const pinned = { ...params, expectedRevision: revision };
+    expect(() => exportBugsCommand({ ...pinned, bugs: "", dryRun: true })).toThrow(/选中 0 个/);
     const html = exportOverviewCommand(pinned);
     expect(html.delivery).toEqual(preview.delivery);
     const outputs = [preview.textSummary!, readFileSync(html.outPath!, "utf8")];
@@ -231,7 +232,8 @@ describe("export and handoff (X01-X08)", () => {
     expect(() => exportBugsCommand({ ...pinned, out })).toThrow(/版本.*刷新/);
     expect(() => exportOverviewCommand({ ...pinned, out })).toThrow(/版本.*刷新/);
     expect(existsSync(out)).toBe(false);
-    expect(exportOverviewCommand({ ...params, dryRun: true }).delivery.revision).not.toBe(revision);
+    expect(exportOverviewCommand({ ...params, images: "none", dryRun: true }).delivery.revision).not.toBe(revision);
+    expect(() => exportOverviewCommand({ ...params, dryRun: true })).toThrow(/外发安全门禁/);
   });
 
   it("X01 + X03 + X04: structured defects -> overview HTML & pruned flat/split bug zip with UTF-8 filenames", () => {
@@ -291,6 +293,7 @@ describe("export and handoff (X01-X08)", () => {
     expect(html).toContain("学生端背单词 V2.0");
     expect(html).toContain("不建议提测");
     expect(html).toContain("data:image/png;base64,");
+    expect(html.split("data:image/png;base64,")).toHaveLength(2);
     expect(ov.pendingCount).toBe(0);
     expect(html).not.toMatch(/待补验证与未覆盖|项核心验证受阻/);
     expect(html).not.toContain("汇报人");
@@ -377,7 +380,7 @@ describe("export and handoff (X01-X08)", () => {
     expect(html).not.toContain("详细计时已开启");
     expect(html).not.toContain("selftest:narrative:");
     expect(html).not.toContain("### 环境与执行可信度");
-    expect(html).toContain("ENV-01：网关偶发 502");
+    expect(html).not.toContain("ENV-01：网关偶发 502");
 
     const zipRes = exportBugsCommand({ cwd: dir, runId, round: "R1" });
     expect(zipRes.defectSource).toBe("report-md-legacy");
@@ -466,7 +469,7 @@ describe("export and handoff (X01-X08)", () => {
     // Two failed cases, no defect cards yet.
     const ovZero = exportOverviewCommand({ cwd: dir, runId, round: "R1", format: "html", images: "none" });
     const html = readFileSync(ovZero.outPath!, "utf8");
-    expect(html).toContain("2 项失败场景待归并");
+    expect(html).toContain("2 项场景实测失败，待归并为缺陷");
     expect(html).not.toContain("本轮未发现");
     expect(() => exportBugsCommand({ cwd: dir, runId, round: "R1" })).toThrow(/0 个独立产品缺陷/);
 
@@ -505,9 +508,10 @@ describe("export and handoff (X01-X08)", () => {
         bugs: { allDefects: Array<{ id: string }> };
       };
       const { revision } = prevJson.delivery;
-      expect(prevJson.delivery).toEqual(
-        exportOverviewCommand({ cwd: dir, runId, round: "R1", dryRun: true }).delivery,
-      );
+      const delivery = exportOverviewCommand({ cwd: dir, runId, round: "R1", dryRun: true }).delivery;
+      expect(prevJson.delivery).toEqual({
+        revision: delivery.revision, status: delivery.status, label: delivery.label, reportReview: delivery.reportReview,
+      });
       expect(prevJson.overview.defectCount).toBe(1);
       expect(prevJson.bugs.allDefects[0]!.id).toBe("BUG-01");
 

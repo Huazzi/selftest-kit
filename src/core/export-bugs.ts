@@ -1,9 +1,11 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, extname, join, resolve } from "node:path";
-import { loadCaseResultsFile } from "./case-store.js";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { basename, extname, join } from "node:path";
+import { reviewCore } from "./core-coverage.js";
+import { blockedRetestNote, decideRound } from "./round-decision.js";
+import { businessText } from "./export-text.js";
 import {
   inferEvidenceKind,
-  resolveRoundDefects,
+  isActiveDefect,
   severityLabelZh,
   sideLabelZh,
   type DefectEvidenceKind,
@@ -11,7 +13,7 @@ import {
 } from "./defect-store.js";
 import {
   deliveryStamp,
-  isExportableEvidence,
+  validatedEvidence,
   withExportDelivery,
   type ExportDelivery,
   type ExportRequest,
@@ -19,12 +21,10 @@ import {
 import { loadRunFile } from "./run-store.js";
 import {
   cleanLocalAbsolutePaths,
-  isForbiddenExportRelPath,
-  isScannableTextFile,
+  containsSecret,
   scanTextForSecrets,
   type SanitizeFinding,
 } from "./sanitizer.js";
-import { readStepLog } from "./step-log.js";
 import { createZipBuffer, type ZipEntryInput } from "./zip-writer.js";
 import { CliError } from "../utils/output.js";
 
@@ -35,7 +35,7 @@ export interface ExportEvidenceItem {
   label: string;
   kind: DefectEvidenceKind;
   size: number;
-  origin: "defect" | "failed-assertion" | "manual";
+  origin: "defect" | "failed-assertion";
 }
 
 export interface ExportSafetyResult {
@@ -47,13 +47,17 @@ export interface ExportSafetyResult {
   blockedReasons: string[];
 }
 
+type DefectSummary = Pick<StoredDefect, "id" | "severity" | "side" | "status" | "cases" | "title"> & {
+  evidenceCount: number;
+};
+
 export interface BugsExportResult {
   delivery: ExportDelivery;
   fileName: string;
   layout: "flat" | "split";
   defectSource: "defects-json" | "report-md-legacy" | "none";
-  allDefects: StoredDefect[];
-  includedDefects: StoredDefect[];
+  allDefects: DefectSummary[];
+  includedDefects: DefectSummary[];
   evidenceFiles: ExportEvidenceItem[];
   totalEvidenceInRound: number;
   filteredOutCount: number;
@@ -66,14 +70,9 @@ export interface BugsExportResult {
 function countFilesRecursive(dirPath: string): number {
   if (!existsSync(dirPath)) return 0;
   let total = 0;
-  for (const entry of readdirSync(dirPath)) {
-    const full = join(dirPath, entry);
-    const st = statSync(full);
-    if (st.isDirectory()) {
-      total += countFilesRecursive(full);
-    } else if (st.isFile()) {
-      total += 1;
-    }
+  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+    if (entry.isDirectory()) total += countFilesRecursive(join(dirPath, entry.name));
+    else if (entry.isFile()) total++;
   }
   return total;
 }
@@ -125,58 +124,26 @@ function extractCharterReqDescriptions(runDir: string): Map<string, string> {
   return map;
 }
 
-function inspectApiEvidenceJson(
-  absPath: string,
-  apiBaseUrl?: string,
-): { endpoint?: string; role?: string } {
-  if (extname(absPath).toLowerCase() !== ".json") return {};
+function publicEndpoint(raw?: string) {
+  if (!raw) return;
   try {
-    const raw = JSON.parse(readFileSync(absPath, "utf8")) as Record<string, unknown>;
-    const req = raw.request as Record<string, unknown> | undefined;
-    const meta = raw.meta as Record<string, unknown> | undefined;
-    const auth = meta?.auth as Record<string, unknown> | undefined;
-    let endpoint: string | undefined;
-    if (req && typeof req.method === "string" && typeof req.url === "string") {
-      let pathPart = req.url;
-      if (apiBaseUrl && pathPart.startsWith(apiBaseUrl)) {
-        pathPart = pathPart.slice(apiBaseUrl.length) || "/";
-      } else {
-        try {
-          pathPart = new URL(pathPart).pathname;
-        } catch {
-          // keep as is
-        }
-      }
-      endpoint = `${req.method.toUpperCase()} ${pathPart}`;
-    }
-    const role = typeof auth?.role === "string" ? auth.role : undefined;
-    return { endpoint, role };
-  } catch {
-    return {};
-  }
+    const url = new URL(raw);
+    if (!["https:", "http:"].includes(url.protocol)) return;
+    return url.origin + url.pathname.replace(/\/$/, "");
+  } catch { return; }
 }
 
-function extractStepExcerpt(
-  runDir: string,
-  round: string,
-  cases: string[],
-): string[] {
-  if (cases.length === 0) return [];
-  const steps = readStepLog(runDir, round);
-  if (steps.length === 0) return [];
-  const caseSet = new Set(cases.map((c) => c.toUpperCase()));
-  const matched = steps.filter(
-    (s) => s.round === round && s.case && caseSet.has(s.case.toUpperCase()) && !s.event,
-  );
-  if (matched.length === 0) return [];
-  const trimmed = matched.slice(-12);
-  return trimmed.map((s, idx) => {
-    const kind = (s.kind ?? "step").toUpperCase();
-    const { cleaned } = cleanLocalAbsolutePaths(s.action);
-    const status = s.ok ? "OK" : "FAIL";
-    const note = s.note ? `（${cleanLocalAbsolutePaths(s.note).cleaned}）` : "";
-    return `${idx + 1}. \`${kind}\` ${cleaned} -> ${status}${note}`;
-  });
+function inspectApiEvidenceJson(bytes: Buffer, apiBaseUrl?: string) {
+  const data = JSON.parse(bytes.toString("utf8"));
+  const request = data?.request?.url ? data.request : data;
+  const role = data?.meta?.auth?.role ?? data?.role;
+  const url = request?.url ?? request?.path;
+  let endpoint: string | undefined;
+  if (typeof url === "string" && typeof request?.method === "string") {
+    const path = apiBaseUrl && url.startsWith(apiBaseUrl) ? url.slice(apiBaseUrl.length) : url.replace(/^https?:\/\/[^/]*/i, "").split(/[?#]/)[0];
+    endpoint = businessText(request.method.toUpperCase() + " " + (path || "/"));
+  }
+  return { endpoint, role: typeof role === "string" && businessText(role) };
 }
 
 function kindTagZh(kind: DefectEvidenceKind): string {
@@ -199,7 +166,6 @@ function renderSingleBugSection(params: {
   evidenceItems: ExportEvidenceItem[];
   archivePrefixForLink: (archivePath: string) => string;
   reqDescMap: Map<string, string>;
-  stepExcerpt: string[];
   enrichedApis: string[];
   enrichedRoles: string[];
 }): string {
@@ -231,7 +197,7 @@ function renderSingleBugSection(params: {
   } else if (d.reqs.length > 0) {
     const snippets = d.reqs
       .map((r) => {
-        const desc = params.reqDescMap.get(r);
+        const desc = businessText(params.reqDescMap.get(r));
         return desc ? `${r}：${desc}` : "";
       })
       .filter(Boolean);
@@ -266,9 +232,6 @@ function renderSingleBugSection(params: {
       lines.push(`  ${i + 1}. ${step}`);
     });
   }
-  if (d.repro.dataNote) {
-    lines.push(`- **复现数据说明**：${d.repro.dataNote}`);
-  }
   lines.push("");
 
   // 3. Black-box observations
@@ -294,17 +257,6 @@ function renderSingleBugSection(params: {
   }
   lines.push("");
 
-  // Optional step trajectory excerpt
-  if (params.stepExcerpt.length > 0) {
-    lines.push(`<details>`);
-    lines.push(`<summary>关键操作轨迹摘要（共 ${params.stepExcerpt.length} 步）</summary>`);
-    lines.push("");
-    lines.push(...params.stepExcerpt);
-    lines.push("");
-    lines.push(`</details>`);
-    lines.push("");
-  }
-
   // 5. Acceptance Criteria
   lines.push("### 5. 修复验收标准");
   if (d.acceptance.length > 0) {
@@ -316,25 +268,12 @@ function renderSingleBugSection(params: {
   }
   lines.push("");
 
-  // 6. Optional Code Hints (strictly separated from facts)
-  if (d.codeHints.inspected && (d.codeHints.summary || d.codeHints.files.length > 0)) {
-    lines.push("### 6. 初步排查线索（仅供参考，请以当前分支源码核实）");
-    if (d.codeHints.summary) {
-      lines.push(d.codeHints.summary);
-    }
-    if (d.codeHints.files.length > 0) {
-      lines.push(`- 参考文件：${d.codeHints.files.map((f) => `\`${f}\``).join("、")}`);
-    }
-    lines.push("");
-  }
-
   return lines.join("\n");
 }
 
 interface BugsExportParams extends ExportRequest {
   bugIds?: string[];
   layout?: "flat" | "split";
-  extraEvidence?: string[];
   allowEmpty?: boolean;
   failOnSafetyError?: boolean;
 }
@@ -350,15 +289,25 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
     throw new CliError(`Round "${params.round}" not found in run ${runFile.runId}.`, 2);
   }
 
-  const title = extractTitleFromCharter(params.runDir, runFile.slug || runFile.runId);
-  const resolved = resolveRoundDefects({ runDir: params.runDir, round: params.round });
-  const allDefects = resolved.defects;
+  const review = reviewCore(params.runDir, params.round);
+  const decision = decideRound({ round: roundObj, review });
+  const defects = review.defects;
+  const summaryText = (raw: string) => {
+    const result = businessText(raw);
+    return containsSecret(raw) || containsSecret(result) ? "（已隐藏）" : result;
+  };
+  const title = summaryText(extractTitleFromCharter(params.runDir, runFile.slug || "自测")) || "自测";
+  const allDefects: DefectSummary[] = defects.map(({ id, title, severity, side, status, cases, evidence }) => ({
+    id, severity, side, status, cases: cases.map(summaryText).filter(Boolean),
+    title: summaryText(title),
+    evidenceCount: evidence.length,
+  }));
   const layout = params.layout ?? "flat";
 
   let selectedDefects: StoredDefect[];
-  if (params.bugIds && params.bugIds.length > 0) {
+  if (params.bugIds !== undefined) {
     const wanted = new Set(params.bugIds.map((id) => id.trim().toUpperCase()));
-    selectedDefects = allDefects.filter((d) => wanted.has(d.id.toUpperCase()));
+    selectedDefects = defects.filter((d) => wanted.has(d.id.toUpperCase()));
     const missing = [...wanted].filter(
       (w) => !selectedDefects.some((d) => d.id.toUpperCase() === w),
     );
@@ -366,18 +315,16 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
       throw new CliError(`Defect ID(s) not found in ${params.round}: ${missing.join(", ")}`, 2);
     }
   } else {
-    // Default: active (non-fixed, non-wontfix) defects
-    selectedDefects = allDefects.filter(
-      (d) => d.status !== "fixed" && d.status !== "wontfix",
-    );
-    if (selectedDefects.length === 0 && allDefects.length > 0) {
-      selectedDefects = allDefects;
-    }
+    selectedDefects = defects.filter(isActiveDefect);
   }
 
-  const totalEvidenceInRound = countFilesRecursive(
-    join(params.runDir, "evidence", params.round),
-  );
+  if (selectedDefects.some(d => !/^[\p{L}\p{N}_-]+$/u.test(d.id))) {
+    throw new CliError("缺陷编号不能作为安全的归档文件名，请核对编号", 2);
+  }
+
+  const evidenceDir = join(realpathSync(params.runDir), "evidence", params.round);
+  const totalEvidenceInRound = existsSync(evidenceDir) && realpathSync(evidenceDir) === evidenceDir
+    ? countFilesRecursive(evidenceDir) : 0;
 
   if (selectedDefects.length === 0) {
     if (params.allowEmpty) {
@@ -385,7 +332,7 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
         delivery,
         fileName: `缺陷包-${safeSlugForFile(title)}.zip`,
         layout,
-        defectSource: resolved.source,
+        defectSource: review.defectSource,
         allDefects,
         includedDefects: [],
         evidenceFiles: [],
@@ -405,14 +352,14 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
       };
     }
     throw new CliError(
-      `当前轮次未发现可导出的活跃缺陷（共 0 个独立产品缺陷），已取消生成空缺陷包。`,
+      "当前选中 0 个独立产品缺陷，未找到可导出的活跃缺陷。",
       2,
     );
   }
 
-  const caseResults = loadCaseResultsFile(params.runDir, params.round);
-  const caseMap = new Map(caseResults.cases.map((c) => [c.id.toUpperCase(), c]));
+  const caseMap = new Map(review.matrix.rows.map(c => [c.caseId.split(/\s+/)[0]!.toUpperCase(), c]));
   const reqDescMap = extractCharterReqDescriptions(params.runDir);
+  const materials = new Map<string, Buffer>();
 
   // Collect pruned evidence closure per bug and globally
   const bySourcePath = new Map<string, ExportEvidenceItem>();
@@ -423,23 +370,21 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
     bugId: string,
     relPathRaw: string,
     label: string,
-    origin: "defect" | "failed-assertion" | "manual",
+    origin: ExportEvidenceItem["origin"],
     explicitKind?: DefectEvidenceKind,
   ) => {
     const cleanRel = relPathRaw.replace(/\\/g, "/").replace(/^\.\//, "").trim();
-    if (!cleanRel) return;
-    if (isForbiddenExportRelPath(cleanRel)) {
-      blockedReasons.push(`禁止外发的受限路径引用：${cleanRel}`);
+    if (containsSecret(label) || containsSecret(businessText(label))) {
+      blockedReasons.push("证据标签含未脱敏内容");
       return;
     }
-    const absPath = resolve(params.runDir, cleanRel);
-    if (!existsSync(absPath) || !statSync(absPath).isFile()) {
+    const kind = explicitKind ?? inferEvidenceKind(cleanRel, label);
+    const checked = validatedEvidence(params.runDir, params.round, cleanRel, kind);
+    if ("error" in checked) {
+      blockedReasons.push(checked.error);
       return;
     }
-    if (!isExportableEvidence(params.runDir, absPath)) {
-      blockedReasons.push(`证据路径越界或指向受限文件：${cleanRel}`);
-      return;
-    }
+    materials.set(cleanRel, checked.bytes);
 
     const set = bugEvidenceMap.get(bugId) ?? new Set<string>();
     set.add(cleanRel);
@@ -450,14 +395,13 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
       if (!existing.bugIds.includes(bugId)) existing.bugIds.push(bugId);
       return;
     }
-    const kind = explicitKind ?? inferEvidenceKind(cleanRel, label);
     bySourcePath.set(cleanRel, {
       bugIds: [bugId],
       sourceRelPath: cleanRel,
       archivePath: "",
-      label: label || basename(cleanRel),
+      label: businessText(label) || kindTagZh(kind),
       kind,
-      size: statSync(absPath).size,
+      size: checked.bytes.length,
       origin,
     });
   };
@@ -467,27 +411,21 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
     for (const ev of defect.evidence) {
       registerEvidence(defect.id, ev.path, ev.label, "defect", ev.kind);
     }
-    // 2. Failed assertion & failed case evidence from case-results
+    // A shared scenario cannot identify which failure belongs to which card.
+    // An assertion-level binding takes precedence over the cumulative scenario index.
     for (const scId of defect.cases) {
-      const sc = caseMap.get(scId.toUpperCase());
+      const id = scId.toUpperCase();
+      if (defects.some(d => d !== defect && d.cases.some(c => c.toUpperCase() === id))) continue;
+      const sc = caseMap.get(id);
       if (!sc) continue;
-      for (const chk of sc.checks ?? []) {
-        if (chk.status !== "fail") continue;
-        for (const ev of chk.evidence ?? []) {
-          registerEvidence(defect.id, ev.path, ev.label, "failed-assertion");
-        }
-      }
-      if (sc.status === "失败") {
-        for (const ev of sc.evidence ?? []) {
-          registerEvidence(defect.id, ev.path, ev.label, "failed-assertion");
-        }
+      const links = sc.checks?.length
+        ? sc.checks.filter(c => (c.recordedStatus ?? c.status) === "fail").flatMap(c => c.evidence ?? [])
+        : sc.normalizedStatus === "fail" ? sc.evidenceLinks : [];
+      for (const ev of links) {
+        if (defects.some(d => d !== defect && d.evidence.some(e => e.path === ev.target))) continue;
+        registerEvidence(defect.id, ev.target, ev.label, "failed-assertion");
       }
     }
-  }
-
-  for (const extra of params.extraEvidence ?? []) {
-    const targetBug = selectedDefects[0]!.id;
-    registerEvidence(targetBug, extra, basename(extra), "manual");
   }
 
   // Assign collision-safe archive paths inside evidence/
@@ -519,13 +457,13 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
 
   // Build environment & version context (zero runId / round / unrelated local branch)
   const testDate = (roundObj.startedAt || new Date().toISOString()).slice(0, 10);
-  const envFrontend = params.config.env.frontend_base_url;
-  const envApi = params.config.env.api_base_url;
-  const targetVersion =
+  const envFrontend = publicEndpoint(params.config.env.frontend_base_url);
+  const envApi = publicEndpoint(params.config.env.api_base_url);
+  const targetVersion = businessText(
     roundObj.targetRef ||
     (roundObj.deployedVersion && roundObj.deployedVersion !== "未知"
       ? roundObj.deployedVersion
-      : "");
+      : ""));
 
   const renderHeaderAndContext = (defectsForDoc: StoredDefect[]): string[] => {
     const header: string[] = [
@@ -536,8 +474,7 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
       "> **给开发 Agent 的处理指引**",
       "> 1. 请先对照证据复核黑盒观察。**预期依据以各缺陷列出的 PRD / 业务预期为准，请勿因现有代码逻辑而反向否定产品预期**。",
       "> 2. 建议优先阅读 `evidence/` 中的结构化 JSON（脱敏 API 请求/响应、DB 快照），再按需查看截图，在当前代码仓库中独立定位根因与影响面。",
-      "> 3. 若包含“初步排查线索”，其内容仅供参考，请以当前分支源码为准。",
-      "> 4. 优先在本地源码定位并补充单元测试验证修复；如需在测试服复现，可参考下方测试服入口与接口信息（凭据请使用自己的测试账号）。修完后请逐条核对“修复验收标准”。",
+      "> 3. 优先在本地源码定位并补充单元测试验证修复；如需在测试服复现，可参考下方测试服入口与接口信息（凭据请使用自己的测试账号）。修完后请逐条核对“修复验收标准”。",
       "",
       "## 测试环境与版本参考",
       `- **测试日期**：${testDate}`,
@@ -550,7 +487,7 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
       roundObj.deployedVersion !== "未知" &&
       roundObj.deployedVersion !== targetVersion
     ) {
-      header.push(`- **部署版本说明**：${roundObj.deployedVersion}`);
+      header.push(`- **部署版本说明**：${businessText(roundObj.deployedVersion)}`);
     }
     header.push("");
 
@@ -578,6 +515,27 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
   let scannedTextFiles = 0;
   let cleanedLocalPaths = 0;
 
+  const text = (raw: string) => {
+    const cleaned = cleanLocalAbsolutePaths(raw);
+    cleanedLocalPaths += cleaned.replacedCount;
+    return businessText(cleaned.cleaned);
+  };
+  const list = (values: string[]) => values.map(text).filter(Boolean);
+  const project = (d: StoredDefect): StoredDefect => {
+    const active = decision.activeDefects.find(a => a.id === d.id);
+    const retest = active && blockedRetestNote(active);
+    return {
+      ...d, title: text(d.title), dimensions: list(d.dimensions), reqs: list(d.reqs), impact: text(d.impact),
+      prdBasis: { ref: text(d.prdBasis.ref), excerpt: text(d.prdBasis.excerpt) },
+      repro: {
+        preconditions: text(d.repro.preconditions), roles: list(d.repro.roles), routes: list(d.repro.routes),
+        apis: list(d.repro.apis), steps: list(d.repro.steps), dataNote: "",
+      },
+      actual: text(d.actual), expected: text(d.expected), acceptance: list(retest ? [...d.acceptance, retest] : d.acceptance),
+    };
+  };
+  const cards = selectedDefects.map(project);
+
   const buildBugBody = (d: StoredDefect, linkMapper: (archivePath: string) => string) => {
     const relSet = bugEvidenceMap.get(d.id) ?? new Set<string>();
     const items = Array.from(relSet)
@@ -588,30 +546,38 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
     for (const item of items) {
       if (item.kind === "api") {
         const info = inspectApiEvidenceJson(
-          resolve(params.runDir, item.sourceRelPath),
+          materials.get(item.sourceRelPath)!,
           envApi,
         );
         if (info.endpoint) enrichedApis.push(info.endpoint);
         if (info.role) enrichedRoles.push(info.role);
       }
     }
-    const stepExcerpt = extractStepExcerpt(params.runDir, params.round, d.cases);
     return renderSingleBugSection({
       defect: d,
       evidenceItems: items,
       archivePrefixForLink: linkMapper,
       reqDescMap,
-      stepExcerpt,
       enrichedApis,
       enrichedRoles,
     });
   };
 
+  const addAttachment = (item: ExportEvidenceItem, name: string) => {
+    const bytes = materials.get(item.sourceRelPath)!;
+    if (item.kind === "screenshot") imageFiles.push(name);
+    else {
+      scannedTextFiles++;
+      findings.push(...scanTextForSecrets(bytes.toString("utf8"), name));
+    }
+    zipEntries.push({ name, data: bytes });
+  };
+
   let bugsMarkdown = "";
   if (layout === "flat") {
     const rawMd = [
-      ...renderHeaderAndContext(selectedDefects),
-      ...selectedDefects.map((d) => buildBugBody(d, (p) => p)),
+      ...renderHeaderAndContext(cards),
+      ...cards.map((d) => buildBugBody(d, (p) => p)),
     ].join("\n");
     const cleaned = cleanLocalAbsolutePaths(rawMd);
     cleanedLocalPaths += cleaned.replacedCount;
@@ -620,22 +586,11 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
     findings.push(...scanTextForSecrets(bugsMarkdown, "bugs.md"));
     zipEntries.push({ name: "bugs.md", data: bugsMarkdown });
 
-    for (const item of evidenceItems) {
-      const absPath = resolve(params.runDir, item.sourceRelPath);
-      const rawBuf = readFileSync(absPath);
-      if (isScannableTextFile(absPath)) {
-        const txt = rawBuf.toString("utf8");
-        scannedTextFiles += 1;
-        findings.push(...scanTextForSecrets(txt, item.archivePath));
-      } else if (item.kind === "screenshot") {
-        imageFiles.push(item.archivePath);
-      }
-      zipEntries.push({ name: item.archivePath, data: rawBuf });
-    }
+    for (const item of evidenceItems) addAttachment(item, item.archivePath);
   } else {
     // Split layout: <BUG-ID>/bug.md + <BUG-ID>/evidence/<file>
     const combinedMdParts: string[] = [];
-    for (const d of selectedDefects) {
+    for (const d of cards) {
       const relSet = bugEvidenceMap.get(d.id) ?? new Set<string>();
       const items = Array.from(relSet)
         .map((rel) => bySourcePath.get(rel)!)
@@ -652,22 +607,7 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
       findings.push(...scanTextForSecrets(cleaned.cleaned, mdEntryName));
       zipEntries.push({ name: mdEntryName, data: cleaned.cleaned });
 
-      const seenPerBug = new Set<string>();
-      for (const item of items) {
-        const absPath = resolve(params.runDir, item.sourceRelPath);
-        const rawBuf = readFileSync(absPath);
-        const base = basename(item.archivePath);
-        if (seenPerBug.has(base)) continue;
-        seenPerBug.add(base);
-        const entryName = `${d.id}/evidence/${base}`;
-        if (isScannableTextFile(absPath)) {
-          scannedTextFiles += 1;
-          findings.push(...scanTextForSecrets(rawBuf.toString("utf8"), entryName));
-        } else if (item.kind === "screenshot") {
-          imageFiles.push(entryName);
-        }
-        zipEntries.push({ name: entryName, data: rawBuf });
-      }
+      for (const item of items) addAttachment(item, d.id + "/" + item.archivePath);
     }
     bugsMarkdown = combinedMdParts.join("\n\n---\n\n");
   }
@@ -696,20 +636,20 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
   const zipBuffer = safetyOk ? createZipBuffer(zipEntries) : Buffer.alloc(0);
   const fileName =
     selectedDefects.length === 1
-      ? `${selectedDefects[0]!.id}-${safeSlugForFile(selectedDefects[0]!.title)}.zip`
+      ? `${cards[0]!.id}-${safeSlugForFile(safetyOk ? cards[0]!.title : "缺陷")}.zip`
       : `缺陷包-${safeSlugForFile(title)}.zip`;
 
   return {
     delivery,
     fileName,
     layout,
-    defectSource: resolved.source,
+    defectSource: review.defectSource,
     allDefects,
-    includedDefects: selectedDefects,
+    includedDefects: allDefects.filter(d => selectedDefects.some(c => c.id === d.id)),
     evidenceFiles: evidenceItems,
     totalEvidenceInRound,
     filteredOutCount: Math.max(0, totalEvidenceInRound - evidenceItems.length),
-    bugsMarkdown,
+    bugsMarkdown: safetyOk ? bugsMarkdown : "",
     zipBuffer,
     estimatedZipBytes: zipBuffer.length,
     safety,

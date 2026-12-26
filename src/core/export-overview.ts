@@ -1,30 +1,22 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { basename, extname, join, resolve } from "node:path";
-import { lintCharterMarkdown } from "./charter-linter.js";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { reviewCore } from "./core-coverage.js";
-import {
-  type DefectSeverity,
-  type StoredDefect,
-} from "./defect-store.js";
+import type { DefectSeverity } from "./defect-store.js";
+import { businessText } from "./export-text.js";
 import {
   deliveryStamp,
-  isExportableEvidence,
+  validatedEvidence,
   withExportDelivery,
   type ExportDelivery,
   type ExportRequest,
 } from "./export-delivery.js";
 import { loadRunFile } from "./run-store.js";
 import {
-  cleanLocalAbsolutePaths,
-  isForbiddenExportRelPath,
+  detectLocalAbsolutePaths,
   scanTextForSecrets,
   type SanitizeFinding,
 } from "./sanitizer.js";
-import { coreRiskTable, decideRound, type Recommendation } from "./round-decision.js";
-import {
-  parseStructuredReport,
-  type CoverageMatrixRow,
-} from "../ui-server/report-parser.js";
+import { blockedRetestNote, decideRound, type Recommendation } from "./round-decision.js";
 import { CliError } from "../utils/output.js";
 
 export type OverviewImageMode = "defects" | "none";
@@ -44,6 +36,7 @@ export interface OverviewExportResult {
   recommendation: Recommendation;
   verdictHeadline: string;
   verdictReason: string;
+  verifiedScope?: string;
   html: string;
   textSummary: string;
   estimatedHtmlBytes: number;
@@ -52,15 +45,6 @@ export interface OverviewExportResult {
   imageCount: number;
   safety: OverviewExportSafety;
 }
-
-const IMAGE_MIME: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".webp": "image/webp",
-  ".gif": "image/gif",
-  ".svg": "image/svg+xml",
-};
 
 function escapeHtml(text: string): string {
   return text
@@ -82,45 +66,6 @@ function safeFileSlug(raw: string): string {
   );
 }
 
-function stripDeadLinksAndToolNoise(raw: string): string {
-  // Strip HTML comments (e.g. <!-- selftest:narrative:verdict:start -->) first
-  const withoutComments = raw.replace(/<!--[\s\S]*?-->/g, "");
-  // Remove markdown links pointing to local docs, headings, and internal tool lines
-  const lines = withoutComments.split(/\r?\n/).filter((line) => {
-    const trimmed = line.trim();
-    if (!trimmed) return false;
-    // Skip standalone Markdown headings (e.g. "### 环境与执行可信度")
-    if (/^#{1,6}\s+/.test(trimmed)) return false;
-    // Skip internal tool housekeeping lines (cleanup SQL, detailed timing, token, tool observations)
-    if (
-      /度量与清理|详细计时已开启|Token\s*未知|optimization-observations|cleanup-review|CLI生成SQL|已有单测（可选）|执行时间与步数|需求点覆盖|独立断言进度|场景统计（六态）|覆盖复核/.test(
-        trimmed,
-      )
-    ) {
-      return false;
-    }
-    return true;
-  });
-
-  const cleaned = lines
-    .map((line) =>
-      line
-        .replace(/^\s*[-*]\s*/, "")
-        .replace(/^#{1,6}\s+/, "")
-        .replace(/\*\*([^**]+)\*\*/g, "$1")
-        .replace(/!?\[([^\]]*)\]\([^)]+\)/g, "$1")
-        .replace(/^提测建议[：:]\s*/, "")
-        .replace(/^直接理由[：:]\s*/, "")
-        .replace(/^口径[：:]\s*/, "")
-        .replace(/—/g, "：")
-        .replace(/\s+–\s+/g, "，")
-        .trim(),
-    )
-    .filter(Boolean);
-
-  return cleaned.slice(0, 3).join(" ");
-}
-
 function extractTitle(runDir: string, fallback: string): string {
   const charterPath = join(runDir, "charter.md");
   if (!existsSync(charterPath)) return fallback;
@@ -133,10 +78,6 @@ function extractTitle(runDir: string, fallback: string): string {
       .replace(/\s*[·・]\s*产品验收自测清单\s*$/, "")
       .trim() || fallback
   );
-}
-
-function severityOrder(sev: DefectSeverity): number {
-  return sev === "P0" ? 0 : sev === "P1" ? 1 : sev === "P2" ? 2 : 3;
 }
 
 function severityBadgeText(sev: DefectSeverity): string {
@@ -156,13 +97,6 @@ function sevCssClass(sev: DefectSeverity): string {
   return sev === "P0" || sev === "P1" ? "p1" : sev === "P2" ? "p2" : "p3";
 }
 
-function statusClass(norm: CoverageMatrixRow["normalizedStatus"]): string {
-  if (norm === "pass") return "pass";
-  if (norm === "fail") return "fail";
-  if (norm === "partial") return "partial";
-  return "untested";
-}
-
 interface OverviewExportParams extends ExportRequest {
   images?: OverviewImageMode;
   failOnSafetyError?: boolean;
@@ -180,343 +114,130 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
     throw new CliError(`Round "${params.round}" not found in run ${runFile.runId}.`, 2);
   }
 
-  const imageMode: OverviewImageMode = params.images ?? "defects";
-  const reportPath = join(params.runDir, `report-${params.round}.md`);
-  const detailsPath = join(params.runDir, `details-${params.round}.md`);
-  const charterPath = join(params.runDir, "charter.md");
-
-  const reportMd = existsSync(reportPath) ? readFileSync(reportPath, "utf8") : null;
-  const detailsMd = existsSync(detailsPath) ? readFileSync(detailsPath, "utf8") : null;
-  const charterMd = existsSync(charterPath) ? readFileSync(charterPath, "utf8") : null;
-
-  const title = extractTitle(params.runDir, runFile.slug || runFile.runId);
-  const structured = reportMd
-    ? parseStructuredReport({
-        reportMarkdown: reportMd,
-        detailsMarkdown: detailsMd,
-        roundName: params.round,
-      })
-    : null;
-  const review = reviewCore(params.runDir, params.round, reportPath);
-  const resolvedMatrix = review.matrix;
-  const counts = resolvedMatrix.counts;
-  const charterLint = charterMd ? lintCharterMarkdown(charterMd) : null;
-
-  const defects = [...review.defects].sort(
-    (a, b) => severityOrder(a.severity) - severityOrder(b.severity),
-  );
-
+  const review = reviewCore(params.runDir, params.round);
   const verdict = decideRound({ round: roundObj, review });
-
-  // Compute key metrics
-  const reqActive = review.reqCoverage?.verified ?? review.reqCoverage?.validVerified;
-  const reqTotal = review.reqCoverage?.total ?? 0;
-  const reqPassed = reqActive?.passedIds?.length ?? reqActive?.ids?.length ?? 0;
-  const reqFailed = reqActive?.failedIds?.length ?? 0;
-  const reqCompleted = reqPassed + reqFailed;
-  const reqPartial = reqActive?.partialIds?.length ?? 0;
-
-  const coreTotal = review.coreCoverage?.total ?? counts.total;
-  const corePassed = review.coreCoverage?.passed ?? counts.pass;
-  const coreFailed = review.coreCoverage?.failed ?? counts.fail;
-  const coreClosed = corePassed + coreFailed;
-
-  const p01Count = defects.filter((d) => d.severity === "P0" || d.severity === "P1").length;
-  const p2Count = defects.filter((d) => d.severity === "P2").length;
-  const p3Count = defects.filter((d) => d.severity === "P3").length;
-  const defectSubParts = [
-    p01Count > 0 ? `P1:${p01Count}` : "",
-    p2Count > 0 ? `P2:${p2Count}` : "",
-    p3Count > 0 ? `P3:${p3Count}` : "",
-  ].filter(Boolean);
-
-  const pendingCount = verdict.coreRisks.length;
-  const pendingTable = pendingCount ? coreRiskTable(verdict).table : null;
-
-  // Prepare inline screenshots (defects only)
-  const embeddedShots: Array<{
-    id: string;
-    caption: string;
-    dataUri: string;
-    sourceRelPath: string;
-  }> = [];
-  const shotIndexByKey = new Map<string, string>();
-  const blockedReasons: string[] = [];
-  const imageFiles: string[] = [];
-
-  if (imageMode === "defects") {
-    let seq = 0;
-    for (const d of defects) {
-      for (const ev of d.evidence) {
-        if (ev.kind !== "screenshot") continue;
-        const cleanRel = ev.path.replace(/\\/g, "/").replace(/^\.\//, "").trim();
-        if (isForbiddenExportRelPath(cleanRel)) {
-          blockedReasons.push(`禁止外发的受限路径引用：${cleanRel}`);
-          continue;
-        }
-        const abs = resolve(params.runDir, cleanRel);
-        if (!existsSync(abs) || !statSync(abs).isFile()) continue;
-        if (!isExportableEvidence(params.runDir, abs)) {
-          blockedReasons.push(`证据路径越界或指向受限文件：${cleanRel}`);
-          continue;
-        }
-        const ext = extname(abs).toLowerCase();
-        const mime = IMAGE_MIME[ext];
-        if (!mime) continue;
-        const key = `${d.id}::${cleanRel}`;
-        if (shotIndexByKey.has(key)) continue;
-        seq += 1;
-        const shotId = `shot-${seq}`;
-        const b64 = readFileSync(abs).toString("base64");
-        embeddedShots.push({
-          id: shotId,
-          caption: `${d.id} ${ev.label}`,
-          dataUri: `data:${mime};base64,${b64}`,
-          sourceRelPath: cleanRel,
-        });
-        shotIndexByKey.set(key, shotId);
-        if (!imageFiles.includes(cleanRel)) imageFiles.push(cleanRel);
-      }
-    }
-  }
-
-  // Metadata (strictly NO 汇报人, NO runId, NO round, NO unrelated local workspace branch)
-  const testDate = (roundObj.startedAt || new Date().toISOString()).slice(0, 10);
-  const envDisplay = (() => {
-    const rawUrl = params.config.env.frontend_base_url || runFile.env || "";
-    try {
-      return rawUrl.startsWith("http") ? new URL(rawUrl).host : rawUrl;
-    } catch {
-      return rawUrl;
-    }
-  })();
-  const targetVersionDisplay =
-    roundObj.targetRef ||
-    (roundObj.deployedVersion && roundObj.deployedVersion !== "未知"
-      ? roundObj.deployedVersion
-      : "");
-
   const verdictTone = verdict.recommendation === "pass" ? "pass"
     : verdict.recommendation === "block" ? "fail" : "warn";
-  const noCards = verdict.failureCount
-    ? `${verdict.failureCount} 项失败场景待归并为缺陷`
-    : !review.evidencedCount ? "暂无有效实测结果" : "本轮未发现已证实的产品缺陷";
+  const blockedReasons: string[] = [];
+  const imageFiles: string[] = [];
+  let imageCount = 0;
 
-  // Build defect entries HTML
-  const defectEntriesHtml =
-    defects.length === 0
-      ? `<div class="zero-defects">${noCards}</div>`
-      : defects
-          .map((d) => {
-            const sevGroup = d.severity === "P0" ? "P1" : d.severity;
-            const metaItems = [
-              d.reqs.length > 0 ? `涉及需求：${d.reqs.join("、")}` : "",
-              d.impact ? `影响范围：${d.impact}` : "",
-              d.prdBasis.ref ? `预期依据：${d.prdBasis.ref}` : "",
-            ].filter(Boolean);
+  // Select business fields before rendering either format. Never share hand-written
+  // notes, report prose, raw coverage rows, logs, code hints or review identities.
+  const selected: string[] = [];
+  const field = (raw = "") => {
+    const text = businessText(raw);
+    selected.push(raw);
+    if (text !== raw) selected.push(text);
+    return text;
+  };
+  const title = field(extractTitle(params.runDir, runFile.slug ?? "")) || "业务自测";
+  const testDate = roundObj.startedAt.slice(0, 10);
+  const verdictReason = field(verdict.businessReason) || "请结合本轮业务验证结果判断";
+  const verifiedScope = field(verdict.verifiedScope) || undefined;
+  const uncarded = verdict.uncardedFailures;
+  const failureNotice = uncarded.length && !verdictReason.includes("待归并为缺陷")
+    ? `另有 ${uncarded.length} 项场景实测失败，待归并为缺陷` : "";
 
-            const shotButtons =
-              imageMode === "defects"
-                ? d.evidence
-                    .filter((ev) => ev.kind === "screenshot")
-                    .map((ev) => {
-                      const cleanRel = ev.path
-                        .replace(/\\/g, "/")
-                        .replace(/^\.\//, "")
-                        .trim();
-                      const shotId = shotIndexByKey.get(`${d.id}::${cleanRel}`);
-                      if (!shotId) return "";
-                      const shotObj = embeddedShots.find((s) => s.id === shotId)!;
-                      return `<button type="button" class="shot-thumb" data-shot="${escapeHtml(shotId)}">
-                        <span class="shot-thumb-media"><img src="${shotObj.dataUri}" alt="${escapeHtml(ev.label)}" loading="lazy"></span>
-                        <span class="shot-thumb-caption"><span>${escapeHtml(ev.label)}</span><span class="shot-thumb-zoom">放大</span></span>
-                      </button>`;
-                    })
-                    .filter(Boolean)
-                    .join("")
-                : "";
+  const defects = [...verdict.activeDefects].sort((a, b) => a.severity.localeCompare(b.severity)).map(active => {
+    const source = review.defects.find(d => d.id === active.id)!;
+    const id = field(active.id);
+    const shots: Array<{ label: string; src: string }> = [];
+    if (params.images !== "none") {
+      for (const ev of source.evidence) {
+        if (ev.kind !== "screenshot") continue;
+        const image = validatedEvidence(params.runDir, params.round, ev.path, ev.kind);
+        if ("error" in image) {
+          blockedReasons.push(image.error);
+          continue;
+        }
+        const label = field(ev.label) || "问题截图";
+        shots.push({ label, src: `data:${image.mime};base64,${image.bytes.toString("base64")}` });
+        imageCount++;
+        if (!imageFiles.includes(ev.path)) imageFiles.push(ev.path);
+      }
+    }
+    const retest = active.blockedBranches.length
+      ? field(blockedRetestNote(active)) || "修复后复测受阻分支" : "";
+    return {
+      id, severity: active.severity, title: field(active.title) || "待处理问题",
+      impact: field(source.impact), expected: field(source.expected), actual: field(source.actual),
+      preconditions: field(source.repro.preconditions), steps: source.repro.steps.map(field).filter(Boolean),
+      acceptance: source.acceptance.map(field).filter(Boolean), retest, shots,
+    };
+  });
 
-            const codeHintHtml =
-              d.codeHints.inspected &&
-              (d.codeHints.summary || d.codeHints.files.length > 0)
-                ? `<details class="inline-disclosure">
-                    <summary>查看源码排查线索（仅供参考）</summary>
-                    <div class="inline-disclosure-body">${escapeHtml(d.codeHints.summary ?? "")}${
-                      d.codeHints.files.length > 0
-                        ? ` 参考文件：${d.codeHints.files.map((f) => `<code class="mono">${escapeHtml(f)}</code>`).join("、")}`
-                        : ""
-                    }</div>
-                  </details>`
-                : "";
+  const risks = verdict.coreRisks.map(risk => {
+    const behavior = [...new Set(risk.branches.map(b => field(b.behavior)).filter(Boolean))].join("、");
+    return { behavior: behavior || "核心路径", reason: field(risk.reason), next: field(risk.next) };
+  });
+  const pendingCount = risks.length;
 
-            return `<div class="defect-entry" data-severity="${escapeHtml(sevGroup)}">
-              <div class="defect-header">
-                <span class="defect-sev ${sevCssClass(d.severity)}">${escapeHtml(severityBadgeText(d.severity))}</span>
-                <span class="defect-id">${escapeHtml(d.id)}</span>
-                <h3 class="defect-title">${escapeHtml(d.title)}</h3>
-              </div>
-              ${metaItems.length > 0 ? `<p class="defect-meta">${escapeHtml(metaItems.join(" · "))}</p>` : ""}
-              ${
-                d.expected || d.actual
-                  ? `<div class="compare-grid">
-                      <div class="compare-col">
-                        <div class="compare-col-label">PRD 预期</div>
-                        <p>${escapeHtml(d.expected || "见预期依据")}</p>
-                      </div>
-                      <div class="compare-col">
-                        <div class="compare-col-label actual">实际表现</div>
-                        <p>${escapeHtml(d.actual || "详见证据")}</p>
-                      </div>
-                    </div>`
-                  : ""
-              }
-              ${shotButtons ? `<div class="shot-strip">${shotButtons}</div>` : ""}
-              ${
-                d.acceptance.length > 0
-                  ? `<p class="defect-acceptance"><strong>修复验收：</strong>${escapeHtml(d.acceptance.join("；"))}</p>`
-                  : ""
-              }
-              ${codeHintHtml}
-            </div>`;
-          })
-          .join("\n");
+  const toCheck = selected.join("\n");
+  const findings = scanTextForSecrets(toCheck, "overview.html");
+  const safety: OverviewExportSafety = {
+    ok: !findings.length && !blockedReasons.length,
+    imageFiles, cleanedLocalPaths: detectLocalAbsolutePaths(toCheck).length, findings, blockedReasons,
+  };
+  if (!safety.ok && params.failOnSafetyError !== false) {
+    const details = [
+      ...blockedReasons,
+      ...findings.map((f) => `${f.file}:${f.line} [${f.rule}] ${f.snippet}`),
+    ];
+    throw new CliError(`外发安全门禁拦截（发现未脱敏内容或非法路径），已终止导出：\n- ${details.join("\n- ")}`, 2);
+  }
 
-  const severityFilterHtml =
-    defects.length > 1
-      ? `<div class="segmented" role="group" aria-label="按严重度筛选缺陷">
-          <button type="button" class="segmented-item" data-filter="all" aria-pressed="true">全部 ${defects.length}</button>
-          ${p01Count > 0 ? `<button type="button" class="segmented-item" data-filter="P1" aria-pressed="false">P1 · ${p01Count}</button>` : ""}
-          ${p2Count > 0 ? `<button type="button" class="segmented-item" data-filter="P2" aria-pressed="false">P2 · ${p2Count}</button>` : ""}
-          ${p3Count > 0 ? `<button type="button" class="segmented-item" data-filter="P3" aria-pressed="false">P3 · ${p3Count}</button>` : ""}
-        </div>`
-      : "";
-
-  const envCleanText = structured?.envIssuesMarkdown
-    ? stripDeadLinksAndToolNoise(structured.envIssuesMarkdown)
-    : "";
-  const envNoticeHtml =
-    envCleanText && !/^无[。.]?$/.test(envCleanText)
-      ? `<div class="env-notice"><strong>环境与执行说明：</strong>${escapeHtml(envCleanText)}</div>`
-      : "";
-
-  // Pending table HTML inside default-collapsed disclosure
-  const pendingSectionHtml =
-    pendingTable
-      ? `<details class="disclosure-bar" id="pendingDisclosure">
-          <summary>
-            <span class="disclosure-summary-main">
-              <span class="disclosure-title">${pendingCount} 项核心验证受阻</span>
-            </span>
-            <span class="disclosure-cue">
-              <span class="disclosure-cue-closed">点击展开</span>
-              <span class="disclosure-cue-open">收起</span>
-            </span>
-          </summary>
-          <div class="disclosure-content">
-            <div class="table-wrap"><table class="data-table">
-                    <thead><tr>${pendingTable.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead>
-                    <tbody>${pendingTable.rows
-                      .map(
-                        (r) =>
-                          `<tr>${r
-                            .map((cell, idx) =>
-                              `<td${idx === 0 ? ' class="mono"' : ""}>${escapeHtml(stripDeadLinksAndToolNoise(cell))}</td>`,
-                            )
-                            .join("")}</tr>`,
-                      )
-                      .join("")}</tbody>
-            </table></div>
+  const defectEntriesHtml = defects.map(d => {
+    const shots = d.shots.map(shot => `<button type="button" class="shot-thumb" data-caption="${escapeHtml(d.id + " " + shot.label)}">
+          <span class="shot-thumb-media"><img src="${shot.src}" alt="${escapeHtml(shot.label)}" loading="lazy"></span>
+          <span class="shot-thumb-caption"><span>${escapeHtml(shot.label)}</span><span class="shot-thumb-zoom">放大</span></span>
+        </button>`).join("");
+    const reproduce = d.steps.length || d.preconditions || shots
+      ? `<details class="inline-disclosure">
+          <summary>查看复现步骤与证据</summary>
+          <div class="inline-disclosure-body">
+            ${d.preconditions ? `<p>${escapeHtml(d.preconditions)}</p>` : ""}
+            ${d.steps.length ? `<ol>${d.steps.map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol>` : ""}
+            ${shots ? `<div class="shot-strip">${shots}</div>` : ""}
           </div>
-        </details>`
-      : "";
+        </details>` : "";
+    return `<div class="defect-entry" data-severity="${d.severity}">
+      <div class="defect-header">
+        <span class="defect-sev ${sevCssClass(d.severity)}">${severityBadgeText(d.severity)}</span>
+        <span class="defect-id">${escapeHtml(d.id)}</span>
+        <h3 class="defect-title">${escapeHtml(d.title)}</h3>
+      </div>
+      ${d.impact ? `<p class="defect-meta">${escapeHtml(d.impact)}</p>` : ""}
+      ${d.expected || d.actual ? `<div class="compare-grid">
+        ${d.expected ? `<div class="compare-col"><div class="compare-col-label">预期</div><p>${escapeHtml(d.expected)}</p></div>` : ""}
+        ${d.actual ? `<div class="compare-col"><div class="compare-col-label actual">实际表现</div><p>${escapeHtml(d.actual)}</p></div>` : ""}
+      </div>` : ""}
+      ${d.acceptance.length ? `<p class="defect-acceptance"><strong>修复验收</strong>　${escapeHtml(d.acceptance.join("；"))}</p>` : ""}
+      ${d.retest ? `<p class="retest">${escapeHtml(d.retest)}</p>` : ""}
+      ${reproduce}
+    </div>`;
+  }).join("\n");
 
-  // Coverage Matrix HTML inside default-collapsed disclosure
-  const matrixRowsHtml = resolvedMatrix.rows
-    .map((r) => {
-      const reqs = [
-        ...(r.verifiedReqs ?? []),
-        ...(r.failedReqs ?? []),
-        ...(r.partialReqs ?? []),
-      ];
-      const uniqueReqs = Array.from(new Set(reqs));
-      return `<tr data-status="${escapeHtml(r.normalizedStatus)}">
-        <td class="mono">${escapeHtml(r.caseId)}</td>
-        <td class="mono">${escapeHtml(uniqueReqs.join(", ") || "-")}</td>
-        <td><span class="status-cell ${statusClass(r.normalizedStatus)}">${escapeHtml(r.result)}</span></td>
-        <td>${escapeHtml(stripDeadLinksAndToolNoise(r.summary) || "-")}</td>
-      </tr>`;
-    })
-    .join("");
+  const levels = [...new Set(defects.map(d => d.severity))];
+  const severityFilterHtml = levels.length > 1
+    ? `<div class="segmented" role="group" aria-label="按严重度筛选缺陷">
+        <button type="button" class="segmented-item" data-filter="all" aria-pressed="true">全部 ${defects.length}</button>
+        ${levels.map(level => `<button type="button" class="segmented-item" data-filter="${level}" aria-pressed="false">${level} · ${defects.filter(d => d.severity === level).length}</button>`).join("")}
+      </div>` : "";
 
-  const dimStripHtml = charterLint
-    ? `<p class="dim-summary">清单五维分布：FUNC ${charterLint.dimensionCounts.FUNC} · RULE ${charterLint.dimensionCounts.RULE} · ERR ${charterLint.dimensionCounts.ERR} · VIEW ${charterLint.dimensionCounts.VIEW} · CONS ${charterLint.dimensionCounts.CONS}</p>`
-    : "";
+  const riskSectionHtml = risks.length
+    ? `<section class="section" aria-label="核心验证受阻">
+        <h2 class="section-title">${risks.length} 项核心验证受阻</h2>
+        ${risks.map(r => `<div class="risk">
+          <strong>${escapeHtml(r.behavior)}</strong>
+          ${r.reason ? `<p>${escapeHtml(r.reason)}</p>` : ""}
+          ${r.next ? `<p>${escapeHtml(r.next)}</p>` : ""}
+        </div>`).join("")}
+      </section>` : "";
+  const scopeLine = verifiedScope ? `已验证${verifiedScope}，未发现异常。` : "";
 
-  const matrixSectionHtml =
-    resolvedMatrix.rows.length > 0
-      ? `<details class="disclosure-bar" id="matrixDisclosure">
-          <summary>
-            <span class="disclosure-summary-main">
-              <span class="disclosure-title">详细覆盖与业务场景明细</span>
-              <span class="disclosure-sub">共 ${counts.total} 个场景 · 通过 ${counts.pass} · 失败 ${counts.fail}${counts.partial > 0 ? ` · 部分覆盖 ${counts.partial}` : ""}${counts.untested > 0 ? ` · 未执行 ${counts.untested}` : ""}</span>
-            </span>
-            <span class="disclosure-cue">
-              <span class="disclosure-cue-closed">点击展开</span>
-              <span class="disclosure-cue-open">收起</span>
-            </span>
-          </summary>
-          <div class="disclosure-content">
-            ${dimStripHtml}
-            <div class="matrix-toolbar">
-              <h3 class="sub-heading">业务场景列表</h3>
-              <div class="segmented" role="group" aria-label="按场景状态筛选">
-                <button type="button" class="segmented-item" data-case-filter="all" aria-pressed="true">全部</button>
-                <button type="button" class="segmented-item" data-case-filter="fail" aria-pressed="false">失败</button>
-                <button type="button" class="segmented-item" data-case-filter="pass" aria-pressed="false">通过</button>
-                <button type="button" class="segmented-item" data-case-filter="partial" aria-pressed="false">部分覆盖</button>
-              </div>
-            </div>
-            <div class="table-wrap">
-              <table class="data-table" id="caseTable">
-                <thead><tr><th>场景</th><th>涉及需求</th><th>状态</th><th>结果摘要</th></tr></thead>
-                <tbody>${matrixRowsHtml}</tbody>
-              </table>
-            </div>
-          </div>
-        </details>`
-      : "";
-
-  const crossRoundHtml =
-    structured?.crossRoundTable && structured.crossRoundTable.rows.length > 0
-      ? `<div class="cross-round-bar"><strong>跨轮变化：</strong>${escapeHtml(
-          structured.crossRoundTable.rows
-            .map((r) => `${r[0] ?? ""}（${r[1] ?? ""}）`)
-            .join(" · "),
-        )}</div>`
-      : "";
-
-  const shotManifestJson = JSON.stringify(
-    embeddedShots.map((s) => ({ id: s.id, caption: s.caption, src: s.dataUri })),
-  ).replace(/</g, "\\u003c");
-
-  // Assemble clean HTML without embedded images first to run text sanitizer safely
-  const rawTextForSafety = [
-    stamp,
-    title,
-    verdict.headline,
-    verdict.reason,
-    envDisplay,
-    targetVersionDisplay,
-    JSON.stringify(defects),
-    pendingTable ? JSON.stringify(pendingTable) : "",
-    resolvedMatrix.rows.map((r) => `${r.caseId} ${r.summary}`).join("\n"),
-  ].join("\n");
-
-  const localPathCleanup = cleanLocalAbsolutePaths(rawTextForSafety);
-  const findings = scanTextForSecrets(localPathCleanup.cleaned, "overview.html");
-
-  const buildCleanedHtml = (): string => {
-    const htmlRaw = `<!DOCTYPE html>
+  const buildHtml = (): string => {
+    return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
@@ -557,10 +278,9 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
       -webkit-font-smoothing: antialiased;
     }
     button { font-family: inherit; cursor: pointer; }
-    .mono { font-family: var(--font-mono); }
     .page-wrap { max-width: 960px; margin: 0 auto; padding: 32px 24px 64px; }
     .sheet {
-      background: var(--surface); border: 1px solid var(--line);
+      background: var(--surface); border: 1px solid var(--line); overflow-wrap: anywhere;
       border-top: 4px solid var(--${verdictTone}); border-radius: 4px; overflow: hidden;
     }
     .masthead { padding: 28px 40px 24px; border-bottom: 1px solid var(--line); }
@@ -582,33 +302,23 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
     .text-action:hover { background: var(--accent-soft); color: var(--accent-hover); }
     .doc-title { margin: 0 0 10px; font-size: 26px; font-weight: 700; line-height: 1.22; letter-spacing: -0.025em; }
     .doc-delivery { margin: 0 0 6px; font-size: var(--text-body); color: var(--ink-2); }
-    .doc-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin: 0; font-size: var(--text-sm); color: var(--ink-3); }
-    .doc-meta code { font-family: var(--font-mono); font-size: var(--text-sm); color: var(--ink-2); overflow-wrap: anywhere; }
+    .doc-meta { margin: 0; font-size: var(--text-sm); color: var(--ink-3); }
     .verdict-band {
-      display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(380px, 1fr);
-      gap: 28px; padding: 24px 40px; align-items: center;
+      padding: 24px 40px;
       background: var(--${verdictTone}-bg); border-bottom: 1px solid var(--line);
     }
-    .verdict-copy { padding-left: 16px; border-left: 3px solid var(--${verdictTone}); max-width: 60ch; }
+    .verdict-copy { padding-left: 16px; border-left: 3px solid var(--${verdictTone}); }
     .verdict-label { margin: 0 0 6px; font-size: var(--text-h); font-weight: 700; color: var(--${verdictTone}); }
     .verdict-reason { margin: 0; font-size: var(--text-body); color: var(--ink); }
-    .verdict-metrics {
-      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-      background: var(--surface); border: 1px solid var(--line); border-radius: 4px;
-    }
-    .metric-cell { padding: 14px 12px; }
-    .metric-cell + .metric-cell { border-left: 1px solid var(--line); }
-    .metric-value { font-size: var(--text-h); font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .metric-value.is-fail { color: var(--fail); }
-    .metric-value.is-pass { color: var(--pass); }
-    .metric-label { margin-top: 4px; font-size: var(--text-sm); color: var(--ink-3); white-space: nowrap; }
-    .metric-sub { margin-top: 2px; font-size: var(--text-sm); color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
-    .cross-round-bar { padding: 12px 40px; background: var(--bg); border-bottom: 1px solid var(--line); font-size: var(--text-sm); color: var(--ink-2); }
+    .risk { padding: 12px 16px; border-left: 3px solid var(--warn); background: var(--warn-bg); margin-top: 12px; }
+    .risk p, .retest { margin: 4px 0 0; }
+    .retest { color: var(--warn); }
+    .scope { color: var(--ink-2); margin: 0; }
     .section { padding: 32px 40px; }
     .section + .section { border-top: 1px solid var(--line); }
     .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
     .section-title { margin: 0; font-size: var(--text-h); font-weight: 600; letter-spacing: -0.015em; }
-    .segmented { display: inline-flex; align-items: center; background: var(--surface-subtle); padding: 3px; border-radius: 4px; border: 1px solid var(--line); }
+    .segmented { display: inline-flex; flex-wrap: wrap; align-items: center; background: var(--surface-subtle); padding: 3px; border-radius: 4px; border: 1px solid var(--line); }
     .segmented-item {
       border: none; background: transparent; color: var(--ink-2); font-size: var(--text-sm);
       font-weight: 500; padding: 5px 12px; border-radius: 3px; font-variant-numeric: tabular-nums;
@@ -616,11 +326,10 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
     }
     .segmented-item:hover { color: var(--ink); }
     .segmented-item[aria-pressed="true"] { background: var(--surface); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(17,24,28,0.08); }
-    .zero-defects { padding: 18px 20px; background: var(--${verdictTone}-bg); border-left: 3px solid var(--${verdictTone}); color: var(--${verdictTone}); font-weight: 600; }
     .defect-list { display: flex; flex-direction: column; }
     .defect-entry { padding: 24px 0 24px 18px; border-top: 1px solid var(--line); border-left: 3px solid var(--info); }
     .defect-entry:first-child { padding-top: 4px; border-top: none; }
-    .defect-entry[data-severity="P1"] { border-left-color: var(--fail); }
+    .defect-entry[data-severity="P0"], .defect-entry[data-severity="P1"] { border-left-color: var(--fail); }
     .defect-entry[data-severity="P2"] { border-left-color: var(--warn); }
     .defect-entry[data-severity="P3"] { border-left-color: var(--info); }
     .defect-entry.hidden { display: none; }
@@ -655,54 +364,24 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
     .inline-disclosure summary::before { content: "▸"; display: inline-block; transition: transform 180ms var(--ease); }
     .inline-disclosure[open] summary::before { transform: rotate(90deg); }
     .inline-disclosure-body { margin-top: 8px; padding: 12px 14px; background: var(--bg); border-radius: 4px; font-size: var(--text-sm); color: var(--ink-2); }
-    .env-notice { margin-top: 20px; padding: 12px 14px; background: var(--warn-bg); border-left: 3px solid var(--warn); font-size: var(--text-sm); color: var(--ink); }
-    .disclosure-bar { border-top: 1px solid var(--line); }
-    .disclosure-bar summary {
-      display: flex; align-items: center; justify-content: space-between; gap: 16px;
-      padding: 20px 40px; background: var(--surface); cursor: pointer; list-style: none;
-      transition: background-color 180ms var(--ease);
-    }
-    .disclosure-bar summary::-webkit-details-marker { display: none; }
-    .disclosure-bar summary:hover { background: var(--bg); }
-    .disclosure-summary-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
-    .disclosure-title { font-size: var(--text-body); font-weight: 600; color: var(--ink); }
-    .disclosure-sub { font-size: var(--text-sm); color: var(--ink-3); font-variant-numeric: tabular-nums; }
-    .disclosure-cue { font-size: var(--text-sm); font-weight: 600; color: var(--accent); flex-shrink: 0; }
-    .disclosure-bar[open] .disclosure-cue-closed { display: none; }
-    .disclosure-bar:not([open]) .disclosure-cue-open { display: none; }
-    .disclosure-content { padding: 0 40px 32px; background: var(--surface); }
-    .dim-summary { margin: 0 0 16px; font-size: var(--text-sm); color: var(--ink-3); font-variant-numeric: tabular-nums; }
-    .table-wrap { width: 100%; overflow-x: auto; }
-    table.data-table { width: 100%; border-collapse: collapse; font-size: var(--text-body); }
-    table.data-table th { text-align: left; padding: 10px 12px; font-size: var(--text-sm); font-weight: 600; color: var(--ink-2); background: var(--surface-subtle); border-bottom: 1px solid var(--line-strong); white-space: nowrap; }
-    table.data-table td { padding: 12px; border-bottom: 1px solid var(--line); vertical-align: top; color: var(--ink); }
-    .status-cell { font-size: var(--text-sm); font-weight: 600; white-space: nowrap; }
-    .status-cell.pass { color: var(--pass); }
-    .status-cell.fail { color: var(--fail); }
-    .status-cell.partial { color: var(--warn); }
-    .status-cell.untested { color: var(--info); }
-    .matrix-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 0 12px; }
-    .sub-heading { margin: 0; font-size: var(--text-body); font-weight: 600; }
-    .empty-note { margin: 0; font-size: var(--text-sm); color: var(--ink-3); }
     .doc-footer { padding: 18px 40px; border-top: 1px solid var(--line); background: var(--bg); font-size: var(--text-sm); color: var(--ink-3); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 20px; }
     .lightbox { position: fixed; inset: 0; z-index: 1000; background: rgba(17,24,28,0.82); display: none; align-items: center; justify-content: center; padding: 24px; }
     .lightbox.open { display: flex; }
     .lightbox-panel { width: min(960px, 100%); background: var(--surface); border-radius: 6px; overflow: hidden; border: 1px solid var(--line-strong); }
-    .lightbox-bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+    .lightbox-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 18px; border-bottom: 1px solid var(--line); }
     .lightbox-caption { font-size: var(--text-body); font-weight: 600; }
-    .lightbox-controls { display: inline-flex; align-items: center; gap: 8px; }
+    .lightbox-controls { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .lightbox-stage { padding: 20px; background: var(--bg); display: flex; justify-content: center; }
     .lightbox-stage img { max-width: 100%; max-height: 74vh; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); }
     @media (max-width: 768px) {
       .page-wrap { padding: 0; }
+      .masthead-top { flex-wrap: wrap; gap: 8px; }
+      .lightbox { padding: 12px; }
+      .lightbox-bar { gap: 4px; padding: 8px; }
+      .lightbox-stage img { max-height: 60vh; }
       .sheet { border-left: none; border-right: none; border-radius: 0; }
-      .masthead, .verdict-band, .section, .doc-footer, .cross-round-bar { padding-left: 18px; padding-right: 18px; }
-      .disclosure-bar summary { padding: 18px; }
-      .disclosure-content { padding: 0 18px 24px; }
+      .masthead, .verdict-band, .section, .doc-footer { padding-left: 18px; padding-right: 18px; }
       .doc-title { font-size: 22px; }
-      .verdict-band { grid-template-columns: 1fr; gap: 20px; }
-      .verdict-metrics { grid-template-columns: 1fr; }
-      .metric-cell + .metric-cell { border-left: none; border-top: 1px solid var(--line); }
       .compare-grid, .shot-strip { grid-template-columns: 1fr; }
     }
     @media print {
@@ -710,7 +389,8 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
       .page-wrap { max-width: none; padding: 0; }
       .sheet { border: none; border-top: 3px solid var(--${verdictTone}); }
       .text-action, .segmented, .shot-thumb-zoom, .lightbox { display: none !important; }
-      .defect-entry { break-inside: avoid; }
+      .defect-entry, .risk { break-inside: avoid; }
+      .defect-entry.hidden { display: block; }
     }
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
@@ -732,56 +412,26 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
         </div>
         <h1 class="doc-title">${escapeHtml(title)}</h1>
         <p class="doc-delivery"><strong>${escapeHtml(stamp)}</strong></p>
-        <p class="doc-meta">
-          <span>测试日期：${escapeHtml(testDate)}</span>
-          ${envDisplay ? `<span>测试环境：<code>${escapeHtml(envDisplay)}</code></span>` : ""}
-          ${targetVersionDisplay ? `<span>被测版本：<code>${escapeHtml(targetVersionDisplay)}</code></span>` : ""}
-        </p>
+        <p class="doc-meta">测试日期　${escapeHtml(testDate)}</p>
       </header>
 
       <section class="verdict-band" aria-label="测试结论">
         <div class="verdict-copy">
           <h2 class="verdict-label">${escapeHtml(verdict.headline)}</h2>
-          <p class="verdict-reason">${escapeHtml(verdict.reason)}</p>
-        </div>
-        <div class="verdict-metrics">
-          <div class="metric-cell">
-            <div class="metric-value">${reqTotal > 0 ? `${reqCompleted} / ${reqTotal}` : `${counts.pass + counts.fail} / ${counts.total}`}</div>
-            <div class="metric-label">${reqTotal > 0 ? "需求完整验证" : "场景已验证"}</div>
-            <div class="metric-sub">${reqTotal > 0 ? `通过 ${reqPassed} / 失败 ${reqFailed}` : `通过 ${counts.pass} / 失败 ${counts.fail}`}</div>
-          </div>
-          <div class="metric-cell">
-            <div class="metric-value">${coreClosed} / ${coreTotal}</div>
-            <div class="metric-label">核心场景闭环</div>
-            <div class="metric-sub">通过 ${corePassed} / 失败 ${coreFailed}</div>
-          </div>
-          <div class="metric-cell">
-            <div class="metric-value ${defects.length > 0 ? "is-fail" : verdictTone === "pass" ? "is-pass" : ""}">${defects.length}</div>
-            <div class="metric-label">独立产品缺陷</div>
-            <div class="metric-sub">${defectSubParts.length > 0 ? defectSubParts.join(" · ") : noCards}</div>
-          </div>
+          <p class="verdict-reason">${escapeHtml(verdictReason)}</p>
+          ${failureNotice ? `<strong>${escapeHtml(failureNotice)}</strong>` : ""}
         </div>
       </section>
-      ${crossRoundHtml}
-
-      <section class="section" aria-label="发现的问题">
+      ${defects.length ? `<section class="section" aria-label="发现的问题">
         <div class="section-head">
-          <h2 class="section-title">发现的问题</h2>
+          <h2 class="section-title">发现的问题 · ${defects.length}</h2>
           ${severityFilterHtml}
         </div>
-        <div class="defect-list" id="defectList">
-          ${defectEntriesHtml}
-        </div>
-        ${envNoticeHtml}
-      </section>
-
-      ${pendingSectionHtml}
-      ${matrixSectionHtml}
-
-      <footer class="doc-footer">
-        <span>基于 PRD 与已确认业务预期执行黑盒自测，未修改业务源码。</span>
-        <span>单文件离线报告 · 支持浏览器直接打印为 PDF</span>
-      </footer>
+        <div class="defect-list" id="defectList">${defectEntriesHtml}</div>
+      </section>` : ""}
+      ${riskSectionHtml}
+      ${scopeLine ? `<section class="section"><p class="scope">${escapeHtml(scopeLine)}</p></section>` : ""}
+      <footer class="doc-footer">单文件离线报告 · 支持浏览器直接打印为 PDF</footer>
     </article>
   </div>
 
@@ -800,7 +450,7 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
   </div>
 
   <script>
-    const SHOTS = ${shotManifestJson};
+    const shots = document.querySelectorAll(".shot-thumb");
     let activeIdx = 0;
     document.querySelectorAll("[data-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -811,37 +461,18 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
         });
       });
     });
-    document.querySelectorAll("[data-case-filter]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const filter = btn.getAttribute("data-case-filter");
-        document.querySelectorAll("[data-case-filter]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
-        document.querySelectorAll("#caseTable tbody tr").forEach((row) => {
-          row.style.display = filter === "all" || row.getAttribute("data-status") === filter ? "" : "none";
-        });
-      });
-    });
     const lb = document.getElementById("lightbox");
     const lbCap = document.getElementById("lightboxCaption");
     const lbStage = document.getElementById("lightboxStage");
     function showShot(idx) {
-      if (!SHOTS.length) return;
-      activeIdx = (idx + SHOTS.length) % SHOTS.length;
-      const item = SHOTS[activeIdx];
-      lbCap.textContent = item.caption;
-      lbStage.innerHTML = "";
-      const img = document.createElement("img");
-      img.src = item.src;
-      img.alt = item.caption;
-      lbStage.appendChild(img);
+      if (!shots.length) return;
+      activeIdx = (idx + shots.length) % shots.length;
+      const item = shots[activeIdx];
+      lbCap.textContent = item.dataset.caption;
+      lbStage.replaceChildren(item.querySelector("img").cloneNode());
       lb.classList.add("open");
     }
-    document.querySelectorAll(".shot-thumb").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.getAttribute("data-shot");
-        const idx = SHOTS.findIndex((s) => s.id === id);
-        if (idx >= 0) showShot(idx);
-      });
-    });
+    shots.forEach((btn, index) => btn.addEventListener("click", () => showShot(index)));
     document.getElementById("lbPrev").addEventListener("click", () => showShot(activeIdx - 1));
     document.getElementById("lbNext").addEventListener("click", () => showShot(activeIdx + 1));
     document.getElementById("lbClose").addEventListener("click", () => lb.classList.remove("open"));
@@ -855,69 +486,44 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
   </script>
 </body>
 </html>`;
-    return cleanLocalAbsolutePaths(htmlRaw).cleaned;
   };
 
-  const safetyOk = findings.length === 0 && blockedReasons.length === 0;
-  const safety: OverviewExportSafety = {
-    ok: safetyOk,
-    imageFiles,
-    cleanedLocalPaths: localPathCleanup.replacedCount,
-    findings,
-    blockedReasons,
-  };
-
-  if (!safetyOk && params.failOnSafetyError !== false) {
-    const details = [
-      ...blockedReasons,
-      ...findings.map((f) => `${f.file}:${f.line} [${f.rule}] ${f.snippet}`),
-    ];
-    throw new CliError(
-      `外发安全门禁拦截（发现未脱敏内容或非法路径），已终止导出：\n- ${details.join("\n- ")}`,
-      2,
-    );
-  }
-
-  const html = safetyOk ? buildCleanedHtml() : "";
-
-  // Concise IM / Feishu Group Summary Text
-  const textLines: string[] = [
+  // Keep the same counts and decision as HTML, prioritizing severe issues
+  // and every defect that carries a release condition.
+  const html = safety.ok ? buildHtml() : "";
+  const lines = [
     `【测试总览】${title}（${testDate}）`,
     stamp,
-    `结论：${verdict.headline}（${verdict.reason}）`,
-    reqTotal > 0
-      ? `覆盖：需求完整验证 ${reqCompleted}/${reqTotal}（通过 ${reqPassed} / 失败 ${reqFailed}）${reqPartial > 0 ? `，部分验证 ${reqPartial}` : ""}；核心场景闭环 ${coreClosed}/${coreTotal}`
-      : `覆盖：业务场景通过 ${counts.pass}/${counts.total}，失败 ${counts.fail}`,
+    `结论：${verdict.headline}（${verdictReason}）`,
+    failureNotice,
   ];
-  if (defects.length > 0) {
-    textLines.push(`缺陷（共 ${defects.length} 个）：`);
-    const topDefects = defects.slice(0, 5);
-    for (const d of topDefects) {
-      textLines.push(`- [${d.severity}] ${d.id} ${d.title}`);
+  if (defects.length) {
+    lines.push(`缺陷（共 ${defects.length} 个）`);
+    const top = defects.filter((d, i) => i < 5 || d.retest);
+    for (const d of top) {
+      lines.push([`- [${d.severity}] ${d.id} ${d.title}`, d.impact || d.actual, d.retest].filter(Boolean).join(" · "));
     }
-    if (defects.length > topDefects.length) {
-      textLines.push(`- 另有 ${defects.length - topDefects.length} 个缺陷（详见附件）`);
-    }
-  } else {
-    textLines.push(`缺陷：${noCards}`);
+    if (defects.length > top.length) lines.push(`另有 ${defects.length - top.length} 个缺陷，详见报告。`);
   }
-  if (pendingCount > 0) {
-    textLines.push(`${pendingCount} 项核心验证受阻，详见报告。`);
-  }
+  if (risks.length && !verdictReason.includes("项核心验证受阻")) lines.push(`${risks.length} 项核心验证受阻`);
+  for (const risk of risks) lines.push("- " + [risk.behavior, risk.reason, risk.next].filter(Boolean).join(" · "));
+  if (scopeLine) lines.push(scopeLine);
 
+  const safeTitle = safety.ok ? title : "测试总览";
   return {
     delivery,
-    fileName: `测试总览-${safeFileSlug(title)}.html`,
-    title,
+    fileName: `测试总览-${safeFileSlug(safeTitle)}.html`,
+    title: safeTitle,
     recommendation: verdict.recommendation,
     verdictHeadline: verdict.headline,
-    verdictReason: cleanLocalAbsolutePaths(verdict.reason).cleaned,
+    verdictReason: safety.ok ? verdictReason : "",
+    verifiedScope: safety.ok ? verifiedScope : undefined,
     html,
-    textSummary: cleanLocalAbsolutePaths(textLines.join("\n")).cleaned,
+    textSummary: safety.ok ? lines.filter(Boolean).join("\n") : "",
     estimatedHtmlBytes: Buffer.byteLength(html, "utf8"),
     defectCount: defects.length,
     pendingCount,
-    imageCount: embeddedShots.length,
+    imageCount,
     safety,
   };
 }
