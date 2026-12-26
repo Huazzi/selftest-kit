@@ -114,7 +114,25 @@ export interface PreflightResponse {
 
 type RoundRecommendation = "pass" | "conditional" | "block" | "pending" | "review";
 
+type ReviewStatus = "unreviewed" | "current" | "stale";
+export const reviewLabel: Record<ReviewStatus, string> = {
+  unreviewed: "待复核", current: "已复核", stale: "需重新复核",
+};
+
+export interface Delivery {
+  status: "draft" | "limited" | "verified" | "stale" | "legacy";
+  label: string;
+  revision: string;
+  factsRevision: string;
+  reportRevision: string;
+  reason: string;
+  reportReview: ReviewStatus;
+  lastReview?: { by: string; note: string; at: string; revision: string };
+  charter: { status: ReviewStatus; revision: string; changes: string[] };
+}
+
 interface RoundSummary {
+  delivery: Delivery;
   recommendation: RoundRecommendation;
   failureCount: number;
   latestConclusion: string;
@@ -369,6 +387,7 @@ export interface ExportSafetyInfo {
 }
 
 export interface ExportPreviewResponse {
+  delivery: Delivery;
   overview: {
     fileName: string;
     title: string;
@@ -597,6 +616,9 @@ export interface LiveCodexSession {
     linkedRound: string | null;
     charterExists: boolean;
     charterMarkdown: string | null;
+    charterRevision: string | null;
+    charterChanges: string[];
+    charterScope: { env: string; roles: string[]; writes: string[] } | null;
     reportExists: boolean;
     reportFileName: string | null;
     stepCount: number;
@@ -653,6 +675,15 @@ export const api = {
         round ? `?round=${encodeURIComponent(round)}` : ""
       }`,
     ),
+  reviewReport: (runId: string, round: string, revision: string, by: string, note: string) =>
+    apiFetch<{ ok: true; delivery: Delivery }>(
+      `/api/runs/${encodeURIComponent(runId)}/rounds/${encodeURIComponent(round)}/review`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gate: "report", revision, by, note }),
+      },
+    ),
   runFileUrl: (runId: string, relPath: string) =>
     `/api/runs/${encodeURIComponent(runId)}/file?path=${encodeURIComponent(
       relPath,
@@ -699,6 +730,18 @@ export const api = {
         body: JSON.stringify({ text }),
       },
     ),
+  confirmCodexCharter: (
+    sessionId: string,
+    approval: { runId: string; round: string; revision: string; by: string; note: string },
+  ) =>
+    apiFetch<{ ok: true; session: LiveCodexSession }>(
+      `/api/codex/sessions/${encodeURIComponent(sessionId)}/confirm-charter`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(approval),
+      },
+    ),
   respondCodexApproval: (
     sessionId: string,
     rpcId: string | number,
@@ -723,19 +766,19 @@ export const api = {
     apiFetch<ExportPreviewResponse>(
       `/api/runs/${encodeURIComponent(runId)}/rounds/${encodeURIComponent(round)}/export/preview`,
     ),
-  getOverviewText: (runId: string, round: string) =>
+  getOverviewText: (runId: string, round: string, revision: string) =>
     apiFetch<{ ok: true; textSummary: string }>(
       `/api/runs/${encodeURIComponent(runId)}/rounds/${encodeURIComponent(round)}/export/overview`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ format: "text" }),
+        body: JSON.stringify({ format: "text", revision }),
       },
     ),
   previewBugsExport: (
     runId: string,
     round: string,
-    payload: { bugIds: string[]; layout?: "flat" | "split" },
+    payload: { bugIds: string[]; layout?: "flat" | "split"; revision: string },
   ) =>
     apiFetch<{
       ok: true;
@@ -759,13 +802,14 @@ export const api = {
     round: string,
     images: "defects" | "none",
     fallbackFileName: string,
+    revision: string,
   ): Promise<void> {
     const res = await fetch(
       `/api/runs/${encodeURIComponent(runId)}/rounds/${encodeURIComponent(round)}/export/overview`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ format: "html", images }),
+        body: JSON.stringify({ format: "html", images, revision }),
       },
     );
     if (!res.ok) {
@@ -785,7 +829,7 @@ export const api = {
   async downloadBugsZip(
     runId: string,
     round: string,
-    payload: { bugIds: string[]; layout?: "flat" | "split" },
+    payload: { bugIds: string[]; layout?: "flat" | "split"; revision: string },
     fallbackFileName: string,
   ): Promise<void> {
     const res = await fetch(

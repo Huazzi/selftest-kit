@@ -128,7 +128,8 @@
             <div>
               <span class="badge accent">人工闸门 1 · 待确认自测清单</span>
               <h2 style="margin: 6px 0 2px; font-size: 15px">
-                Codex 已生成 charter.md，确认后立即进入阶段 2/3 执行与取证
+                {{ session.disk.linkedRunId }} · {{ session.disk.linkedRound }}
+                · {{ session.disk.charterRevision?.slice(0, 12) || "无法核对版本" }}
               </h2>
             </div>
             <button
@@ -140,6 +141,13 @@
             </button>
           </div>
 
+          <p v-if="session.disk.charterChanges.length" class="field-hint">
+            需核对 {{ session.disk.charterChanges.join("、") }}
+          </p>
+          <p v-if="session.disk.charterScope" class="field-hint">
+            环境 {{ session.disk.charterScope.env }} · 角色 {{ session.disk.charterScope.roles.join("、") || "未配置" }}
+            · 允许写入的用例 {{ session.disk.charterScope.writes.join("、") || "无明确授权" }}
+          </p>
           <div
             v-if="expandCharter && session.disk.charterMarkdown"
             class="gate1-charter md-body"
@@ -150,19 +158,24 @@
             <input
               v-model="gate1Modifier"
               class="input"
-              placeholder="可选补充要求（如：跳过学生端 E2E，优先复测 VID-02）..."
+              placeholder="修改意见，如补充学生端用例"
+              aria-label="清单修改意见"
+              :disabled="sending"
             />
+            <button class="btn" type="button" :disabled="sending || !gate1Modifier.trim()" @click="reviseCharter">
+              发送修改并重新预览
+            </button>
+          </div>
+          <div class="gate1-actions">
+            <input v-model.trim="reviewer" class="input" placeholder="审核人" aria-label="清单审核人" />
+            <input v-model.trim="reviewNote" class="input" placeholder="确认理由" aria-label="清单确认理由" />
             <button
               type="button"
               class="btn btn-primary"
-              :disabled="sending"
+              :disabled="!canConfirm"
               @click="confirmGate1"
             >
-              {{
-                gate1Modifier.trim()
-                  ? "带补充意见继续执行"
-                  : "确认清单，开始执行"
-              }}
+              确认此版本并执行
             </button>
           </div>
         </section>
@@ -173,7 +186,7 @@
           class="panel gate2-card"
         >
           <div>
-            <span class="badge pass">人工闸门 2 · 本轮报告已生成</span>
+            <span class="badge accent">人工闸门 2 · 本轮报告已生成</span>
             <p style="margin: 6px 0 0; font-size: 13px">
               已生成 <code class="mono">{{ session.disk.reportFileName }}</code>，可以进入决策总览查看缺陷短卡片、覆盖矩阵、双视口视觉对比与清理 SQL。
             </p>
@@ -281,7 +294,7 @@
     <!-- Bottom Interactive Composer -->
     <footer class="live-composer">
       <div class="live-inner">
-        <div class="quick-replies">
+        <div v-if="session.stage === 'executing'" class="quick-replies">
           <button
             type="button"
             class="quick-chip"
@@ -304,7 +317,7 @@
           <input
             v-model="followUpText"
             class="input"
-            placeholder="向当前 Codex 会话追加指令（回车或点击发送）..."
+            :placeholder="showGate1Card ? '补充信息只用于重新预览，不会确认清单' : '向当前 Codex 会话追加指令（回车或点击发送）...'"
             @keydown.enter.prevent="handleSendFollowUp"
           />
           <button
@@ -342,6 +355,8 @@ const feedEl = ref<HTMLElement | null>(null);
 const expandedCmds = ref<Record<string, boolean>>({});
 const expandCharter = ref(true);
 const gate1Modifier = ref("");
+const reviewer = ref("");
+const reviewNote = ref("");
 const followUpText = ref("");
 const sending = ref(false);
 const approving = ref(false);
@@ -392,9 +407,25 @@ const showGate1Card = computed(
   () =>
     session.value.disk.charterExists &&
     !session.value.disk.reportExists &&
-    !isRunning.value &&
+    session.value.status === "waiting_gate1" &&
     session.value.stage === "gate1",
 );
+
+const canConfirm = computed(() => showGate1Card.value && !!session.value.disk.charterRevision &&
+  !sending.value && !gate1Modifier.value.trim() && !followUpText.value.trim() &&
+  !!reviewer.value && !!reviewNote.value);
+
+watch(showGate1Card, (visible) => {
+  if (visible && feedEl.value) feedEl.value.scrollTop = 0;
+}, { flush: "post" });
+
+watch(() => [session.value.sessionId, session.value.disk.charterRevision] as const,
+  ([id, revision], [previousId, previousRevision]) => {
+    if (id === previousId && revision === previousRevision) return;
+    reviewer.value = reviewNote.value = "";
+    expandCharter.value = true;
+    if (id !== previousId) gate1Modifier.value = followUpText.value = "";
+  });
 
 const renderedCharter = computed(() => {
   if (!session.value.disk.charterMarkdown) return "";
@@ -495,28 +526,50 @@ onUnmounted(() => {
 });
 
 async function sendText(text: string) {
+  if (sending.value) return false;
   sending.value = true;
   try {
     const res = await api.sendCodexMessage(session.value.sessionId, text);
     session.value = res.session;
     emit("updated", res.session);
     void nextTick(() => {
-      if (feedEl.value) feedEl.value.scrollTop = feedEl.value.scrollHeight;
+      if (feedEl.value) feedEl.value.scrollTop = showGate1Card.value ? 0 : feedEl.value.scrollHeight;
     });
+    return true;
   } catch (err) {
     emit("notify", err instanceof Error ? err.message : String(err));
+    return false;
   } finally {
     sending.value = false;
   }
 }
 
-async function confirmGate1() {
+async function reviseCharter() {
   const extra = gate1Modifier.value.trim();
-  const text = extra
-    ? `我已确认 charter.md 清单，请按以下补充要求开始执行阶段 2/3 并出阶段 4 报告：\n${extra}`
-    : "我已确认 charter.md 自测清单，请立即开始执行阶段 2/3（单测、接口/DB 对账与 UI 验证），完成后输出双文件报告与清理 SQL 并停在人工闸门 2。";
-  gate1Modifier.value = "";
-  await sendText(text);
+  if (extra && await sendText(extra)) gate1Modifier.value = "";
+}
+
+async function confirmGate1() {
+  const { sessionId, disk } = session.value;
+  if (!canConfirm.value || !disk.linkedRunId || !disk.linkedRound || !disk.charterRevision) return;
+  sending.value = true;
+  try {
+    const res = await api.confirmCodexCharter(sessionId, {
+      runId: disk.linkedRunId, round: disk.linkedRound, revision: disk.charterRevision,
+      by: reviewer.value, note: reviewNote.value,
+    });
+    if (sessionId === session.value.sessionId) session.value = res.session;
+    emit("updated", res.session);
+  } catch (err) {
+    emit("notify", err instanceof Error ? err.message : String(err));
+    const fresh = await api.getCodexSession(sessionId).catch(() => null);
+    if (fresh && sessionId === session.value.sessionId) {
+      session.value = fresh.session;
+      emit("updated", fresh.session);
+    }
+  } finally {
+    sending.value = false;
+  }
 }
 
 async function handleSendFollowUp() {
@@ -738,8 +791,14 @@ async function handleInterrupt() {
 
 .gate1-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 12px;
+}
+
+.gate1-actions .input {
+  flex: 1 1 144px;
+  min-width: 0;
 }
 
 .gate2-card {
@@ -749,9 +808,8 @@ async function handleInterrupt() {
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  border-left: 4px solid var(--pass);
-  background: var(--pass-bg);
-  border-color: var(--pass-border);
+  border-left: 4px solid var(--accent);
+  background: var(--accent-soft);
 }
 
 .timeline-list {

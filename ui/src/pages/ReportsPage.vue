@@ -71,6 +71,9 @@
                 {{ item.executionStatus || item.latestRound }} · {{ formatShortDate(item.latestStartedAt) }}
               </span>
             </span>
+            <span class="rail-item-meta rail-time" :title="item.delivery.reason">
+              {{ item.delivery.label }} · 报告{{ reviewLabel[item.delivery.reportReview] }}
+            </span>
           </button>
         </template>
       </div>
@@ -218,6 +221,15 @@
               </div>
             </div>
           </section>
+
+          <DeliveryReview
+            :key="detail.delivery.revision"
+            :run-id="detail.runFile.runId"
+            :round="detail.activeRound.round"
+            :delivery="detail.delivery"
+            @notify="(msg) => emit('notify', msg)"
+            @refresh="reloadCurrentRun"
+          />
 
           <!-- Expandable Amendments -->
           <div v-if="showAmendments && detail.activeRound.amendments?.length" class="amendment-list">
@@ -441,6 +453,7 @@ import { marked } from "marked";
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import {
   api,
+  reviewLabel,
   type EvidenceFileItem,
   type LiveCodexSession,
   type RunDetailResponse,
@@ -449,6 +462,7 @@ import {
 } from "../api";
 import DataCleanupTab from "../components/DataCleanupTab.vue";
 import DecisionOverviewTab from "../components/DecisionOverviewTab.vue";
+import DeliveryReview from "../components/DeliveryReview.vue";
 import EvidenceCenterTab from "../components/EvidenceCenterTab.vue";
 import EvidenceDrawer from "../components/EvidenceDrawer.vue";
 import ExecutionDetailsTab from "../components/ExecutionDetailsTab.vue";
@@ -749,7 +763,7 @@ async function closeExport(refresh = false) {
   try {
     await reloadCurrentRun();
   } catch (err) {
-    emit("notify", `简报已复制，工作台刷新失败，请重新加载页面。 ${err instanceof Error ? err.message : String(err)}`);
+    emit("notify", `工作台刷新失败，请重新加载页面。 ${err instanceof Error ? err.message : String(err)}`);
   }
 }
 

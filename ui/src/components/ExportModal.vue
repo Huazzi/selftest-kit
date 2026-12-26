@@ -16,6 +16,13 @@
 
       <template v-else-if="preview">
         <div class="export-body">
+          <div class="preview-strip">
+            <div>
+              <strong>{{ preview.delivery.label }}</strong> · 报告{{ reviewLabel[preview.delivery.reportReview] }}
+              · <code class="mono" :title="preview.delivery.revision">{{ preview.delivery.revision.slice(0, 12) }}</code>
+            </div>
+            <div v-if="preview.delivery.reason">{{ preview.delivery.reason }}</div>
+          </div>
           <div class="segmented segmented-full" role="group" aria-label="导出产物类型">
             <button
               type="button"
@@ -217,6 +224,7 @@
 import { onMounted, ref } from "vue";
 import {
   api,
+  reviewLabel,
   type ExportPreviewResponse,
   type ExportSafetyInfo,
 } from "../api";
@@ -288,6 +296,7 @@ async function refreshBugsPreview() {
   }
   try {
     const res = await api.previewBugsExport(props.runId, props.round, {
+      revision: preview.value.delivery.revision,
       bugIds: selectedIds.value,
       layout: "flat",
     });
@@ -335,12 +344,12 @@ async function copyGroupSummary() {
   if (!preview.value?.overview.safety.ok || copying.value) return;
   copying.value = true;
   try {
-    const { textSummary } = await api.getOverviewText(props.runId, props.round);
-    await navigator.clipboard.writeText(textSummary);
+    const { textSummary } = await api.getOverviewText(props.runId, props.round, preview.value.delivery.revision);
     if (preview.value.overview.textSummary !== textSummary) {
-      emit("notify", "预览后简报已更新，已复制最新内容，请在发送前核对。");
+      emit("notify", "预览后简报已更新，请重新预览后复制。");
       emit("close", true);
     } else {
+      await navigator.clipboard.writeText(textSummary);
       emit("notify", "已复制飞书群简报文本到剪贴板");
     }
   } catch (err) {
@@ -359,6 +368,7 @@ async function downloadOverview() {
       props.round,
       imageMode.value,
       preview.value.overview.fileName,
+      preview.value.delivery.revision,
     );
     emit("notify", `已导出 ${preview.value.overview.fileName}`);
     emit("close");
@@ -370,13 +380,13 @@ async function downloadOverview() {
 }
 
 async function downloadBugs() {
-  if (selectedIds.value.length === 0) return;
+  if (!preview.value || selectedIds.value.length === 0) return;
   downloading.value = true;
   try {
     await api.downloadBugsZip(
       props.runId,
       props.round,
-      { bugIds: selectedIds.value, layout: "flat" },
+      { bugIds: selectedIds.value, layout: "flat", revision: preview.value.delivery.revision },
       liveBugsPreview.value.fileName,
     );
     emit("notify", `已导出 ${liveBugsPreview.value.fileName}`);

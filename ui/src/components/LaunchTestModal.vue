@@ -76,7 +76,7 @@
             </div>
             <label class="switch-label">
               <input v-model="reuseCharter" type="checkbox" />
-              <span>沿用该任务现有 charter.md 清单，预检通过后直接进入执行（跳过人工闸门 1）</span>
+              <span>以现有 charter.md 为本轮草稿，预检后重新确认清单</span>
             </label>
           </div>
         </section>
