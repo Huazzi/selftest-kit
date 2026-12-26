@@ -66,11 +66,20 @@ export const CASE_ASSERTION_STATUSES = [
 export type CaseAssertionStatus = (typeof CASE_ASSERTION_STATUSES)[number];
 
 // A response path is relative to the archived JSON body. "$" means the body itself.
-export const evidenceRequirement = /^(?:http|page|(?:page|db):[\p{L}\p{N}_.-]+|(?:json|array):(?:\$|[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*))$/u;
+function validRequirement(rule: string): boolean {
+  return /^(?:http|page|(?:json|array):(?:\$|[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*))$/u.test(rule)
+    || /^(?:page:[\p{L}\p{N}_.-]+(?:@[\p{L}\p{N}_-]+)?|db:[\p{L}\p{N}_.-]+)$/u.test(rule)
+    || /^(?:role:[\p{L}\p{N}_-]+|path:\/[\p{L}\p{N}_.~/-]*|(?:request|action):[\w.:-]{1,128})$/u.test(rule);
+}
+
+// An origin constraint alone cannot replace proof of an actual response.
+export const EvidenceRequirements = z.array(z.string().refine(validRequirement)).min(1).refine(rules =>
+  !rules.some(rule => /^(role|request|action|path):/.test(rule)) ||
+    rules.some(rule => /^(http$|json:|array:)/.test(rule)));
 
 export const CaseAssertionSchema = z.object({
   id: z.string().regex(/^A\d+$/).optional(),
-  requirements: z.array(z.string().regex(evidenceRequirement)).min(1).optional(),
+  requirements: EvidenceRequirements.optional(),
   text: z.string().min(1),
   status: z.enum(CASE_ASSERTION_STATUSES).default("pending"),
   reqs: z.array(z.string()).optional(),

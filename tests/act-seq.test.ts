@@ -7,10 +7,18 @@ import { readAssets } from "../src/core/assets.js";
 import { loadConfig } from "../src/core/config.js";
 import { runExecCommand } from "../src/commands/exec.js";
 import { actSequence } from "../src/commands/act-seq.js";
+import { runRecordCaseCommand } from "../src/commands/report.js";
 import { runStartCommand } from "../src/commands/run.js";
 import { readStepLog } from "../src/core/step-log.js";
 
 const browser = vi.hoisted(() => vi.fn());
+vi.mock("../src/utils/child.js", () => ({
+  runForwarded: async (cmd: string, args: string[]) => {
+    if (cmd !== "agent-browser") throw new Error("Unexpected forwarded command");
+    browser(...args.slice(4));
+    return { status: 0, bytes: 0 };
+  },
+}));
 vi.mock("node:child_process", async importOriginal => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, spawnSync: (cmd: string, args: string[], opts: object) => {
@@ -151,7 +159,7 @@ it("archives the exact completed request before navigation, without query or hea
   const saved = JSON.parse(raw);
   expect(saved.response.list).toEqual([]);
   expect(saved).toMatchObject({
-    id: "1.2", role: "student", round: "R1", timestamp: 123456, capturedAt: expect.any(String),
+    id: "1.2", role: "student", round: "R1", runId, timestamp: 123456, capturedAt: expect.any(String),
   });
   expect(new Date(saved.capturedAt).toISOString()).toBe(saved.capturedAt);
 });
@@ -207,4 +215,32 @@ it("waits for a unique visible upload marker before the next interaction",async(
   expect(browser.mock.calls.some(([cmd])=>cmd==="click")).toBe(false);
   const ready=setup([{action:"expectVisible",target:".question-2 .uploaded"},click]);
   expect((await ready.execute()).ok).toBe(true);
+});
+
+it("records screenshot roles and ordering for an action, an individual shot and a sequence", async () => {
+  const { runId, runDir, configPath } = setup([{ action: "screenshot" }]);
+  const opts = { cwd, configPath, runId, round: "R1", role: "student" };
+  const root = join(runDir, "evidence/R1");
+  let clicked = false;
+  const request = { id: "1.4", url: "https://demo.test/tasks/42", status: 200, responseBody: "{}" };
+  browser.mockImplementation((cmd, op, verb) => {
+    if (cmd === "get") return "https://demo.test/";
+    if (cmd === "click") clicked = true;
+    if (cmd === "screenshot") writeFileSync(op, Buffer.from("89504e470d0a1a0a", "hex"));
+    if (cmd === "--json") return JSON.stringify({ success: true, data: verb === "requests"
+      ? { requests: clicked ? [request] : [] } : request });
+  });
+  await actSequence({ ...opts, file: "flow.json", screenshotDir: "sequence" });
+  const run = (path: string) => runExecCommand({ ...opts, commandArgs: ["agent-browser", "screenshot", path] });
+  await run(join(root, "one.png"));
+  const result = await runExecCommand({ ...opts, saveNetwork: true,
+    commandArgs: ["agent-browser", "act", "click", ".task", "--wait-api", "/tasks", "--screenshot", join(root, "two.png")] });
+  expect(result.entry.pageCapture).toEqual({ role: "student", file: "two.png" });
+  expect((await run(join(cwd, "elsewhere.png"))).entry.pageCapture).toBeUndefined();
+  expect(readStepLog(runDir, "R1").flatMap(s => s.pageCapture ?? [])).toEqual(
+    ["sequence/1.png", "one.png", "two.png"].map(file => ({ file, role: "student" })));
+  const recorded = runRecordCaseCommand({ ...opts, id: "SC-01", checks: ["操作=pass"],
+    requirements: ["操作=http,path:/tasks/42,role:student,page:before@student,page:after@student,action:" + result.entry.archive!.actionId],
+    evidence: ["before=one.png", "after=two.png", "evidence/R1/" + result.network![0]!.file] });
+  expect(recorded.assertionCoverage?.completed).toBe(1);
 });

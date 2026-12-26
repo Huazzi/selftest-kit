@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { computeCoverageCounts, normalizeCaseStatus, type CoverageMatrixRow, resolveCoverageMatrix } from "../ui-server/report-parser.js";
 import { type CharterLintResult, lintCharterMarkdown } from "./charter-linter.js";
-import { checkEvidence, type EvidenceAction, type EvidenceObservation, localEvidenceFile } from "./assertion-evidence.js";
+import { checkEvidence, type EvidenceAction, type EvidenceObservation, evidenceSteps, localEvidenceFile } from "./assertion-evidence.js";
 
 export interface AssertionCoverageSummary {
   total: number;
@@ -34,12 +34,13 @@ function auditAssertions(
   const reviews: EvidenceAction[] = [];
   const observations: EvidenceObservation[] = [];
   const root = existsSync(runDir) ? realpathSync(runDir) : runDir;
+  const steps = evidenceSteps(root, round);
 
   for (const row of rows) {
     if (!row.checks || row.checks.length === 0) continue;
     const id = row.caseId.split(/\s+/)[0]!;
     for (const chk of row.checks) {
-      const evidence = checkEvidence(root, round, row, chk);
+      const evidence = checkEvidence(root, round, row, chk, steps);
       observations.push(...evidence);
       const missing = evidence.filter(e => e.outcome === "missing");
       const review = evidence.filter(e => e.outcome === "review");

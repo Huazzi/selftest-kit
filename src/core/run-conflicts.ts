@@ -26,7 +26,7 @@ function usedRoles({ runDir, runId, round, steps }: RoundContext) {
     if (step.round !== round) continue;
     for (const role of step.roles ?? []) roles.add(role);
     // Old logs only label roles in the command prefix (UI) or suffix (API).
-    const role = step.archive?.role ?? (step.kind === "api"
+    const role = step.archive?.role ?? step.pageCapture?.role ?? (step.kind === "api"
       ? step.action.match(/ \[([^\]]+)\]$/)?.[1]
       : step.action.match(/^agent-browser \[([^\]]+)\](?: |$)/)?.[1]);
     if (role && role !== "anon") roles.add(role);

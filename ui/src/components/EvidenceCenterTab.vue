@@ -323,7 +323,7 @@ const actionGroups = computed(() => {
   const coverage = props.detail.assertionCoverage;
   return [
     { label: "待补证", items: coverage?.supplements ?? [] },
-    { label: "待核对契约", items: coverage?.reviews ?? [] },
+    { label: "待核对证据归属或接口契约", items: coverage?.reviews ?? [] },
   ].filter((group) => group.items.length);
 });
 

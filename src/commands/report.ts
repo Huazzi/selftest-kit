@@ -5,7 +5,7 @@ import {
   type CaseAssertion,
   deriveCaseReqsFromChecks,
   deriveCaseStatusFromChecks,
-  evidenceRequirement,
+  EvidenceRequirements,
   loadCaseResultsFile,
   normalizeCanonicalCaseStatus,
   parseCheckSpec,
@@ -263,8 +263,8 @@ export function runRecordCaseCommand(params: {
     const split = spec.lastIndexOf("=");
     const check = split > 0 && findCheck(spec.slice(0, split).trim());
     const rules = spec.slice(split + 1).split(",").map(s => s.trim());
-    if (!check || configured.has(check) || rules.some(rule => !evidenceRequirement.test(rule))) {
-      throw new CliError("Expected one --require-evidence 'assertion=http|page|json:path|array:path' per existing assertion. Combine requirements with commas.", 2);
+    if (!check || configured.has(check) || !EvidenceRequirements.safeParse(rules).success) {
+      throw new CliError("Expected one --require-evidence 'assertion=http,page:after,db:result' per existing assertion. Use role, path, request or action with http, json:path or array:path.", 2);
     }
     configured.add(check);
     check.id ??= newAssertionId();

@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { NetworkProof } from "../core/role-browser.js";
 import { checkBrief, type BriefOptions } from "../core/receipt.js";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { runForwarded } from "../utils/child.js";
 import { categoryOf, stepContext, type StepContext } from "../core/timing.js";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { loadConfig } from "../core/config.js";
 import { runRoleBrowser, type SequenceGuard } from "../core/role-browser.js";
 import { beginWrite, findRunDir, loadRunFile, reconcileMessage, saveRunFile } from "../core/run-store.js";
@@ -198,7 +198,18 @@ export async function runExecCommand(params: StepContext & BriefOptions & {
     }
   }
 
+  let pageCapture: StepLogEntry["pageCapture"];
+  if (ok && params.role && "screenshot" in outcome && outcome.screenshot) {
+    try {
+      const dir = join(realpathSync(runDir), "evidence", params.round);
+      const file = relative(dir, realpathSync(resolve(params.cwd, outcome.screenshot)));
+      if (file && !isAbsolute(file) && file !== ".." && !file.startsWith(".." + sep)) {
+        pageCapture = { role: params.role, file: file.split(sep).join("/") };
+      }
+    } catch { /* A missing screenshot cannot establish page provenance. */ }
+  }
   const entry: StepLogEntry = {
+    ...(pageCapture && { pageCapture }),
     ...(archive && { archive: {
       actionId: randomUUID(), role: params.role!, sequenceStep: params.sequenceStep,
       scope: args[0] === "act" ? "new" : args.includes("--request-id") ? "request"

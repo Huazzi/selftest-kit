@@ -189,6 +189,7 @@ export const StepLogEntrySchema = z.object({
   case: z.string().optional(),
   category: StepCategorySchema.optional(),
   outputBytes: z.number().int().nonnegative().optional(),
+  pageCapture: z.object({ role: z.string(), file: z.string() }).optional(),
   archive: z.object({
     actionId: z.string(), role: z.string(), sequenceStep: z.number().int().positive().optional(),
     scope: z.enum(["new", "request", "since", "history"]),

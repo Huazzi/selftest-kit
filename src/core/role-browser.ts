@@ -445,7 +445,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
   };
   function saveNetworkEvidence(file: string, evidence: ReturnType<typeof networkReceipt>["evidence"]) {
     const capturedAt = new Date().toISOString();
-    const stamp = (item: ReturnType<typeof networkEvidence>) => ({ ...item, round, role, capturedAt });
+    const stamp = (item: ReturnType<typeof networkEvidence>) => ({ ...item, runId, round, role, capturedAt });
     const record = Array.isArray(evidence) ? evidence.map(stamp) : stamp(evidence);
     atomicWriteFile(file, JSON.stringify(record, null, 2) + "\n", 0o600);
   }
@@ -657,6 +657,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
       ].filter(Boolean);
       return {
         exitCode: 0,
+        screenshot: guard?.screenshot,
         note: `Page ready${details.length > 0 ? ` (${details.join("; ")})` : ""}`,
       };
     } catch (err) {
@@ -807,6 +808,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
       ].filter(Boolean);
       return {
         exitCode: 0,
+        screenshot: opts.screenshotPath,
         requestIds: [...requestIds],
         note: `Act ready (${details.join("; ")})`,
         ...(snapshot !== undefined ? { output: snapshot } : {}),
@@ -832,5 +834,6 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
     return { exitCode: child.status ?? 1, note, bytes: child.bytes };
   }
   const child = await runForwarded("agent-browser", [...prefix, ...args], cwd, measure);
-  return { exitCode: child.status ?? 1, note: child.error?.message, bytes: child.bytes };
+  return { exitCode: child.status ?? 1, note: child.error?.message, bytes: child.bytes,
+    screenshot: args[0] === "screenshot" && !args[1]?.startsWith("-") ? args[1] : undefined };
 }

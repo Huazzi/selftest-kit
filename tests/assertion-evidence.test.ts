@@ -391,3 +391,65 @@ it("refuses to choose a before or after page by order and binds distinct page an
   expect(record("http,db:前,db:后", [req, "前=" + db, "后=" + db]).passed).toBe(0);
   expect(record("http,db:落库", [req, "落库=" + save([], "empty.json")]).passed).toBe(1);
 });
+
+it("ties a cross-role readback to the exact task, request and action and rejects swapped capture steps", () => {
+  const req = save({ ...missing, role: "student", round: "R1", path: "/tasks/42/submit" });
+  const before = page("before"), after = page("after");
+  const capture = (file: string) => ({ pageCapture: { file, role: "teacher" } });
+  const archive = { actionId: "click-1", role: "student", scope: "new", missing: 0,
+    proofs: [{ file: "response.json", id: missing.id, bodyStatus: missing.bodyStatus }] };
+  function log(action = archive, shot = capture("after.txt")) {
+    const lines = [capture("before.txt"), { archive: action }, shot].map((v, i) => JSON.stringify({
+      round: "R1", ts: new Date(i * 1000).toISOString(), phase: "exec", ok: true, durationMs: 20,
+      action: "browser", ...v,
+    }));
+    writeFileSync(join(runDir, "step-log-R1.jsonl"), lines.join("\n") + "\n");
+  }
+  log();
+  const rules = "http,role:student,path:/tasks/42/submit,request:req-1,action:click-1,page:before@teacher,page:after@teacher";
+  const record = (spec = rules, first = before, last = after) => runRecordCaseCommand({ ...p, checks: ["提交后统计更新=pass"],
+    reqs: "REQ-01", requirements: ["提交后统计更新=" + spec],
+    evidence: [req, "after=" + last, "before=" + first] }).assertionCoverage!;
+  expect(record()).toMatchObject({ passed: 1, reviews: [], supplements: [] });
+  for (const spec of [rules.replace("student", "another"), rules.replace("42", "4"),
+    rules.replace("req-1", "req-2"), rules.replace("click-1", "click-2"), rules.replace("after@teacher", "after@student")]) {
+    expect(record(spec).passed, spec).toBe(0);
+  }
+  expect(record(rules, after, before).passed).toBe(0);
+  for (const changed of [{ scope: "history" }, { role: "other" },
+    { proofs: [{ ...archive.proofs[0]!, bodyStatus: "available" }] },
+    { proofs: [{ ...archive.proofs[0]!, file: "other.json" }] }]) {
+    log({ ...archive, ...changed });
+    expect(record().passed).toBe(0);
+  }
+  log(archive, capture("unknown.txt"));
+  expect(record().passed).toBe(0);
+  log();
+  expect(record().passed).toBe(1);
+  render();
+  expect(verify().ok).toBe(true);
+  // Substitution after recording must invalidate the decision on strict verification.
+  save({ ...missing, role: "student", round: "R1", path: "/tasks/43/submit" });
+  expect(verify().gates.assertions.ok).toBe(false);
+});
+
+it("matches API roles and exact URL paths without printing private request data", () => {
+  const api = save({ meta: { round: "R1", auth: { role: "teacher" } },
+    request: { url: "https://demo.invalid/tasks/42?private=HIDDEN" }, response: { status: 200, body: {} } });
+  const record = (rules: string) => runRecordCaseCommand({ ...p, checks: ["查看任务=pass"],
+    reqs: "REQ-01", requirements: ["查看任务=" + rules], evidence: [api] }).assertionCoverage!;
+  expect(record("http,role:teacher,path:/tasks/42").passed).toBe(1);
+  const wrong = record("http,role:other,path:/tasks/4");
+  expect(wrong.reviews).toHaveLength(1);
+  expect(JSON.stringify(wrong)).not.toContain("HIDDEN");
+  for (const invalid of ["role:teacher", "http,path:/tasks?x", "http,role:", "http,request:", "http,page:before@"]) {
+    expect(() => record(invalid)).toThrow();
+  }
+  for (const meta of [{ runId: p.runId, auth: { mode: "anonymous", role: "teacher" } },
+    { runId: "other-run", auth: { mode: "cookie", role: "teacher" } }]) {
+    save({ meta: { ...meta, round: "R1" }, request: {}, response: { status: 200 } });
+    expect(record("http,role:teacher").passed).toBe(0);
+  }
+  save({ ...missing, runId: "other-run", round: "R1" });
+  expect(record("http").passed).toBe(0);
+});
