@@ -38,7 +38,6 @@ function auditAssertions(
   for (const row of rows) {
     if (!row.checks || row.checks.length === 0) continue;
     const id = row.caseId.split(/\s+/)[0]!;
-    const affected = new Set<string>();
     for (const chk of row.checks) {
       const evidence = checkEvidence(root, round, row, chk);
       observations.push(...evidence);
@@ -50,13 +49,10 @@ function auditAssertions(
       });
       if (missing.length) supplements.push(action(missing, "补采并绑定断言证据，写入操作不得自动重放"));
       if (review.length) reviews.push(action(review, "核对接口契约、请求编号和提取路径"));
-      if (missing.length || review.length) {
-        if (chk.status === "pass" || chk.status === "fail") {
-          missingEvidence.push(`${id}:${chk.text}`);
-          chk.recordedStatus = chk.status;
-          chk.status = "pending";
-          for (const req of chk.reqs ?? []) affected.add(req);
-        }
+      if ((missing.length || review.length) && (chk.status === "pass" || chk.status === "fail")) {
+        missingEvidence.push(`${id}:${chk.text}`);
+        chk.recordedStatus = chk.status;
+        chk.status = "pending";
       }
       total += 1;
       if (chk.status === "pass") passed += 1;
@@ -64,7 +60,13 @@ function auditAssertions(
       else if (chk.status === "blocked") blocked += 1;
       else pending += 1;
     }
-    if (row.checks.some(c => c.recordedStatus)) {
+    const open = row.checks.filter(c => c.status === "pending" || c.status === "blocked");
+    if (open.some(c => c.id || c.recordedStatus)) {
+      const affected = new Set(open.flatMap(c => c.reqs ?? []));
+      // A manually attributed pass cannot establish which REQ an unbound gap belongs to.
+      if (open.some(c => !c.reqs?.length)) {
+        for (const req of [...row.verifiedReqs ?? [], ...row.failedReqs ?? []]) affected.add(req);
+      }
       const valid = row.checks.filter(c => c.status === "pass" || c.status === "fail");
       const stillFailed = (req: string) => valid.some(c => c.status === "fail" && c.reqs?.includes(req));
       const partial = new Set(row.partialReqs);
@@ -73,10 +75,14 @@ function auditAssertions(
         else partial.delete(req);
       }
       row.verifiedReqs = (row.verifiedReqs ?? []).filter(req => !affected.has(req));
+      const recordedFailure = row.normalizedStatus === "fail" || !!row.failedReqs?.length ||
+        row.checks.some(c => c.recordedStatus === "fail");
       row.failedReqs = (row.failedReqs ?? []).filter(req => !affected.has(req) || stillFailed(req));
       row.partialReqs = [...partial];
+      const confirmedFailure = valid.some(c => c.status === "fail") || row.failedReqs.length > 0;
+      if (recordedFailure && !confirmedFailure) row.unverifiedFailure = true;
       if (["pass", "fail", "partial"].includes(row.normalizedStatus)) {
-        row.result = valid.some(c => c.status === "fail") ? "失败" : valid.length ? "部分覆盖" : "未执行";
+        row.result = confirmedFailure ? "失败" : valid.length ? "部分覆盖" : "未执行";
         row.normalizedStatus = normalizeCaseStatus(row.result);
       }
     }

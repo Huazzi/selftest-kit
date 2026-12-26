@@ -271,3 +271,49 @@ it("prioritizes only the affected assertion on resume, including a case absent f
   }, "fixed.json")] });
   expect(runResumeCommand(p).reusableCases).toEqual([{ id: "SC-01", status: "通过" }]);
 });
+
+it("keeps recorded failures blocking when proof is lost, without counting them as closed", () => {
+  const file = save(missing);
+  runRecordCaseCommand({ ...p, checks: ["状态可读=pass"], requirements: ["状态可读=http"], reqs: "REQ-01", evidence: [file] });
+  for (const result of [
+    { checks: ["列表可读=pass"], status: "失败", failedReqs: "REQ-01" },
+    { checks: ["列表可读=fail"] },
+  ]) {
+    const record = runRecordCaseCommand({ ...p, ...result, reqs: "REQ-01", requirements: ["列表可读=array:$"], evidence: [file] });
+    expect(record.reqCoverage?.validVerified?.count).toBe(0);
+    expect(record.coreCoverage?.failed).toBe(0);
+    render();
+    const rejected = verify();
+    expect(rejected.decision?.recommendation).toBe("block");
+    expect(rejected.gates.assertions.ok).toBe(false);
+  }
+});
+
+it("does not accept a charter, blank DOM text or a JSON file renamed as a screenshot as page proof", () => {
+  writeFileSync(join(runDir, "evidence/R1/blank.txt"), "   \n");
+  for (const path of ["charter.md", "blank.txt", save(missing, "not-page.png")]) {
+    const record = runRecordCaseCommand({ ...p, checks: ["页面可见=pass"], reqs: "REQ-01",
+      requirements: ["页面可见=page"], evidence: [path] });
+    expect(record.assertionCoverage?.passed, path).toBe(0);
+  }
+});
+
+it("does not mistake an API response saved with a text extension for local page or generic proof", () => {
+  const path = save({ meta: { round: "R1" }, request: { method: "POST" },
+    response: { status: 204, bodyStatus: "unavailable", body: "" } }, "result.txt");
+  const record = runRecordCaseCommand({ ...p, checks: ["页面=pass", "列表=pass", "状态=pass"],
+    requirements: ["页面=page", "状态=http"], reqs: "REQ-01", evidence: [path] });
+  expect(record.assertionCoverage).toMatchObject({ passed: 1, pending: 2,
+    supplements: [{ text: "页面" }, { text: "列表" }] });
+});
+
+it("does not allow a forced pass to hide an unbound evidence gap or an open check", () => {
+  const current = { ...p, status: "通过", passedReqs: "REQ-01" };
+  runRecordCaseCommand({ ...current, checks: ["状态=pass"], requirements: ["状态=http"], evidence: [save(missing)] });
+  for (const status of ["pass", "pending"]) {
+    const result = runRecordCaseCommand({ ...current, checks: ["列表=" + status],
+      requirements: ["列表=array:$"], evidence: [save(missing)] });
+    expect(result.coreCoverage?.passed).toBe(0);
+    expect(result.reqCoverage?.validVerified?.passedIds).toEqual([]);
+  }
+});

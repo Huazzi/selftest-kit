@@ -104,6 +104,12 @@ function inspectResponse(proof: ResponseProof, rule: string, round: string): Fin
   return result("ok", "字段存在 " + path);
 }
 
+function screenshot(file: string, data: Buffer): boolean {
+  if (/\.png$/i.test(file)) return data.subarray(0, 8).toString("hex") === "89504e470d0a1a0a";
+  if (/\.jpe?g$/i.test(file)) return data.subarray(0, 3).toString("hex") === "ffd8ff";
+  return /\.webp$/i.test(file) && data.toString("ascii", 0, 4) === "RIFF" && data.toString("ascii", 8, 12) === "WEBP";
+}
+
 export function checkEvidence(root: string, round: string, row: CoverageMatrixRow, check: CoverageAssertionItem): EvidenceObservation[] {
   const identity = { caseId: row.caseId.split(/\s+/)[0]!, assertionId: check.id, text: check.text, recordedStatus: check.status };
   if (!check.requirements && !check.evidence?.length && (check.status === "pending" || check.status === "blocked")) return [];
@@ -116,11 +122,28 @@ export function checkEvidence(root: string, round: string, row: CoverageMatrixRo
     return file ? [{ target, file }] : [];
   });
   const responses: ResponseProof[] = [];
+  let pageTarget: string | undefined;
   let invalidJson = false;
   for (const { file, target } of files) {
-    if (legacy || !/\.json$/i.test(file)) continue;
+    if (legacy) continue;
     try {
-      const raw: unknown = JSON.parse(readFileSync(file, "utf8"));
+      // API --save accepts arbitrary filenames. Recognize the envelope even in .txt.
+      const data = readFileSync(file);
+      const inRound = relative(root, file).startsWith(join("evidence", round) + sep);
+      if (screenshot(file, data)) {
+        if (inRound) pageTarget = target;
+        continue;
+      }
+      if (data.includes(0)) continue;
+      const content = data.toString("utf8").trim();
+      const json = /\.json$/i.test(file);
+      if (!content && !json) continue;
+      let raw: unknown;
+      if (json || content.startsWith("{") || content.startsWith("[")) {
+        try { raw = JSON.parse(content); }
+        catch { if (json) invalidJson = true; }
+      }
+      if (inRound && raw === undefined && /\.(?:txt|html?|md)$/i.test(file)) pageTarget = target;
       for (const entry of Array.isArray(raw) ? raw : [raw]) {
         const proof = asResponse(entry, target);
         if (proof) responses.push(proof);
@@ -131,8 +154,7 @@ export function checkEvidence(root: string, round: string, row: CoverageMatrixRo
   function inspect(rule: string): Finding {
     if (legacy && files.length) return { outcome: "legacy", reason: "旧断言证据要求未知，未精确绑定" };
     if (rule === "page") {
-      const page = files.find(({ file }) => /\.(?:png|jpe?g|webp|txt|html?|md)$/i.test(file));
-      return page ? { outcome: "ok", reason: "已绑定页面材料", target: page.target }
+      return pageTarget ? { outcome: "ok", reason: "已绑定页面材料", target: pageTarget }
         : { outcome: "missing", reason: "缺少页面截图或 DOM 快照" };
     }
     if (rule === "file" && files.length && !responses.length && !invalidJson) {

@@ -31,6 +31,7 @@ export interface CoverageAssertionItem {
 
 export interface CoverageMatrixRow {
   caseId: string;
+  unverifiedFailure?: boolean;
   verifiedReqs?: string[];
   failedReqs?: string[];
   partialReqs?: string[];
