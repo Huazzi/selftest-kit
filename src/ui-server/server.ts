@@ -30,8 +30,9 @@ import {
   resolvePathFromRepo,
 } from "../core/config.js";
 import { resolveRoundDefects } from "../core/defect-store.js";
-import { buildBugsExport, buildLocalFixPrompt } from "../core/export-bugs.js";
-import { buildOverviewExport } from "../core/export-overview.js";
+import { buildBugsExport, buildLocalFixPrompt, renderBugsExport } from "../core/export-bugs.js";
+import { ExportRevisionError, withExportDelivery } from "../core/export-delivery.js";
+import { buildOverviewExport, renderOverviewExport } from "../core/export-overview.js";
 import { verifyRunEvidence } from "../core/evidence-verifier.js";
 import { ensureGitExclude, getCurrentBranch, isGitRepo } from "../core/git.js";
 import {
@@ -41,6 +42,8 @@ import {
 } from "../core/run-store.js";
 import { decideRound, readRoundDecision } from "../core/round-decision.js";
 import { ConfigSchema, type RunFile, type SelftestConfig } from "../core/schemas.js";
+import { readDelivery } from "../core/delivery.js";
+import { reviewRoundCommand } from "../commands/review.js";
 import { isExecutionStep, readStepLog } from "../core/step-log.js";
 import { atomicWriteFile, ensureDir, findPackageRoot } from "../utils/fs.js";
 import {
@@ -330,9 +333,11 @@ function roundSummary(
   rf: RunFile,
   round: RunFile["rounds"][number],
   reportMarkdown: string | null,
+  config: SelftestConfig,
   decision = readRoundDecision({ runDir, round, reportMarkdown }),
 ) {
   let executionStatus: string | null = null;
+  const delivery = readDelivery(runDir, round.round, config);
   let previousConclusion: string | null = null;
   if (!reportMarkdown && round.status === "open") {
     for (let i = rf.rounds.indexOf(round) - 1; i >= 0; i -= 1) {
@@ -345,14 +350,21 @@ function roundSummary(
       previousConclusion = `上轮 ${previous.round}：${prev.headline}`;
       break;
     }
-    if (previousConclusion || existsSync(join(runDir, `case-results-${round.round}.json`)) ||
+    if (delivery.invalidLog) {
+      executionStatus = "步骤日志需复核";
+    } else if (delivery.charter.status === "stale") {
+      executionStatus = "清单需重新确认";
+    } else if (previousConclusion || existsSync(join(runDir, `case-results-${round.round}.json`)) ||
         hasRoundExecutionActivity(runDir, rf, round.round)) {
       executionStatus = `${round.round} 执行中`;
+    } else if (delivery.charter.status === "current") {
+      executionStatus = "清单已确认，待执行";
     } else {
       executionStatus = existsSync(join(runDir, "charter.md")) ? "待确认清单" : "待执行";
     }
   }
   return {
+    delivery,
     latestConclusion: decision.headline,
     latestConclusionDetail: decision.reason,
     recommendation: decision.recommendation,
@@ -476,6 +488,7 @@ export function createUiServer(options: UiServerOptions): {
   const codexManager = new CodexSessionManager({
     cwd: options.cwd,
     workspaceRoot: initialWs.workspaceRoot,
+    configPath: initialWs.configPath,
     codexBin: options.codexBin,
     codexArgs: options.codexArgs,
   });
@@ -707,7 +720,7 @@ export function createUiServer(options: UiServerOptions): {
             env: rf.env,
             latestRound: latest.round,
             latestStartedAt: latest.startedAt,
-            ...roundSummary(full, rf, latest, reportMd),
+            ...roundSummary(full, rf, latest, reportMd, ws.config),
             roundsCount: rf.rounds.length,
             recordsCount: rf.records.length,
             unregisteredCount: rf.unregistered.filter(u => !u.resolution).length,
@@ -778,6 +791,25 @@ export function createUiServer(options: UiServerOptions): {
         return;
       }
 
+      const reviewMatch = subPath.match(/^\/rounds\/(R[1-9]\d*)\/review$/);
+      if (method === "POST" && reviewMatch) {
+        const body = await readJsonBody(req) as Record<string, string>;
+        if (!["gate", "revision", "by", "note"].every(k => typeof body?.[k] === "string" && body[k]?.trim())) {
+          sendJson(res, 400, { ok: false, error: "请指定审核对象、预览版本、审核人和审核说明" });
+          return;
+        }
+        try {
+          const delivery = reviewRoundCommand({
+            cwd: options.cwd, configPath: options.configPath, workspaceRoot: options.workspaceRoot,
+            runId, round: reviewMatch[1]!, gate: body.gate, revision: body.revision, by: body.by, note: body.note,
+          });
+          sendJson(res, 200, { ok: true, delivery });
+        } catch (error) {
+          sendJson(res, 409, { ok: false, error: (error as Error).message });
+        }
+        return;
+      }
+
       // POST /api/runs/:runId/mark-cleaned
       if (method === "POST" && subPath === "/mark-cleaned") {
         const body = (await readJsonBody(req)) as { round?: string };
@@ -813,30 +845,27 @@ export function createUiServer(options: UiServerOptions): {
           cfg = ConfigSchema.parse({ project: { name: ws.config.project.name } });
         }
 
+        const tryExport = <T>(build: () => T): T | undefined => {
+          try {
+            return build();
+          } catch (err) {
+            if (!(err instanceof ExportRevisionError)) throw err;
+            sendJson(res, 409, { ok: false, error: err.message });
+          }
+        };
+
         if (method === "GET" && action === "export/preview") {
-          const ovDefects = buildOverviewExport({
-            runDir,
-            round: roundName,
-            config: cfg,
-            images: "defects",
-            failOnSafetyError: false,
-          });
-          const ovNone = buildOverviewExport({
-            runDir,
-            round: roundName,
-            config: cfg,
-            images: "none",
-            failOnSafetyError: false,
-          });
-          const bugsRes = buildBugsExport({
-            runDir,
-            round: roundName,
-            config: cfg,
-            allowEmpty: true,
-            failOnSafetyError: false,
-          });
+          const params = { runDir, round: roundName, config: cfg, failOnSafetyError: false };
+          const preview = tryExport(() => withExportDelivery(params, delivery => ({
+            ovDefects: renderOverviewExport({ ...params, images: "defects" }, delivery),
+            ovNone: renderOverviewExport({ ...params, images: "none" }, delivery),
+            bugsRes: renderBugsExport({ ...params, allowEmpty: true }, delivery),
+          })));
+          if (!preview) return;
+          const { ovDefects, ovNone, bugsRes } = preview;
 
           sendJson(res, 200, {
+            delivery: ovDefects.delivery,
             overview: {
               fileName: ovDefects.fileName,
               title: ovDefects.title,
@@ -870,16 +899,19 @@ export function createUiServer(options: UiServerOptions): {
           const body = (await readJsonBody(req)) as {
             format?: "html" | "text";
             images?: "defects" | "none";
+            revision?: string;
           };
-          const result = buildOverviewExport({
+          const result = tryExport(() => buildOverviewExport({
             runDir,
             round: roundName,
             config: cfg,
+            expectedRevision: body.revision,
             images: body.images === "none" ? "none" : "defects",
             failOnSafetyError: true,
-          });
+          }));
+          if (!result) return;
           if (body.format === "text") {
-            sendJson(res, 200, { ok: true, textSummary: result.textSummary });
+            sendJson(res, 200, { ok: true, delivery: result.delivery, textSummary: result.textSummary });
             return;
           }
           const encodedName = encodeURIComponent(result.fileName);
@@ -897,20 +929,24 @@ export function createUiServer(options: UiServerOptions): {
             bugIds?: string[];
             layout?: "flat" | "split";
             dryRun?: boolean;
+            revision?: string;
           };
           const dryRun = Boolean(body.dryRun);
-          const result = buildBugsExport({
+          const result = tryExport(() => buildBugsExport({
             runDir,
             round: roundName,
             config: cfg,
+            expectedRevision: body.revision,
             bugIds: Array.isArray(body.bugIds) ? body.bugIds : undefined,
             layout: body.layout === "split" ? "split" : "flat",
             allowEmpty: dryRun,
             failOnSafetyError: !dryRun,
-          });
+          }));
+          if (!result) return;
           if (dryRun) {
             sendJson(res, 200, {
               ok: true,
+              delivery: result.delivery,
               fileName: result.fileName,
               includedCount: result.includedDefects.length,
               evidenceFiles: result.evidenceFiles,
@@ -1047,7 +1083,10 @@ export function createUiServer(options: UiServerOptions): {
           roundName,
           referencedSet,
         );
-        const stepLog = readStepLog(runDir, roundName);
+        const summary = roundSummary(runDir, runFile, roundObj, reportMarkdown, ws.config, decideRound({
+          round: roundObj, review, defects: resolvedDefects.defects, reportMarkdown,
+        }));
+        const stepLog = summary.delivery.invalidLog ? [] : readStepLog(runDir, roundName);
         const compare =
           runFile.rounds.length >= 2 ? compareRounds(runFile) : null;
 
@@ -1063,9 +1102,7 @@ export function createUiServer(options: UiServerOptions): {
           runDir,
           runFile,
           activeRound: roundObj,
-          ...roundSummary(runDir, runFile, roundObj, reportMarkdown, decideRound({
-            round: roundObj, review, defects: resolvedDefects.defects, reportMarkdown,
-          })),
+          ...summary,
           charterMarkdown,
           reportFileName,
           reportMarkdown,
@@ -1246,9 +1283,29 @@ export function createUiServer(options: UiServerOptions): {
         return;
       }
 
+      if (method === "POST" && sub === "/confirm-charter") {
+        const body = (await readJsonBody(req)) as Record<string, string>;
+        if (!body || !["runId", "round", "revision", "by", "note"].every(
+          key => typeof body[key] === "string" && body[key].trim(),
+        )) {
+          sendJson(res, 400, { ok: false, error: "请提供任务、轮次、清单版本、审核人和确认理由" });
+          return;
+        }
+        try {
+          const session = await codexManager.sendMessage(sessionId, {
+            runId: body.runId!, round: body.round!, revision: body.revision!,
+            by: body.by!, note: body.note!,
+          });
+          sendJson(res, 200, { ok: true, session });
+        } catch (err) {
+          sendJson(res, 409, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
       if (method === "POST" && sub === "/message") {
         const body = (await readJsonBody(req)) as { text?: string };
-        if (!body.text || !body.text.trim()) {
+        if (typeof body?.text !== "string" || !body.text.trim()) {
           sendJson(res, 400, { ok: false, error: "text is required" });
           return;
         }

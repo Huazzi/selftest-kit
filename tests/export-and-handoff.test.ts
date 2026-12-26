@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
@@ -12,7 +12,9 @@ import {
 import { runInit } from "../src/commands/init.js";
 import { reportRenderCommand, runRecordCaseCommand } from "../src/commands/report.js";
 import { runStartCommand } from "../src/commands/run.js";
+import { loadConfig } from "../src/core/config.js";
 import { buildLocalFixPrompt } from "../src/core/export-bugs.js";
+import { deliveryStamp, withExportDelivery } from "../src/core/export-delivery.js";
 import { createZipBuffer } from "../src/core/zip-writer.js";
 import { createUiServer } from "../src/ui-server/server.js";
 
@@ -177,6 +179,61 @@ afterEach(() => {
 });
 
 describe("export and handoff (X01-X08)", () => {
+  it("requires both verification and current human review to remove the preview notice", () => {
+    for (const status of ["draft", "legacy", "stale", "verified", "limited"] as const) {
+      const delivery = { status, revision: "1234567890abcdef", label: status };
+      expect(deliveryStamp({ ...delivery, reportReview: "unreviewed" })).toMatch(/仅供预览.*未审阅/);
+      expect(deliveryStamp({ ...delivery, reportReview: "stale" })).toMatch(/仅供预览.*需重审/);
+      const reviewed = deliveryStamp({ ...delivery, reportReview: "current" });
+      expect(reviewed).toContain("报告已审阅");
+      expect(reviewed.includes("仅供预览")).toBe(["draft", "legacy", "stale"].includes(status));
+    }
+  });
+
+  it("keeps the same labeled preview across formats and refuses an outdated revision before writing", () => {
+    const cwd = makeTmpDir();
+    const { runId, runDir } = setupWorkspaceWithRun(cwd);
+    const params = { cwd, runId, round: "R1" };
+    runBugCommand({
+      ...params,
+      id: "BUG-01",
+      severity: "P1",
+      title: "反馈页刷新跳题",
+      evidence: ["截图=evidence/R1/bug01-shot.png"],
+    });
+    const preview = exportOverviewCommand({ ...params, format: "text", dryRun: true });
+    const { revision, label } = preview.delivery;
+    const pinned = { ...params, expectedRevision: revision };
+    const html = exportOverviewCommand(pinned);
+    expect(html.delivery).toEqual(preview.delivery);
+    const outputs = [preview.textSummary!, readFileSync(html.outPath!, "utf8")];
+    for (const layout of ["flat", "split"] as const) {
+      const zip = exportBugsCommand({ ...pinned, layout });
+      expect(zip.delivery).toEqual(preview.delivery);
+      const entries = readZipEntries(readFileSync(zip.outPath));
+      const md = entries.find((e) => e.name.endsWith(".md"))!.data.toString("utf8");
+      expect(md).not.toContain("均经过测试环境黑盒实测确认");
+      outputs.push(md);
+    }
+    for (const output of outputs) {
+      expect(output).toContain("仅供预览");
+      expect(output).toContain(label);
+      expect(output).toContain(revision.slice(0, 12));
+      expect(output).not.toContain(revision);
+    }
+    expect(preview.textSummary).toContain("结论：不建议提测");
+
+    const request = { runDir, round: params.round, config: loadConfig(cwd).config };
+    expect(() => withExportDelivery(request, () => {
+      writeFileSync(join(runDir, "evidence/R1/bug01-shot.png"), Buffer.alloc(TINY_PNG.length));
+    })).toThrow(/版本.*刷新/);
+    const out = join(cwd, "outdated");
+    expect(() => exportBugsCommand({ ...pinned, out })).toThrow(/版本.*刷新/);
+    expect(() => exportOverviewCommand({ ...pinned, out })).toThrow(/版本.*刷新/);
+    expect(existsSync(out)).toBe(false);
+    expect(exportOverviewCommand({ ...params, dryRun: true }).delivery.revision).not.toBe(revision);
+  });
+
   it("X01 + X03 + X04: structured defects -> overview HTML & pruned flat/split bug zip with UTF-8 filenames", () => {
     const dir = makeTmpDir();
     const { runId, runDir } = setupWorkspaceWithRun(dir);
@@ -313,6 +370,7 @@ describe("export and handoff (X01-X08)", () => {
     const ov = exportOverviewCommand({ cwd: dir, runId, round: "R1", format: "html", images: "none" });
     const html = readFileSync(ov.outPath!, "utf8");
     expect(html).toContain("BUG-01");
+    expect(html).toContain("仅供预览");
     expect(html).toContain("不建议提测");
     expect(html).not.toContain("optimization-observations-R1.md");
     expect(html).not.toContain("详细计时已开启");
@@ -325,6 +383,32 @@ describe("export and handoff (X01-X08)", () => {
     const names = readZipEntries(readFileSync(zipRes.outPath)).map((e) => e.name);
     expect(names).toContain("evidence/bug01-api.json");
     expect(names).toContain("evidence/bug01-shot.png");
+    expect(zipRes.delivery.status).toBe("legacy");
+    writeFileSync(join(runDir, "evidence/R1/bug01-shot.png"), Buffer.alloc(TINY_PNG.length));
+    expect(() => exportBugsCommand({
+      cwd: dir, runId, round: "R1", expectedRevision: zipRes.delivery.revision,
+    })).toThrow(/版本.*刷新/);
+  });
+
+  it("prevents review receipts from being exported directly or via an image symlink", () => {
+    const cwd = makeTmpDir();
+    const { runId, runDir } = setupWorkspaceWithRun(cwd);
+    const params = { cwd, runId, round: "R1" };
+    const receipt = join(runDir, "delivery-R1.json");
+    const privateNote = JSON.stringify({ by: "private reviewer", note: "internal note" });
+    writeFileSync(receipt, privateNote);
+    writeFileSync(join(runDir, "charter-review-R1.json"), privateNote);
+    symlinkSync(receipt, join(runDir, "evidence/R1/preview.png"));
+    runBugCommand({
+      ...params,
+      id: "BUG-01",
+      severity: "P1",
+      title: "误选审阅记录",
+      evidence: ["清单=./charter-review-R1.json", "截图=evidence/R1/preview.png"],
+    });
+    expect(() => exportOverviewCommand(params)).toThrow(/受限文件.*preview\.png/);
+    expect(() => exportBugsCommand(params)).toThrow(/受限文件.*charter-review-R1\.json/);
+    expect(existsSync(join(runDir, "exports"))).toBe(false);
   });
 
   it("X05 + X07: Fail-Closed safety gate blocks secret leaks & resolves filename collisions cleanly", () => {
@@ -415,9 +499,14 @@ describe("export and handoff (X01-X08)", () => {
       );
       expect(prevRes.status).toBe(200);
       const prevJson = (await prevRes.json()) as {
+        delivery: { revision: string };
         overview: { defectCount: number };
         bugs: { allDefects: Array<{ id: string }> };
       };
+      const { revision } = prevJson.delivery;
+      expect(prevJson.delivery).toEqual(
+        exportOverviewCommand({ cwd: dir, runId, round: "R1", dryRun: true }).delivery,
+      );
       expect(prevJson.overview.defectCount).toBe(1);
       expect(prevJson.bugs.allDefects[0]!.id).toBe("BUG-01");
 
@@ -426,13 +515,27 @@ describe("export and handoff (X01-X08)", () => {
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ bugIds: ["BUG-01"] }),
+          body: JSON.stringify({ bugIds: ["BUG-01"], revision }),
         },
       );
       expect(zipHttp.status).toBe(200);
       expect(zipHttp.headers.get("content-type")).toContain("application/zip");
       const zipBuf = Buffer.from(await zipHttp.arrayBuffer());
       expect(readZipEntries(zipBuf).map((e) => e.name)).toContain("bugs.md");
+
+      const textHttp = await fetch(
+        `${started.url}/api/runs/${encodeURIComponent(runId)}/rounds/R1/export/overview`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ format: "text" }),
+        },
+      );
+      expect(textHttp.status).toBe(200);
+      expect(await textHttp.json()).toMatchObject({
+        delivery: { revision },
+        textSummary: expect.stringContaining(revision.slice(0, 12)),
+      });
 
       const promptHttp = await fetch(
         `${started.url}/api/runs/${encodeURIComponent(runId)}/rounds/R1/local-fix-prompt`,
@@ -445,6 +548,20 @@ describe("export and handoff (X01-X08)", () => {
       expect(promptHttp.status).toBe(200);
       const pJson = (await promptHttp.json()) as { prompt: string };
       expect(pJson.prompt).toContain("BUG-01");
+
+      writeFileSync(join(runDir, "evidence/R1/bug01-shot.png"), Buffer.alloc(TINY_PNG.length));
+      for (const route of ["overview", "bugs"]) {
+        const stale = await fetch(
+          `${started.url}/api/runs/${encodeURIComponent(runId)}/rounds/R1/export/${route}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ revision }),
+          },
+        );
+        expect(stale.status).toBe(409);
+        expect(await stale.text()).toMatch(/版本.*刷新/);
+      }
     } finally {
       await uiServer.close();
     }

@@ -13,7 +13,10 @@ import {
 import { homedir } from "node:os";
 import { basename, extname, join, resolve } from "node:path";
 import { TokenUsageSchema, type RoundMetrics } from "../core/schemas.js";
-import { isExecutionStep, readStepLog } from "../core/step-log.js";
+import { readStepLog } from "../core/step-log.js";
+import { charterReview } from "../core/charter-review.js";
+import { reviewRoundCommand } from "../commands/review.js";
+import { loadConfig } from "../core/config.js";
 import { findRunDir, loadRunFile, updateRoundMetrics } from "../core/run-store.js";
 import { atomicWriteFile, ensureDir, findPackageRoot } from "../utils/fs.js";
 
@@ -93,6 +96,9 @@ export interface SessionDiskSnapshot {
   linkedRound: string | null;
   charterExists: boolean;
   charterMarkdown: string | null;
+  charterRevision: string | null;
+  charterChanges: string[];
+  charterScope: { env: string; roles: string[]; writes: string[] } | null;
   reportExists: boolean;
   reportFileName: string | null;
   stepCount: number;
@@ -110,6 +116,8 @@ export interface LiveCodexSession {
   updatedAt: string;
   errorMessage: string | null;
   launchConfig: LaunchSessionRequest;
+  previousRound?: string;
+  confirmedCharterRevision?: string;
   tokenUsage?: RoundMetrics["tokenUsage"];
   usageRound?: string;
   promptText: string;
@@ -128,6 +136,7 @@ export interface CodexStatusInfo {
 export interface CodexBridgeOptions {
   cwd: string;
   workspaceRoot: string;
+  configPath?: string;
   codexBin?: string;
   codexArgs?: string[];
 }
@@ -272,11 +281,12 @@ export function buildSelftestLaunchPrompt(req: LaunchSessionRequest): string {
   if (req.mode === "rerun" && req.rerunRunId) {
     lines.push(`- 运行模式：追加新一轮复测（\`runId=${req.rerunRunId}\`）`);
     lines.push(
-      `- 清单处理：${req.reuseCharter ? "沿用现有 charter.md（预检通过后直接进入执行）" : "重新核对并更新 charter.md，暂停在人工闸门 1 等待确认"}`,
+      `- 清单处理：${req.reuseCharter ? "将现有 charter.md 作为本轮草稿" : "重新核对并更新 charter.md"}，创建新轮次并通过预检后，暂停在人工闸门 1 等待本轮确认`,
     );
   } else {
     lines.push("- 运行模式：新建自测任务（新建 runId，生成 charter.md 并通过 `selftest charter lint` 后暂停在人工闸门 1 等待确认）");
   }
+  lines.push("- 只有工作台明确确认当前清单版本后才能开始执行。补充要求只用于修改清单并重新预览，禁止代替人工审核。");
 
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
@@ -284,6 +294,7 @@ export function buildSelftestLaunchPrompt(req: LaunchSessionRequest): string {
 function isAutoSafeCommand(command: string, workspaceRoot: string): boolean {
   const trimmed = command.trim();
   if (!trimmed) return false;
+  if (/\brun\s+review\b/.test(trimmed) && /--gate\b/.test(trimmed)) return false;
   // Never auto-approve obviously destructive commands
   if (/\b(?:rm\s+-rf\s+\/|git\s+(?:push|reset\s+--hard|clean\s+-fd|checkout\s+--)|drop\s+table|truncate\s+table)\b/i.test(trimmed)) {
     return false;
@@ -301,6 +312,7 @@ function isAutoSafeCommand(command: string, workspaceRoot: string): boolean {
 export class CodexSessionManager {
   private readonly cwd: string;
   private readonly workspaceRoot: string;
+  private readonly configPath?: string;
   private readonly sessionsDir: string;
   private readonly codexBin: string;
   private readonly codexArgs: string[];
@@ -321,6 +333,7 @@ export class CodexSessionManager {
   constructor(opts: CodexBridgeOptions) {
     this.cwd = opts.cwd;
     this.workspaceRoot = opts.workspaceRoot;
+    this.configPath = opts.configPath;
     this.sessionsDir = join(opts.workspaceRoot, ".sessions");
     this.codexBin = opts.codexBin ?? "codex";
     this.codexArgs = opts.codexArgs ?? ["app-server"];
@@ -679,7 +692,7 @@ export class CodexSessionManager {
     try {
       const run = loadRunFile(findRunDir(runsDir, linkedRunId));
       const round = run.rounds.find(r => r.round === linkedRound);
-      // Discovery also displays pre-existing rounds in rerun mode. Never charge them.
+      // Never charge a pre-existing round.
       if (!round || !(Date.parse(round.startedAt) >= Date.parse(session.startedAt))) return;
       if (session.mode === "rerun" && linkedRunId !== session.launchConfig.rerunRunId) return;
       if (session.mode === "new" && linkedRound !== "R1") return;
@@ -892,6 +905,13 @@ export class CodexSessionManager {
     }
   }
 
+  private reviewConfig() {
+    return loadConfig(this.cwd, {
+      workspaceRoot: this.workspaceRoot,
+      configPath: this.configPath,
+    }).config;
+  }
+
   public enrichSessionWithDiskState(session: LiveCodexSession): LiveCodexSession {
     const runsDir = join(this.workspaceRoot, "runs");
     let runDir: string | null = null;
@@ -906,8 +926,8 @@ export class CodexSessionManager {
     }
 
     // Auto-discover newly created run directory started after session.startedAt
-    if (!runDir && existsSync(runsDir)) {
-      const startedMs = new Date(session.startedAt).getTime() - 5000;
+    if (!runId && session.mode === "new" && existsSync(runsDir)) {
+      const startedMs = Date.parse(session.startedAt);
       let latestMatch: { dir: string; runId: string; mtime: number } | null = null;
       for (const entry of readdirSync(runsDir)) {
         const full = join(runsDir, entry);
@@ -920,7 +940,7 @@ export class CodexSessionManager {
           const roundStartedMs = lastRound
             ? new Date(lastRound.startedAt).getTime()
             : statSync(rj).mtimeMs;
-          if (roundStartedMs >= startedMs) {
+          if (lastRound?.round === "R1" && roundStartedMs >= startedMs) {
             if (!latestMatch || roundStartedMs > latestMatch.mtime) {
               latestMatch = { dir: full, runId: rf.runId, mtime: roundStartedMs };
             }
@@ -935,43 +955,66 @@ export class CodexSessionManager {
       }
     }
 
-    let linkedRound = session.disk.linkedRound;
+    let linkedRound: string | null = null;
+    let env = "";
     let charterExists = false;
     let charterMarkdown: string | null = null;
+    let charterRevision: string | null = null;
+    let charterChanges: string[] = [];
+    let charterScope: SessionDiskSnapshot["charterScope"] = null;
+    let approved = false;
     let reportExists = false;
     let reportFileName: string | null = null;
     let stepCount = 0;
-    let executionStarted = false;
 
     if (runDir) {
       try {
         const rf = loadRunFile(runDir);
-        const latest = rf.rounds[rf.rounds.length - 1];
-        linkedRound = latest?.round ?? "R1";
+        env = rf.env;
+        // A rerun must create its own round, even when reusing charter.md.
+        // Never silently move a running session to a different round.
+        linkedRound = rf.rounds.find(round =>
+          round.round !== session.previousRound &&
+          Date.parse(round.startedAt) >= Date.parse(session.startedAt),
+        )?.round ?? null;
+      } catch {
+        // run.json may be in the process of being written.
+      }
+    }
 
+    if (runDir && linkedRound) {
+      try {
         const charterPath = join(runDir, "charter.md");
         if (existsSync(charterPath)) {
           charterExists = true;
           charterMarkdown = readFileSync(charterPath, "utf8");
+          try {
+            const config = this.reviewConfig();
+            const review = charterReview(runDir, linkedRound, config);
+            if (charterMarkdown !== readFileSync(charterPath, "utf8")) throw new Error("清单已变更");
+            const hosts = [config.env.frontend_base_url, config.env.api_base_url]
+              .flatMap(url => url ? [new URL(url).host] : []);
+            charterScope = {
+              env: [...new Set([env, ...hosts])].join("、"), roles: review.roles, writes: review.writes,
+            };
+            charterRevision = review.revision;
+            charterChanges = review.changes;
+            approved = review.status === "current" && review.revision === session.confirmedCharterRevision;
+          } catch {
+            charterChanges = ["当前配置或清单无法核对，请检查后重新预览"];
+          }
         }
 
         const rName = `report-${linkedRound}.md`;
         const rPath = join(runDir, rName);
         if (existsSync(rPath)) {
-          // For rerun mode, only count report as newly created if modified after session started
-          const mtime = statSync(rPath).mtimeMs;
-          const startedMs = new Date(session.startedAt).getTime() - 2000;
-          if (session.mode === "new" || mtime >= startedMs) {
-            reportExists = true;
-            reportFileName = rName;
-          }
+          reportExists = true;
+          reportFileName = rName;
         }
 
         const stepLogPath = join(runDir, `step-log-${linkedRound}.jsonl`);
         if (existsSync(stepLogPath)) {
-          const steps = readStepLog(runDir, linkedRound);
-          stepCount = steps.length;
-          executionStarted = steps.some(isExecutionStep);
+          stepCount = readStepLog(runDir, linkedRound).length;
         }
       } catch {
         // ignore
@@ -983,19 +1026,22 @@ export class CodexSessionManager {
       linkedRound,
       charterExists,
       charterMarkdown,
+      charterRevision,
+      charterChanges,
+      charterScope,
       reportExists,
       reportFileName,
       stepCount,
     };
 
-    // Infer 6-stage stepper state
-    const userTurnCount = session.items.filter((i) => i.type === "userMessage").length;
     if (reportExists) {
       session.stage = "gate2";
-    } else if (executionStarted || (charterExists && (userTurnCount >= 2 || session.launchConfig.reuseCharter))) {
+    } else if (approved) {
       session.stage = "executing";
+      if (session.status === "waiting_gate1") session.status = "waiting_user";
     } else if (charterExists) {
       session.stage = "gate1";
+      if (session.status === "waiting_user") session.status = "waiting_gate1";
     } else if (runId) {
       session.stage = "charter";
     } else {
@@ -1024,6 +1070,9 @@ export class CodexSessionManager {
     const sessionId = `cs-${Date.now().toString(36)}-${randomBytes(2).toString("hex")}`;
     const now = new Date().toISOString();
     const promptText = buildSelftestLaunchPrompt(req);
+    const previousRound = req.mode === "rerun" && req.rerunRunId
+      ? loadRunFile(findRunDir(join(this.workspaceRoot, "runs"), req.rerunRunId)).rounds.at(-1)?.round
+      : undefined;
     const title =
       req.title?.trim() ||
       (req.mode === "rerun" && req.rerunRunId
@@ -1044,6 +1093,7 @@ export class CodexSessionManager {
       updatedAt: now,
       errorMessage: null,
       launchConfig: req,
+      previousRound,
       promptText,
       items: [
         {
@@ -1060,6 +1110,9 @@ export class CodexSessionManager {
         linkedRound: null,
         charterExists: false,
         charterMarkdown: null,
+        charterRevision: null,
+        charterChanges: [],
+        charterScope: null,
         reportExists: false,
         reportFileName: null,
         stepCount: 0,
@@ -1075,7 +1128,7 @@ export class CodexSessionManager {
       approvalPolicy: "on-request",
       sandbox: "workspace-write",
       developerInstructions:
-        "You are an independent QA / selftest engineer operating inside selftest-kit. NEVER modify business source files or existing unit tests. Write test artifacts only inside the configured selftest workspace directory.",
+        "You are an independent QA / selftest engineer operating inside selftest-kit. NEVER modify business source files or existing unit tests. Write test artifacts only inside the configured selftest workspace directory. Never record a human review yourself. Wait for an explicit workbench approval of the current charter revision before execution. Follow-ups and command approvals are not charter approvals.",
     })) as { thread: { id: string } };
 
     session.threadId = threadRes.thread.id;
@@ -1116,13 +1169,41 @@ export class CodexSessionManager {
 
   public async sendMessage(
     sessionId: string,
-    text: string,
+    message: string | { runId: string; round: string; revision: string; by: string; note: string },
   ): Promise<LiveCodexSession> {
     const session = this.sessions.get(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);
     if (!session.threadId) throw new Error("Session has no active Codex thread");
 
     await this.ensureProcess();
+    this.enrichSessionWithDiskState(session);
+    const { linkedRunId, linkedRound, charterRevision } = session.disk;
+    let text: string;
+    if (typeof message !== "string") {
+      if (session.stage !== "gate1" || session.status !== "waiting_gate1" ||
+          !linkedRunId || !linkedRound || !charterRevision ||
+          linkedRunId !== message.runId || linkedRound !== message.round || charterRevision !== message.revision) {
+        throw new Error("清单版本或会话状态已变化，请重新预览后确认");
+      }
+      const runDir = findRunDir(join(this.workspaceRoot, "runs"), linkedRunId);
+      if (loadRunFile(runDir).rounds.at(-1)?.round !== linkedRound) {
+        throw new Error("本轮已结束，请核对最新轮次");
+      }
+      reviewRoundCommand({
+        ...message, gate: "charter", cwd: this.cwd, workspaceRoot: this.workspaceRoot, configPath: this.configPath,
+      });
+      session.confirmedCharterRevision = charterRevision;
+      if (this.enrichSessionWithDiskState(session).stage !== "executing") {
+        throw new Error("清单确认后发生变化，请重新预览");
+      }
+      text = `工作台已确认 ${linkedRunId} ${linkedRound} 清单版本 ${charterRevision}。请仅按该版范围执行和取证，范围变化请停止并重新预览。生成报告后停在人工闸门 2。`;
+    } else if (session.stage === "gate2") {
+      text = `以下是本轮报告的补充意见，请留在人工闸门 2，不追加执行或代为审核。\n${message.trim()}`;
+    } else if (session.stage !== "executing") {
+      text = `以下是补充意见，仅用于预检或修订清单。请重新检查并预览 charter.md，停在人工闸门 1，禁止开始执行。\n${message.trim()}`;
+    } else {
+      text = message;
+    }
     const now = new Date().toISOString();
     session.items.push({
       id: `user-${Date.now()}-${randomBytes(2).toString("hex")}`,
