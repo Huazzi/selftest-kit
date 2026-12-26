@@ -1,4 +1,6 @@
-import { reviewCore } from "./core-coverage.js";
+import { reviewCore, type CoreGap } from "./core-coverage.js";
+import { decideRound, type RoundDecision } from "./round-decision.js";
+import { loadRunFile } from "./run-store.js";
 import {
   type BrowserDriver,
   type PhaseMetricBucket,
@@ -346,13 +348,29 @@ export function computeRoundPace(
   };
 }
 
+export const branchLabel = ({ caseId, assertionId }: CoreGap) => assertionId ? caseId + "/" + assertionId : caseId;
+
+export function corePaceWarning(decision: RoundDecision) {
+  const gaps = decision.coreRisks.flatMap(risk => risk.branches);
+  const pending = gaps.filter(g => g.status === "pending");
+  const blocked = gaps.filter(g => g.status === "blocked");
+  const parts = [
+    decision.recommendation === "block" && decision.headline + "，" + decision.reason,
+    pending.length && "优先核对 " + pending.map(branchLabel).join("、"),
+    blocked.length && "核心受阻 " + blocked.map(branchLabel).join("、"),
+    ...decision.activeDefects.filter(d => d.blockedBranches.length)
+      .map(d => "随 " + d.id + " 复测 " + d.blockedBranches.map(branchLabel).join("、")),
+  ];
+  return parts.filter(Boolean).join("。") || undefined;
+}
+
 export function buildPaceHint(pace: ComputedPace, runDir: string, round: string): PaceHint {
   let coreWarning: string | undefined;
-  if (pace.action === "report" || pace.action === "over-limit") {
+  if (pace.action !== "continue") {
     const reviewed = reviewCore(runDir, round);
-    // Avoid noisy "0 passed" warnings during live execution before any coverage matrix is written
-    if (reviewed.matrix.rows.length > 0) {
-      coreWarning = reviewed.coreCoverage?.warning;
+    if (reviewed.matrix.rows.length || reviewed.defects.length) {
+      const current = loadRunFile(runDir).rounds.find(r => r.round === round);
+      if (current) coreWarning = corePaceWarning(decideRound({ round: current, review: reviewed }));
     }
   }
   return {

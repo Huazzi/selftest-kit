@@ -305,7 +305,8 @@ describe("R3 upgrades: failedReqs, resume segments, charter lint, wait-api, and 
     expect(resumed.targetMin).toBe(40);
     expect(resumed.priorActiveMin).toBe(15);
     expect(resumed.reusableCases).toEqual([{ id: "SC-01", status: "通过" }]);
-    expect(resumed.remainingCases.map((c) => c.id)).toEqual(["SC-02"]);
+    expect(resumed.remainingCases).toEqual([]);
+    expect(resumed.optionalCases.map((c) => c.id)).toEqual(["SC-02"]);
     expect(resumed.deferredCases.map((c) => c.id)).toEqual(["SC-03"]);
 
     const rendered = reportRenderCommand({

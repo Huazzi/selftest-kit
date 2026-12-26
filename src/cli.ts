@@ -53,6 +53,7 @@ import {
   runRecordCaseCommand,
 } from "./commands/report.js";
 import {
+  formatRoundWork,
   runAmendCommand,
   runCompareCommand,
   runLogStepCommand,
@@ -527,7 +528,8 @@ export function buildProgram(): Command {
 
   runCmd
     .command("pace")
-    .description("Read execution budget and step-log timeline without updating the run")
+    .description("只读查看执行预算、核心验证优先级和随缺陷复测的分支")
+    .option("--all", "另列可选探索、暂缓项、已有结果、REQ 统计和证据诊断（--json 始终保留明细）")
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round")
     .option("--target-min <n>", "Target minutes (5-120; defaults to start marker or 30)")
@@ -541,22 +543,22 @@ export function buildProgram(): Command {
       emitResult(
         res,
         (r) =>
+          formatRoundWork(r, opts.all) + "\n" +
           `${r.live ? "Live" : "Logged"}${r.segments.length > 1 ? ` [seg ${r.segmentIndex}/${r.segments.length}]` : ""}: ${r.elapsedSec.toFixed(1)}s / ${r.targetSec}s · wall ${r.rawElapsedSec.toFixed(1)}s · ${r.action}${
             r.externalWaitSec > 0 ? ` (excluded external wait: ${r.externalWaitSec.toFixed(1)}s)` : ""
           }${
             r.segments.length > 1 ? ` · total active: ${r.totalActiveSec.toFixed(1)}s (inter-segment wait: ${r.interSegmentWaitSec.toFixed(1)}s)` : ""
           } · unaccounted in log: ${r.timeline.unaccountedSec.toFixed(1)}s` +
           (r.dbRecovery ? `\n  [DB] ${r.dbRecovery.message}` : "") +
-          (r.diagnostics.postVerifyWallSec !== undefined ? "\n  Verify to seal (wall only): " + r.diagnostics.postVerifyWallSec + "s" : "") +
-          (r.reqCoverage ? `\n  ${coverageText(r.reqCoverage)}` : "") +
-          (r.coreCoverage?.warning ? `\n  [WARN] ${r.coreCoverage.warning}` : ""),
+          (r.diagnostics.postVerifyWallSec !== undefined ? "\n  Verify to seal (wall only): " + r.diagnostics.postVerifyWallSec + "s" : ""),
         g.json,
       );
     });
 
   runCmd
     .command("resume")
-    .description("Start a fresh timed follow-up segment on an existing round without contaminating pace with inter-turn idle wait")
+    .description("开启独立计时段，默认续测核心缺口与已指定的复测，排除段间等待")
+    .option("--all", "另列可选探索、暂缓项、已有结果、REQ 统计和证据诊断（--json 始终保留明细）")
     .option("--roles <list>", "Comma-separated configured role aliases for conflict checks")
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
@@ -578,21 +580,10 @@ export function buildProgram(): Command {
           [
             `Resumed ${r.runId} ${r.round} (segment #${r.segmentIndex}, target ${r.targetMin}min${r.reopened ? ", reopened round" : ""})`,
             ...(r.warning ? ["  [WARN] " + r.warning] : []),
+            ...(r.dbRecovery ? ["  [DB] " + r.dbRecovery.message] : []),
+            formatRoundWork(r, opts.all),
             `  Prior active: ${r.priorActiveMin}min | Inter-segment wait skipped: ${r.interSegmentWaitMin}min`,
-            `  Reusable finished cases (${r.reusableCases.length}): ${r.reusableCases.map((c) => `${c.id}(${c.status})`).join(", ") || "none"}`,
-            `  Remaining actionable cases (${r.remainingCases.length}):`,
-            ...r.remainingCases.slice(0, 12).map(
-              (c) =>
-                `    - [${c.scope}/${c.group}] ${c.id} (${c.status})${
-                  c.pendingAssertions && c.pendingAssertions.length > 0
-                    ? ` [待补断言: ${c.pendingAssertions.join("、")}]`
-                    : ""
-                }${c.next ? ` -> ${c.next}` : ""}`,
-            ),
-            ...(r.remainingCases.length > 12 ? [`    ... (+${r.remainingCases.length - 12} more)`] : []),
-            `  Deferred / pending cases (${r.deferredCases.length}): ${r.deferredCases.map((c) => c.id).join(", ") || "none"}`,
             `  Existing DB ledger: ${r.existingDbRecords.tables} table(s), ${r.existingDbRecords.totalRows} row(s)`,
-            ...(r.reqCoverage ? [`  ${coverageText(r.reqCoverage)}`] : []),
           ].join("\n"),
         g.json,
       );

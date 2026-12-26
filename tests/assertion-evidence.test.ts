@@ -259,7 +259,7 @@ it("keeps evidence diagnostics in details and requires only the cause and next s
   expect(limited.decision?.recommendation).toBe("conditional");
 });
 
-it("prioritizes only the affected assertion on resume, including a case absent from the plan", () => {
+it("prioritizes only the affected core assertion on resume while preserving out-of-plan diagnostics", () => {
   runRecordCaseCommand({ ...p, checks: ["删除状态=pass", "响应可读=pass"], reqs: "REQ-01",
     requirements: ["删除状态=http", "响应可读=json:data"], evidence: [save(missing)] });
   runRecordCaseCommand({ ...p, id: "SC-02", checks: ["另一分支=pass"], evidence: [save(missing)] });
@@ -267,6 +267,8 @@ it("prioritizes only the affected assertion on resume, including a case absent f
   expect(resume.reusableCases).toEqual([]);
   expect(resume.remainingCases).toMatchObject([
     { id: "SC-01", status: "部分覆盖", pendingAssertions: ["响应可读"], next: expect.stringMatching(/A02.*req-1.*补采/) },
+  ]);
+  expect(resume.optionalCases).toMatchObject([
     { id: "SC-02", status: "未执行", pendingAssertions: ["另一分支"] },
   ]);
   expect(runPaceCommand(p).assertionCoverage?.supplements).toHaveLength(2);

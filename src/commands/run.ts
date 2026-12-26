@@ -1,10 +1,11 @@
 import { observeTool } from "../core/tool-fingerprint.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { loadCaseResultsFile } from "../core/case-store.js";
 import { describeEvidenceAction } from "../core/assertion-evidence.js";
-import { lintCharterMarkdown } from "../core/charter-linter.js";
+import { loadCaseResultsFile } from "../core/case-store.js";
 import { assertReviewedScope } from "../core/charter-review.js";
+import { sortTablesChildFirst } from "../core/cleanup-planner.js";
+import { decideRound } from "../core/round-decision.js";
 import {
   type LoadedConfig,
   deriveEnvLabel,
@@ -28,6 +29,8 @@ import {
   type BrowserDriver,
   BrowserDriverSchema,
   type RepoSnapshot,
+  type RunFile,
+  type RunRound,
   type RoundMetrics,
   StepPhaseSchema,
 } from "../core/schemas.js";
@@ -35,13 +38,15 @@ import { categoryOf, detailedTiming, executionDiagnostics, shortActivity, stepCo
 import {
   activityOverlap, activityNames,
   appendStepLog,
+  branchLabel,
   computeRoundPace,
+  corePaceWarning,
   dbRecovery,
   readStepLog,
   summarizeStepLog,
 } from "../core/step-log.js";
 import { CliError } from "../utils/output.js";
-import { reviewCore } from "../core/core-coverage.js";
+import { coverageText, reviewCore, type CoreGap } from "../core/core-coverage.js";
 
 function parseDriver(raw?: string): BrowserDriver | undefined {
   if (!raw) return undefined;
@@ -201,7 +206,8 @@ export function runPaceCommand(params: Parameters<typeof runStatusCommand>[0] & 
   round: string;
   targetMin?: number;
 }) {
-  const { runDir, runFile } = runStatusCommand(params);
+  const loaded = loadConfig(params.cwd, params);
+  const { runDir, runFile } = readRunStatus(loaded, params.runId);
   const round = runFile.rounds.find(r => r.round === params.round);
   if (!round) throw new CliError("Unknown round", 2);
   if (
@@ -216,7 +222,7 @@ export function runPaceCommand(params: Parameters<typeof runStatusCommand>[0] & 
     targetMin: params.targetMin,
   });
   if (!pace) throw new CliError("Need a step log with valid timestamps", 1);
-  const { coreCoverage, reqCoverage, assertionCoverage } = reviewCore(runDir, params.round);
+  const work = roundWork(runDir, runFile, round, loaded.config.database.cleanup_table_order);
   const sealPath = join(runDir, "baseline-seal-" + round.round + ".json");
   let sealedAt: string | undefined;
   if (existsSync(sealPath)) {
@@ -227,7 +233,7 @@ export function runPaceCommand(params: Parameters<typeof runStatusCommand>[0] & 
       }
     } catch { /* An incomplete manifest has no usable boundary. */ }
   }
-  return { ...pace, coreCoverage, reqCoverage, assertionCoverage, diagnostics: executionDiagnostics(steps, sealedAt) };
+  return { ...pace, ...work, diagnostics: executionDiagnostics(steps, sealedAt) };
 }
 
 export interface ResumeWorkItem {
@@ -236,8 +242,117 @@ export interface ResumeWorkItem {
   group: string;
   status: string;
   pendingAssertions?: string[];
+  branches?: CoreGap[];
   next?: string;
   reason?: string;
+}
+
+function onlyBlocked(item: { branches?: CoreGap[] }) {
+  return item.branches?.every(g => g.status === "blocked") ?? false;
+}
+
+function pendingFirst(a: ResumeWorkItem | { branches: CoreGap[] }, b: typeof a) {
+  return Number(onlyBlocked(a)) - Number(onlyBlocked(b));
+}
+
+function roundWork(runDir: string, run: RunFile, round: RunRound, cleanupOrder: string[]) {
+  const review = reviewCore(runDir, round.round);
+  const { matrix, coreCoverage, coreGaps, assertionCoverage, reqCoverage } = review;
+  const decision = decideRound({ round, review });
+  const rows = new Map(matrix.rows.map(row => [row.caseId.split(/\s+/)[0]!, row]));
+  const planned = new Map(review.plan?.allCases.map(c => [c.id, c]));
+  const actions = assertionCoverage ? [...assertionCoverage.supplements, ...assertionCoverage.reviews] : [];
+  const reusableCases: Array<{ id: string; status: string }> = [];
+  const remainingCases: ResumeWorkItem[] = [];
+  const optionalCases: ResumeWorkItem[] = [];
+  const deferredCases: ResumeWorkItem[] = [];
+
+  // Keep each original branch ID. Only an explicit, still active link moves work to a defect.
+  const defectRetests = decision.activeDefects.flatMap(card => {
+    const defect = review.defects.find(d => d.id === card.id)!;
+    return card.blockedBranches.length || defect.status === "not_retested"
+      ? [{ ...card, acceptance: defect.acceptance, cases: defect.cases }] : [];
+  });
+  const activeIds = new Set(defectRetests.map(d => d.id));
+  const unique = (values: Array<string | undefined>) => [...new Set(values.filter(Boolean))].join("。") || undefined;
+  for (const id of new Set([...planned.keys(), ...rows.keys()])) {
+    const row = rows.get(id);
+    const plan = planned.get(id);
+    const status = row?.result ?? "未执行";
+    const scope = plan?.scope ?? "其他";
+    const group = plan?.group ?? "—";
+    const gaps = coreGaps.filter(g => g.caseId === id);
+    if (gaps.length) {
+      const branches = gaps.filter(g => !g.blockedBy || !activeIds.has(g.blockedBy)).map(g => {
+        if (!g.blockedBy) return g;
+        // The defect is gone. Use the same recovery text as the decision, never the case's shared cause.
+        const risk = decision.coreRisks.find(r => r.branches.includes(g));
+        return { ...g, reason: risk?.reason, next: risk?.next };
+      });
+      if (!branches.length) continue;
+      const proof = actions.filter(a => a.caseId === id && a.recordedStatus === "pass" &&
+        branches.some(g => g.assertionId === a.assertionId && g.behavior === a.text));
+      remainingCases.push({
+        id, scope, group, branches,
+        status: row?.normalizedStatus === "fail" ? "失败(待补独立分支)" : status,
+        pendingAssertions: row?.checks?.length ? branches.map(g => g.behavior) : undefined,
+        reason: unique(branches.map(g => g.reason)),
+        next: unique([...proof.map(describeEvidenceAction), ...branches.map(g => g.next)]),
+      });
+      continue;
+    }
+
+    const open = row?.checks?.filter(c => (c.status === "pending" || c.status === "blocked") &&
+      c.recordedStatus !== "fail") ?? [];
+    if (!open.length && !row?.unverifiedFailure && (row?.normalizedStatus === "pass" || row?.normalizedStatus === "fail")) {
+      reusableCases.push({ id, status });
+    } else if (scope !== "核心") {
+      const list = scope === "暂缓" || scope === "待确认" || row?.normalizedStatus === "pending"
+        ? deferredCases : optionalCases;
+      list.push({ id, scope, group, status, reason: row?.followUp?.reason ?? plan?.condition,
+        pendingAssertions: open.length ? open.map(c => c.text) : undefined });
+    }
+  }
+  remainingCases.sort(pendingFirst);
+
+  const unresolved = run.unregistered.filter(u => u.round === round.round && !u.resolution);
+  const ledgerWarning = unresolved.length
+    ? `${unresolved.length} 项未核销（含 ${unresolved.filter(u => u.write).length} 项未决写入），先只读对账并核销，勿重放写请求或执行清理。`
+    : sortTablesChildFirst(run.records.filter(r => r.round === round.round), cleanupOrder).conflict;
+  return {
+    decision, coreGaps, remainingCases, defectRetests, optionalCases, deferredCases, reusableCases,
+    hasManualDecision: !!round.verdict || round.amendments.length > 0,
+    coreCoverage, reqCoverage, assertionCoverage, coreWarning: corePaceWarning(decision), ledgerWarning,
+  };
+}
+
+export function formatRoundWork(work: ReturnType<typeof roundWork>, all = false) {
+  const { decision, ledgerWarning, defectRetests, assertionCoverage } = work;
+  const branch = (g: CoreGap) => [branchLabel(g), g.behavior !== g.caseId && g.behavior].filter(Boolean).join(" ");
+  const lines = [
+    decision.recommendation === "conditional" && work.coreGaps.length && !work.hasManualDecision ? decision.headline
+      : decision.headline + " · " + decision.reason,
+  ];
+  if (ledgerWarning) lines.push("[WARN] " + ledgerWarning);
+  for (const risk of [...decision.coreRisks].sort(pendingFirst)) {
+    const title = onlyBlocked(risk) ? "核心受阻" : "优先核对";
+    lines.push([title, risk.branches.map(branch).join("、"), risk.reason, risk.next].filter(Boolean).join(" · "));
+  }
+  for (const card of defectRetests) {
+    lines.push(["随缺陷复测", card.id, card.title, card.blockedBranches.map(branch).join("、"),
+      ...card.acceptance].filter(Boolean).join(" · "));
+  }
+  if (all) {
+    for (const [title, cases] of [["可选探索", work.optionalCases], ["暂缓或待确认", work.deferredCases]] as const) {
+      for (const c of cases) lines.push([title, c.id, c.status, c.pendingAssertions?.join("、"), c.reason].filter(Boolean).join(" · "));
+    }
+    if (work.reusableCases.length) lines.push("已有结果 " + work.reusableCases.map(c => c.id + "(" + c.status + ")").join("、"));
+    if (work.reqCoverage) lines.push(coverageText(work.reqCoverage));
+    if (assertionCoverage) for (const diagnostic of [...assertionCoverage.supplements, ...assertionCoverage.reviews]) {
+      lines.push("证据诊断 · " + describeEvidenceAction(diagnostic));
+    }
+  }
+  return lines.join("\n");
 }
 
 export function runResumeCommand(params: {
@@ -263,6 +378,11 @@ export function runResumeCommand(params: {
   }
 
   assertReviewedScope(runDir, params.round, loaded.config, { roles });
+  // Validate the writable ledger first. The read-only matrix tolerates malformed legacy data.
+  if (loadCaseResultsFile(runDir, params.round).round !== params.round) {
+    throw new CliError("场景结果与当前轮次不符，请先核对结果文件", 2);
+  }
+  const work = roundWork(runDir, runFile, roundObj, loaded.config.database.cleanup_table_order);
   let reopened = false;
   if (roundObj.status !== "open") {
     roundObj.status = "open";
@@ -290,119 +410,6 @@ export function runResumeCommand(params: {
 
   const steps = readStepLog(runDir, params.round);
   const pace = computeRoundPace(steps, { live: true, targetMin });
-  const review = reviewCore(runDir, params.round);
-  const stored = loadCaseResultsFile(runDir, params.round);
-  const rows = new Map(review.matrix.rows.map(row => [row.caseId, row]));
-  const coverage = review.assertionCoverage;
-  const actions = coverage ? [...coverage.supplements, ...coverage.reviews] : [];
-  const storedById = new Map(stored.cases.map(c => {
-    const row = rows.get(c.id);
-    const next = actions.filter(a => a.caseId === c.id).map(describeEvidenceAction);
-    if (c.followUp) next.push(c.followUp.next);
-    return [c.id, { ...c, status: row?.result ?? "未执行", checks: row?.checks,
-      partialReqs: row?.partialReqs, next: next.join("。") || undefined }];
-  }));
-
-  const charterPath = join(runDir, "charter.md");
-  const charterMd = existsSync(charterPath) ? readFileSync(charterPath, "utf8") : "";
-  const charterLint = charterMd ? lintCharterMarkdown(charterMd) : undefined;
-
-  // Build reusable / remaining / deferred worklist from charter + case-results
-  const reusableCases: Array<{ id: string; status: string }> = [];
-  const remainingCases: ResumeWorkItem[] = [];
-  const deferredCases: ResumeWorkItem[] = [];
-
-  const allPlanned = charterLint?.plan?.allCases ?? [];
-  const seenIds = new Set<string>();
-  const scopePriority: Record<string, number> = { 核心: 0, 条件: 1, 待确认: 2, 暂缓: 3 };
-
-  for (const planned of allPlanned) {
-    seenIds.add(planned.id);
-    const rec = storedById.get(planned.id);
-    const status = rec?.status ?? "未执行";
-    const openChecks = (rec?.checks ?? [])
-      .filter((chk) => chk.status === "pending" || chk.status === "blocked")
-      .map((chk) => chk.text);
-    const hasRemainingWorkOnFail =
-      status === "失败" &&
-      (openChecks.length > 0 ||
-        Boolean(rec?.followUp) ||
-        (rec?.partialReqs?.length ?? 0) > 0);
-    if (planned.scope === "暂缓" || planned.scope === "待确认") {
-      if ((status === "通过" || status === "失败") && !hasRemainingWorkOnFail) {
-        reusableCases.push({ id: planned.id, status });
-      } else {
-        deferredCases.push({
-          id: planned.id,
-          scope: planned.scope,
-          group: planned.group,
-          status,
-          ...(openChecks.length > 0 ? { pendingAssertions: openChecks } : {}),
-          reason: rec?.followUp?.reason ?? planned.condition,
-        });
-      }
-      continue;
-    }
-    if ((status === "通过" || status === "失败") && !hasRemainingWorkOnFail && openChecks.length === 0) {
-      reusableCases.push({ id: planned.id, status });
-    } else {
-      remainingCases.push({
-        id: planned.id,
-        scope: planned.scope,
-        group: planned.group,
-        status: hasRemainingWorkOnFail ? "失败(待补独立分支)" : status,
-        ...(openChecks.length > 0 ? { pendingAssertions: openChecks } : {}),
-        next:
-          rec?.next ??
-          (openChecks.length > 0 ? `补齐断言：${openChecks.join("、")}` : undefined),
-        reason: rec?.followUp?.reason,
-      });
-    }
-  }
-
-  for (const rec of storedById.values()) {
-    if (seenIds.has(rec.id)) continue;
-    const openChecks = (rec.checks ?? [])
-      .filter((chk) => chk.status === "pending" || chk.status === "blocked")
-      .map((chk) => chk.text);
-    const hasRemainingWorkOnFail =
-      rec.status === "失败" &&
-      (openChecks.length > 0 ||
-        Boolean(rec.followUp) ||
-        (rec.partialReqs?.length ?? 0) > 0);
-    if ((rec.status === "通过" || rec.status === "失败") && !hasRemainingWorkOnFail && openChecks.length === 0) {
-      reusableCases.push({ id: rec.id, status: rec.status });
-    } else if (rec.status === "待确认") {
-      deferredCases.push({
-        id: rec.id,
-        scope: "待确认",
-        group: "—",
-        status: rec.status,
-        reason: rec.followUp?.reason,
-      });
-    } else {
-      remainingCases.push({
-        id: rec.id,
-        scope: "其他",
-        group: "—",
-        status: hasRemainingWorkOnFail ? "失败(待补独立分支)" : rec.status,
-        ...(openChecks.length > 0 ? { pendingAssertions: openChecks } : {}),
-        next:
-          rec.next ??
-          (openChecks.length > 0 ? `补齐断言：${openChecks.join("、")}` : undefined),
-        reason: rec.followUp?.reason,
-      });
-    }
-  }
-
-  remainingCases.sort((a, b) => {
-    const pa = scopePriority[a.scope] ?? 2;
-    const pb = scopePriority[b.scope] ?? 2;
-    if (pa !== pb) return pa - pb;
-    const statusOrder = (s: string) =>
-      s.startsWith("失败") ? 0 : s === "部分覆盖" ? 1 : s === "阻塞" ? 2 : 3;
-    return statusOrder(a.status) - statusOrder(b.status) || a.id.localeCompare(b.id);
-  });
 
   const roundRecords = runFile.records.filter((r) => r.round === params.round);
   const existingDbByTable: Record<string, number> = {};
@@ -421,17 +428,13 @@ export function runResumeCommand(params: {
     targetMin,
     priorActiveMin: pace ? Number(((pace.totalActiveSec - pace.elapsedSec) / 60).toFixed(1)) : 0,
     interSegmentWaitMin: pace ? Number((pace.interSegmentWaitSec / 60).toFixed(1)) : 0,
-    reusableCases,
-    remainingCases,
-    deferredCases,
+    ...work,
+    dbRecovery: pace?.dbRecovery,
     existingDbRecords: {
       totalRows: roundRecords.length,
       tables: Object.keys(existingDbByTable).length,
       byTable: existingDbByTable,
     },
-    coreCoverage: review.coreCoverage,
-    reqCoverage: review.reqCoverage,
-    assertionCoverage: review.assertionCoverage,
   };
 }
 

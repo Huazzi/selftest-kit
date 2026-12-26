@@ -1,15 +1,17 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { apiRequestCommand } from "../src/commands/api.js";
 import { evidenceVerifyCommand } from "../src/commands/evidence.js";
 import { runExecCommand } from "../src/commands/exec.js";
+import { runBugCommand } from "../src/commands/export.js";
 import { runInit } from "../src/commands/init.js";
 import { runRecordCaseCommand } from "../src/commands/report.js";
-import { runLogStepCommand, runPaceCommand, runStartCommand } from "../src/commands/run.js";
+import { formatRoundWork, runLogStepCommand, runPaceCommand, runResumeCommand, runStartCommand } from "../src/commands/run.js";
 import { lintCharterMarkdown } from "../src/core/charter-linter.js";
 import { coverageText, requirementCoverage } from "../src/core/core-coverage.js";
+import { loadRunFile, saveRunFile } from "../src/core/run-store.js";
 import { appendStepLog, buildPaceHint, computeRoundPace, readStepLog, summarizeStepLog } from "../src/core/step-log.js";
 import { resolveCoverageMatrix } from "../src/ui-server/report-parser.js";
 
@@ -42,6 +44,143 @@ function plannedRound(extra: string[] = []) {
   writeFileSync(join(args.runDir, proof), '{"count":2}');
   return { ...args, id: "SC-01", evidence: [proof] };
 }
+
+it("keeps optional, unplanned and deferred branches out of the default work but retains their diagnostics and failures", () => {
+  const p = plannedRound([
+    "| SC-02 | REQ-01 | PRD §1 | G2 | 条件 | 有旧任务 |",
+    "| SC-03 | REQ-01 | PRD §1 | G3 | 暂缓 | 等下一版 |",
+    "| SC-04 | REQ-01 | 待确认 | G4 | 待确认 | 时间口径 |",
+  ]);
+  runRecordCaseCommand({ ...p, status: "通过", passedReqs: "REQ-01" });
+  runRecordCaseCommand({ ...p, id: "SC-02", plan: "旧任务", reqs: "REQ-01" });
+  runRecordCaseCommand({ ...p, id: "SC-05", plan: "临时探索" });
+  for (const progress of [runPaceCommand(p), runResumeCommand(p)]) {
+    expect(progress.decision.recommendation).toBe("pass");
+    expect(progress.reqCoverage?.verified?.partialIds).toEqual(["REQ-01"]);
+    expect(progress.remainingCases).toEqual([]);
+    expect(progress.defectRetests).toEqual([]);
+    expect(progress.optionalCases.map(c => c.id)).toEqual(["SC-02", "SC-05"]);
+    expect(progress.deferredCases.map(c => c.id)).toEqual(["SC-03", "SC-04"]);
+    expect(formatRoundWork(progress)).not.toMatch(/SC-0[2-5]|补采/);
+    expect(formatRoundWork(progress, true)).toMatch(/SC-02.*旧任务/);
+    expect(formatRoundWork(progress, true)).toContain("SC-04");
+  }
+  runRecordCaseCommand({ ...p, id: "SC-02", checks: ["@A01=fail"] });
+  const failed = runPaceCommand(p);
+  expect(failed.decision.recommendation).toBe("block");
+  expect(formatRoundWork(failed)).toMatch(/不建议提测.*SC-02/);
+});
+
+it("prioritizes unfinished core work and schedules each defect's downstream branches as a single retest", () => {
+  const p = plannedRound(["| SC-02 | REQ-01 | PRD §1 | G1 | 核心 | 只读历史任务 |"]);
+  const bug = { ...p, id: "BUG-01", title: "入口定位错误", severity: "P2", acceptance: ["进入指定任务"] };
+  runBugCommand(bug);
+  runRecordCaseCommand({ ...p, checks: ["定位=fail", "详情=blocked", "筛选=blocked", "下载=blocked"],
+    reqs: "REQ-01", reason: "缺账号", next: "切换账号核对" });
+  for (const forCheck of ["@A02", "@A04"]) runRecordCaseCommand({ ...p, evidence: [], forCheck, blockedBy: "BUG-01" });
+  const pace = runPaceCommand(p);
+  expect(pace.coreCoverage?.unfinished).toEqual(["SC-02"]);
+  expect(pace.remainingCases.map(c => c.id)).toEqual(["SC-02", "SC-01"]);
+  const hint = buildPaceHint(pace, p.runDir, p.round);
+  expect(hint.coreWarning).toMatch(/SC-02.*SC-01.*A03/);
+  expect(hint.coreWarning).toContain("BUG-01");
+  for (const progress of [pace, runResumeCommand(p)]) {
+    expect(progress.decision.recommendation).toBe("block");
+    expect(progress.coreGaps).toHaveLength(4);
+    expect(progress.remainingCases[1]).toMatchObject({
+      pendingAssertions: ["筛选"], reason: "缺账号", next: "切换账号核对",
+      branches: [{ assertionId: "A03" }],
+    });
+    expect(progress.defectRetests).toMatchObject([{ id: "BUG-01", acceptance: ["进入指定任务"],
+      blockedBranches: [{ assertionId: "A02" }, { assertionId: "A04" }] }]);
+    const output = formatRoundWork(progress);
+    expect(output.match(/A02/g)).toHaveLength(1);
+    expect(output).toMatch(/BUG-01.*A02.*A04/);
+  }
+  runRecordCaseCommand({ ...p, checks: ["@A03=pass"] });
+  runRecordCaseCommand({ ...p, id: "SC-02", status: "通过", passedReqs: "REQ-01" });
+  const folded = runResumeCommand(p);
+  expect(folded.remainingCases).toEqual([]);
+  expect(folded.reusableCases.map(c => c.id)).toEqual(["SC-02"]);
+  expect(folded.defectRetests[0]?.blockedBranches).toHaveLength(2);
+  expect(folded.coreGaps).toHaveLength(2);
+  runBugCommand({ ...bug, status: "fixed" });
+  const reopened = runResumeCommand(p);
+  expect(reopened.decision.recommendation).toBe("block");
+  expect(reopened.defectRetests).toEqual([]);
+  expect(reopened.remainingCases).toMatchObject([{ id: "SC-01", pendingAssertions: ["详情", "下载"],
+    reason: expect.stringContaining("BUG-01"), next: expect.stringMatching(/复测详情.*复测下载/) }]);
+  expect(formatRoundWork(reopened)).not.toContain("缺账号");
+});
+
+it("retains a sole P2-linked gap, an explicit retest, and independent ledger recovery without generating cleanup", () => {
+  const p = plannedRound();
+  runBugCommand({ ...p, id: "BUG-01", title: "无法打开详情", severity: "P2" });
+  runBugCommand({ ...p, id: "BUG-02", title: "样式", status: "not_retested" });
+  runRecordCaseCommand({ ...p, checks: ["列表=pass", "详情=blocked"], reqs: "REQ-01" });
+  runRecordCaseCommand({ ...p, evidence: [], forCheck: "@A02", blockedBy: "BUG-01" });
+  const folded = runPaceCommand(p);
+  expect(folded.decision).toMatchObject({ recommendation: "conditional", coreRisks: [] });
+  expect(folded.remainingCases).toEqual([]);
+  expect(folded.defectRetests.map(d => d.id)).toEqual(["BUG-01", "BUG-02"]);
+  expect(folded.ledgerWarning).toBeUndefined();
+  runRecordCaseCommand({ ...p, checks: ["@A02=pass"] });
+  const run = loadRunFile(p.runDir);
+  run.unregistered.push({ round: p.round, table: "tasks", case: "SC-01", createdBy: "UI", reason: "请求超时",
+    write: { startedAt: new Date().toISOString() } });
+  saveRunFile(p.runDir, run);
+  runLogStepCommand({ ...p, phase: "recover", action: "db-down", activity: true,
+    note: "测试源只读探测超时", ok: true, durationMs: 0 });
+  for (const progress of [runPaceCommand(p), runResumeCommand(p)]) {
+    expect(progress.decision.recommendation).toBe("pass");
+    expect(progress.coreGaps).toEqual([]);
+    expect(progress.defectRetests.map(d => d.id)).toEqual(["BUG-02"]);
+    expect(progress.dbRecovery?.next).toBe("probe");
+    expect(progress.ledgerWarning).toMatch(/1.*只读.*重放/);
+    expect(formatRoundWork(progress)).toContain(progress.ledgerWarning!);
+  }
+  expect(loadRunFile(p.runDir).unregistered).toEqual(run.unregistered);
+});
+
+it("displays shared recovery once while retaining all IDs until each affected branch is tested", () => {
+  const p = plannedRound(["| SC-02 | REQ-01 | PRD §1 | G2 | 核心 | 原页保持打开 |"]);
+  for (const id of [p.id, "SC-02"]) {
+    runRecordCaseCommand({ ...p, id, reqs: "REQ-01", checks: ["列表=pass", "排序=blocked"],
+      reason: id === p.id ? "待发布。" : "待发布", next: "发布后看排序" });
+  }
+  const both = runResumeCommand(p);
+  expect(both.remainingCases.map(c => c.id)).toEqual(["SC-01", "SC-02"]);
+  expect(formatRoundWork(both)).toMatch(/SC-01\/A02.*SC-02\/A02/);
+  expect(formatRoundWork(both).match(/发布后看排序/g)).toHaveLength(1);
+  runRecordCaseCommand({ ...p, checks: ["@A02=pass"] });
+  expect(runResumeCommand(p).remainingCases.map(c => c.id)).toEqual(["SC-02"]);
+  runRecordCaseCommand({ ...p, id: "SC-02", checks: ["@A02=fail"] });
+  const path = join(p.runDir, "case-results-R1.json");
+  const ledger = JSON.parse(readFileSync(path, "utf8"));
+  ledger.cases[1].followUp = { reason: "待发布", next: "发布后看排序" };
+  writeFileSync(path, JSON.stringify(ledger));
+  const finished = runResumeCommand(p);
+  expect(finished.decision.recommendation).toBe("block");
+  expect(finished.remainingCases).toEqual([]);
+  expect(formatRoundWork(finished)).not.toContain("待发布");
+});
+
+it("does not infer scope from older records or start a segment when the results cannot be read", () => {
+  const p = plannedRound();
+  runRecordCaseCommand({ ...p, checks: ["列表=pass", "排序=pending"] });
+  rmSync(join(p.runDir, "charter.md"));
+  const unscoped = runResumeCommand(p);
+  expect(unscoped.decision.recommendation).toBe("pending");
+  expect(unscoped.remainingCases).toEqual([]);
+  expect(unscoped.optionalCases).toMatchObject([{ id: "SC-01", pendingAssertions: ["排序"] }]);
+  const steps = readStepLog(p.runDir, p.round);
+  const ledger = join(p.runDir, "case-results-R1.json");
+  for (const invalid of ["{", '{"round":"R2","cases":[]}']) {
+    writeFileSync(ledger, invalid);
+    expect(() => runResumeCommand(p)).toThrow();
+    expect(readStepLog(p.runDir, p.round)).toEqual(steps);
+  }
+});
 
 it("separates plan, core and proven REQs and excludes optional scenarios from core recovery", () => {
   const args = setup();
