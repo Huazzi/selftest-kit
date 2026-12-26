@@ -64,8 +64,11 @@ import {
 import { runUiCommand } from "./commands/ui.js";
 import { CliError, emitError, emitResult } from "./utils/output.js";
 
+function csv(v?: string) {
+  return v?.split(",").map(x => x.trim()).filter(Boolean);
+}
+
 function briefOptions(opts: { brief?: boolean; rows?: string; fields?: string; pick?: string; requestPick?: string }) {
-  const csv = (v?: string) => v?.split(",").map(x => x.trim()).filter(Boolean);
   return { brief: opts.brief, rows: opts.rows, fields: csv(opts.fields), pick: csv(opts.pick), requestPick: csv(opts.requestPick) };
 }
 
@@ -319,6 +322,7 @@ export function buildProgram(): Command {
       "api",
     )
     .option("--roles <list>", "Comma-separated browser role names to validate")
+    .option("--run <runId>", "Exclude the current run when checking for shared resources")
     .option("--driver <driver>", "Override browser driver (agent-browser | playwright-mcp | ego-browser)")
     .option("--ego-profile <profileId>", "Override ego-browser profile ID for this check")
     .option("--allow-headed-mismatch", "Explicitly allow Playwright MCP headless/headed mismatch (only for approved CAPTCHA/debugging)")
@@ -330,19 +334,13 @@ export function buildProgram(): Command {
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
-      const roles = opts.roles
-        ? String(opts.roles)
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean)
-        : [];
-
       const res = await runPreflight({
         cwd: g.cwd,
         configPath: g.configPath,
         workspaceRoot: g.workspaceRoot,
         capabilities,
-        roles,
+        roles: csv(opts.roles),
+        runId: opts.run,
         driverOverride: opts.driver,
         egoProfileOverride: opts.egoProfile,
         allowHeadedMismatch: Boolean(opts.allowHeadedMismatch),
@@ -532,6 +530,7 @@ export function buildProgram(): Command {
   runCmd
     .command("resume")
     .description("Start a fresh timed follow-up segment on an existing round without contaminating pace with inter-turn idle wait")
+    .option("--roles <list>", "Comma-separated configured role aliases for conflict checks")
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--target-min <n>", "Target budget minutes for this follow-up segment (5-120, default: 30)", "30")
@@ -540,6 +539,7 @@ export function buildProgram(): Command {
       const g = getGlobalOpts(cmd);
       const res = runResumeCommand({
         ...g,
+        roles: csv(opts.roles),
         runId: opts.run,
         round: opts.round,
         targetMin: parseIntOpt(opts.targetMin, "--target-min"),
@@ -550,6 +550,7 @@ export function buildProgram(): Command {
         (r) =>
           [
             `Resumed ${r.runId} ${r.round} (segment #${r.segmentIndex}, target ${r.targetMin}min${r.reopened ? ", reopened round" : ""})`,
+            ...(r.warning ? ["  [WARN] " + r.warning] : []),
             `  Prior active: ${r.priorActiveMin}min | Inter-segment wait skipped: ${r.interSegmentWaitMin}min`,
             `  Reusable finished cases (${r.reusableCases.length}): ${r.reusableCases.map((c) => `${c.id}(${c.status})`).join(", ") || "none"}`,
             `  Remaining actionable cases (${r.remainingCases.length}):`,
@@ -646,6 +647,7 @@ export function buildProgram(): Command {
     .option("--event <event>", "Begin or end a measured activity (begin|end)")
     .option("--operation-id <id>", "Unique activity ID within this round")
     .option("--target-min <n>", "With --activity --action start: persist round target budget (5-120 min) for automatic pace hints")
+    .option("--roles <list>", "With --activity --action start: configured role aliases for conflict checks")
     .option("--ok <bool>", "Whether the step succeeded (true|false; required for db-probe)")
     .option("--duration-ms <n>", "Duration in milliseconds", "0")
     .option("--driver <driver>", "Browser driver (agent-browser | playwright-mcp | ego-browser)")
@@ -659,6 +661,7 @@ export function buildProgram(): Command {
       const okBool = String(opts.ok).toLowerCase() !== "false";
       const res = runLogStepCommand({
         ...stepOptions(opts), event: opts.event, operationId: opts.operationId,
+        roles: csv(opts.roles),
         cwd: g.cwd,
         configPath: g.configPath,
         workspaceRoot: g.workspaceRoot,

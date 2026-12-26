@@ -6,11 +6,13 @@ import { describeEvidenceAction } from "../core/assertion-evidence.js";
 import { lintCharterMarkdown } from "../core/charter-linter.js";
 import {
   type LoadedConfig,
+  deriveEnvLabel,
   loadConfig,
   resolveTargetRepos,
 } from "../core/config.js";
 import { getCurrentBranch, getHeadCommit } from "../core/git.js";
 import { computePrdFingerprints } from "../core/prd-fingerprint.js";
+import { declaredRoles, runConflictWarning } from "../core/run-conflicts.js";
 import {
   addRoundAmendment,
   compareRounds,
@@ -93,19 +95,6 @@ function collectGitMetadata(loaded: LoadedConfig): {
     repos,
     repoCommits,
   };
-}
-
-function deriveEnvLabel(envCfg: LoadedConfig["config"]["env"]): string {
-  const candidate =
-    envCfg.frontend_base_url || envCfg.api_base_url || envCfg.health_check_url;
-  if (candidate) {
-    try {
-      return new URL(candidate).host;
-    } catch {
-      return candidate;
-    }
-  }
-  return "local";
 }
 
 export function runStartCommand(params: {
@@ -198,8 +187,11 @@ export function runStatusCommand(params: {
     configPath: params.configPath,
     workspaceRoot: params.workspaceRoot,
   });
-  const runsDir = join(loaded.workspaceRoot, "runs");
-  const runDir = findRunDir(runsDir, params.runId);
+  return readRunStatus(loaded, params.runId);
+}
+
+function readRunStatus(loaded: LoadedConfig, runId: string) {
+  const runDir = findRunDir(join(loaded.workspaceRoot, "runs"), runId);
   const runFile = loadRunFile(runDir);
   return { runDir, runFile };
 }
@@ -254,13 +246,16 @@ export function runResumeCommand(params: {
   runId: string;
   round: string;
   targetMin?: number;
+  roles?: string[];
   note?: string;
 }) {
   const targetMin = params.targetMin ?? 30;
   if (!Number.isInteger(targetMin) || targetMin < 5 || targetMin > 120) {
     throw new CliError("Expected --target-min to be an integer between 5 and 120", 2);
   }
-  const { runDir, runFile } = runStatusCommand(params);
+  const loaded = loadConfig(params.cwd, params);
+  const roles = declaredRoles(loaded, params.roles);
+  const { runDir, runFile } = readRunStatus(loaded, params.runId);
   const roundObj = runFile.rounds.find((r) => r.round === params.round);
   if (!roundObj) {
     throw new CliError(`Round "${params.round}" not found in run ${params.runId}.`, 2);
@@ -284,6 +279,7 @@ export function runResumeCommand(params: {
     phase: "exec",
     driver: roundObj.browserDriver,
     action: "resume",
+    roles,
     ok: true,
     durationMs: 0,
     retry: false,
@@ -415,6 +411,9 @@ export function runResumeCommand(params: {
   return {
     runId: runFile.runId,
     round: params.round,
+    warning: runConflictWarning(loaded, {
+      current: { runDir, runId: runFile.runId, round: params.round, steps }, driver: roundObj.browserDriver,
+    }),
     reopened,
     segmentIndex: pace?.segmentIndex ?? 1,
     targetMin,
@@ -497,6 +496,7 @@ export function runMetricsCommand(params: {
 }
 
 export function runLogStepCommand(params: StepContext & {
+  roles?: string[];
   event?: string;
   operationId?: string;
   cwd: string;
@@ -578,6 +578,9 @@ export function runLogStepCommand(params: StepContext & {
   if (context && params.activity && params.category && params.category !== fallback) {
     throw new CliError("Activity category must match --action", 2);
   }
+  const starting = params.activity && params.action === "start";
+  if (params.roles && !starting) throw new CliError("--roles requires --activity --action start", 2);
+  const roles = declaredRoles(loaded, params.roles);
   const dbEvent = params.activity && params.action.startsWith("db-");
   if (dbEvent) {
     const current = dbRecovery(readStepLog(runDir, params.round));
@@ -600,6 +603,7 @@ export function runLogStepCommand(params: StepContext & {
 
   const logged = appendStepLog(runDir, {
     ts: new Date(now).toISOString(),
+    roles,
     ...context,
     ...(event ? { event, operationId: params.operationId } : {}),
     ...(params.activity ? { kind: "cmd" as const } : {}),
@@ -612,7 +616,10 @@ export function runLogStepCommand(params: StepContext & {
     retry: Boolean(params.retry),
     ...(mergedNote ? { note: mergedNote } : {}),
   });
-  const warning = shortActivity(logged.entry)
+  const warning = starting ? runConflictWarning(loaded, {
+    current: { runDir, runId: runFile.runId, round: params.round, steps: readStepLog(runDir, params.round) },
+    driver: logged.entry.driver,
+  }) : shortActivity(logged.entry)
     ? "Activity under 1s. Check begin/end bracket the actual work, including MCP calls. Never backfill estimates."
     : undefined;
   return { ...logged, warning, overlap, dbRecovery: dbEvent ? dbRecovery(readStepLog(runDir, params.round)) : undefined };

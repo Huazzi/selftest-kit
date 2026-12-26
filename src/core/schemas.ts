@@ -23,6 +23,8 @@ export const ViewportSizeSchema = z
   .regex(/^\d+x\d+$/, "viewport_size must match <width>x<height>, e.g. 1280x800");
 
 export const RoleConfigSchema = z.object({
+  account_alias: z.string().trim().min(1).optional(),
+  data_scopes: z.array(z.string().trim().min(1)).optional(),
   state_file: z.string().min(1).optional(),
   ego_profile_id: z.string().optional(),
   verify_url: z.string().optional(),
@@ -181,6 +183,7 @@ export const StepLogEntrySchema = z.object({
   round: z.string().regex(/^R[1-9]\d*$/),
   phase: StepPhaseSchema,
   kind: StepKindSchema.optional(),
+  roles: z.array(z.string().min(1)).optional(),
   worker: z.string().optional(),
   group: z.string().optional(),
   case: z.string().optional(),

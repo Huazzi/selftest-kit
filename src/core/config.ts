@@ -12,6 +12,19 @@ export interface LoadedConfig {
   repoRoot: string;
 }
 
+export function deriveEnvLabel(envCfg: LoadedConfig["config"]["env"]): string {
+  const candidate =
+    envCfg.frontend_base_url || envCfg.api_base_url || envCfg.health_check_url;
+  if (candidate) {
+    try {
+      return new URL(candidate).host;
+    } catch {
+      return candidate;
+    }
+  }
+  return "local";
+}
+
 export function resolvePathFromRepo(repoRoot: string, rawPath: string): string {
   return isAbsolute(rawPath) ? rawPath : resolve(repoRoot, rawPath);
 }

@@ -11,6 +11,7 @@ import {
   resolveTargetRepos,
 } from "../core/config.js";
 import { type BrowserDriver, BrowserDriverSchema } from "../core/schemas.js";
+import { runConflictWarning } from "../core/run-conflicts.js";
 import { ensureDir } from "../utils/fs.js";
 import { CliError } from "../utils/output.js";
 
@@ -240,6 +241,7 @@ export async function runPreflight(params: {
   workspaceRoot?: string;
   capabilities: string[];
   roles?: string[];
+  runId?: string;
   driverOverride?: string;
   egoProfileOverride?: string;
   allowHeadedMismatch?: boolean;
@@ -751,6 +753,10 @@ export async function runPreflight(params: {
       stale: items.filter(a=>a.meta.status==="stale").length };
     checks.push({name:"assets", ok:true, detail: assets.total+" total, "+assets.verified+" verified, "+assets.stale+" stale"});
   }
+  const conflict = runConflictWarning(loaded, {
+    roles: params.roles, driver, profile: params.egoProfileOverride, excludeRunId: params.runId,
+  });
+  if (conflict) checks.push({ name: "workspace.run_conflict", ok: true, warning: true, detail: conflict });
   const ok = checks.every((c) => c.ok);
   return {
     ok,
