@@ -325,6 +325,14 @@ export interface EvidenceVerifyReport {
   warnings: string[];
 }
 
+interface AssertionEvidenceAction {
+  caseId: string;
+  assertionId?: string;
+  text: string;
+  reason: string;
+  next: string;
+}
+
 export interface StructuredDefectItem {
   id: string;
   title: string;
@@ -428,6 +436,10 @@ export interface RunDetailResponse extends RoundSummary {
   externalResources: { filePath: string; data: Record<string, unknown> } | null;
   roundAttachments: RoundAttachmentItem[];
   evidenceVerify: EvidenceVerifyReport | null;
+  assertionCoverage?: {
+    supplements: AssertionEvidenceAction[];
+    reviews: AssertionEvidenceAction[];
+  };
   evidenceFiles: EvidenceFileItem[];
   cleanupFileName: string;
   cleanupSql: string | null;

@@ -1,26 +1,50 @@
 <template>
   <div class="stack-gap">
     <!-- Top Recursive Evidence Verify Bar -->
-    <div v-if="detail.evidenceVerify" class="panel verify-bar">
-      <div class="verify-left">
+    <div v-if="detail.evidenceVerify || actionGroups.length" class="panel verify-bar">
+      <div v-if="detail.evidenceVerify" class="verify-left">
         <span
           class="badge"
           :class="detail.evidenceVerify.ok ? 'pass' : 'fail'"
         >
-          递归证据核查 {{ detail.evidenceVerify.ok ? "通过" : "发现异常" }}
+          文件与脱敏检查 {{ detail.evidenceVerify.ok ? "通过" : "发现异常" }}
         </span>
         <span class="mono verify-stat">
           链接 {{ detail.evidenceVerify.validLinks.length }}/{{ detail.evidenceVerify.totalLocalLinks }} 有效
           · 缺失 {{ detail.evidenceVerify.missingLinks.length }}
           · 空文件 {{ detail.evidenceVerify.emptyFiles.length }}
           · 越界 {{ detail.evidenceVerify.escapedPaths.length }}
-          · 脱敏扫描 {{ detail.evidenceVerify.sanitize.scannedFiles }} 文件（{{ detail.evidenceVerify.sanitize.clean ? "无泄露" : "有告警" }}）
+          · 脱敏扫描 {{ detail.evidenceVerify.sanitize.scannedFiles }} 文件（{{ detail.evidenceVerify.sanitize.clean ? "无告警" : "有告警" }}）
         </span>
       </div>
+      <span v-else class="field-hint">报告尚未生成，文件与脱敏检查待执行。</span>
       <button type="button" class="btn btn-sm" @click="emit('reload')">
         重新核查
       </button>
     </div>
+
+    <section v-for="group in actionGroups" :key="group.label" class="panel section-card">
+      <div class="section-head">
+        <h2>断言材料 · {{ group.label }}（{{ group.items.length }} 项）</h2>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table action-table">
+          <thead>
+            <tr><th>场景 / 断言</th><th>验证内容</th><th>原因</th><th>下一步</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="(item, index) in group.items" :key="index">
+              <td class="mono">
+                {{ item.caseId }}<span v-if="item.assertionId"> / {{ item.assertionId }}</span>
+              </td>
+              <td>{{ item.text }}</td>
+              <td>{{ item.reason }}</td>
+              <td>{{ item.next }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
 
     <!-- Mode Switcher: Visual Dual-Viewport Comparison vs All/Core Evidence Files -->
     <div class="center-mode-bar">
@@ -295,6 +319,14 @@ const evCatFilter = ref<string>("all");
 const casePrefixFilter = ref<string>("all");
 const evSearchQuery = ref("");
 
+const actionGroups = computed(() => {
+  const coverage = props.detail.assertionCoverage;
+  return [
+    { label: "待补证", items: coverage?.supplements ?? [] },
+    { label: "待核对契约", items: coverage?.reviews ?? [] },
+  ].filter((group) => group.items.length);
+});
+
 const referencedCount = computed(
   () => props.detail.evidenceFiles.filter((f) => f.referenced).length,
 );
@@ -460,6 +492,14 @@ function formatBytes(n: number): string {
 .verify-stat {
   font-size: 12px;
   color: var(--ink-secondary);
+}
+
+.action-table td {
+  overflow-wrap: anywhere;
+}
+
+.action-table td:first-child {
+  white-space: nowrap;
 }
 
 .center-mode-bar {
