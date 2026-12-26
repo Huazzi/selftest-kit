@@ -112,10 +112,7 @@ function extractDefinedReqs(markdown: string): string[] {
   return Array.from(reqs).sort();
 }
 
-function findCaseTable(markdown: string): {
-  headers: string[];
-  rows: string[][];
-} | null {
+function findCaseTable(markdown: string) {
   const lines = markdown.split(/\r?\n/);
   for (let i = 0; i < lines.length - 2; i += 1) {
     const line = lines[i]!.trim();
@@ -128,13 +125,15 @@ function findCaseTable(markdown: string): {
     const hasSourceCol = headers.some((h) => /预期来源|依据/.test(h));
     if (!hasCaseCol || !hasSourceCol) continue;
 
-    const rows: string[][] = [];
+    const caseColIdx = Math.max(0, headers.findIndex((h) => /用例|编号/.test(h)));
+    const rows = [];
     for (let r = i + 2; r < lines.length; r += 1) {
       const rowLine = lines[r]!.trim();
       if (!rowLine.startsWith("|")) break;
       const cells = splitMarkdownRow(rowLine);
       if (cells.length > 0 && cells.some((c) => c.length > 0)) {
-        rows.push(cells);
+        const caseId = (cells[caseColIdx] ?? "").replace(/\*\*/g, "").trim();
+        rows.push({ cells, line: r + 1, caseId, shortId: caseId.split(/\s+/)[0]! });
       }
     }
     return { headers, rows };
@@ -272,10 +271,20 @@ export function lintCharterMarkdown(
   }
 
   const { headers, rows } = caseTable;
-  const caseColIdx = Math.max(
-    0,
-    headers.findIndex((h) => /用例|编号/.test(h)),
-  );
+  // Check the whole table before assigning any ID to a scope, REQ or title.
+  const firstLines = new Map<string, number>();
+  const duplicates = new Set<string>();
+  for (const { shortId, line } of rows) {
+    if (!shortId) continue;
+    const first = firstLines.get(shortId);
+    if (first === undefined) {
+      firstLines.set(shortId, line);
+    } else {
+      duplicates.add(shortId);
+      errors.push({ code: "INVALID_PLAN", severity: "error", caseId: shortId,
+        message: `用例编号 ${shortId} 重复，见 charter.md 第 ${first} 行和第 ${line} 行。请为每个场景分配唯一编号。` });
+    }
+  }
   const titleColIdx = headers.findIndex((h) => /场景|名称|步骤|要点|标题/.test(h));
   const reqColIdx = headers.findIndex((h) => /需求点|对应\s*PRD|REQ/i.test(h));
   const dimColIdx = headers.findIndex((h) => /维度|标签/.test(h));
@@ -311,14 +320,15 @@ export function lintCharterMarkdown(
       message: "旧清单未区分执行组和本轮安排，引用需求不代表本轮能验证。" });
   }
 
-  for (const cells of rows) {
-    const caseId = (cells[caseColIdx] ?? "").replace(/\*\*/g, "").trim();
+  for (const { cells, caseId, shortId } of rows) {
     if (!caseId) continue;
+    const duplicate = duplicates.has(shortId);
 
     const title =
       titleColIdx >= 0 ? (cells[titleColIdx] ?? "").trim() : caseId;
     const sourceRaw =
       sourceColIdx >= 0 ? (cells[sourceColIdx] ?? "").replace(/\*\*/g, "").trim() : "";
+    const scope = cells[scopeIndex]?.trim();
 
     // 1. Expectation source must not be empty
     if (!sourceRaw || /^[-—–/\\]+$|^无$|^N\/A$/i.test(sourceRaw)) {
@@ -339,7 +349,7 @@ export function lintCharterMarkdown(
         });
       }
 
-      if (/待确认/.test(sourceRaw)) {
+      if (scope === "待确认" || /待确认/.test(sourceRaw)) {
         pendingConfirmCases.push({ caseId, title });
       }
     }
@@ -350,11 +360,8 @@ export function lintCharterMarkdown(
       sourceRaw,
     ].join(" ");
     const reqMatches = reqScanText.match(/\bREQ-\d+\b/gi) ?? [];
-    const shortId = caseId.split(/\s+/)[0]!;
-    caseReqs[shortId] = [...new Set(reqMatches.map(r => r.toUpperCase()).filter(r => definedReqSet.has(r)))];
-    const scope = cells[scopeIndex]?.trim();
+    const rowReqs = [...new Set(reqMatches.map(r => r.toUpperCase()).filter(r => definedReqSet.has(r)))];
     const group = cells[groupIndex]?.trim();
-    const rowReqs = caseReqs[shortId] ?? [];
     const dimText =
       dimColIdx >= 0 ? (cells[dimColIdx] ?? "").toUpperCase() : caseId.toUpperCase();
     const hasConsDim = /\bCONS\b/.test(dimText);
@@ -369,7 +376,7 @@ export function lintCharterMarkdown(
           (/待确认/.test(sourceRaw) && scope !== "待确认")) {
         errors.push({ code: "INVALID_PLAN", severity: "error", caseId,
           message: `${caseId} 请填写执行组、安排（核心/条件/暂缓/待确认）及前提或暂缓原因，口径未定不能列为可执行。` });
-      } else {
+      } else if (!duplicate) {
         allCases.push({
           id: shortId,
           group: group!,
@@ -381,9 +388,6 @@ export function lintCharterMarkdown(
         });
         if (scope === "核心") {
           coreGroups.add(group!);
-          if (coreCases.some(c => c.id === shortId)) {
-            errors.push({ code: "INVALID_PLAN", severity: "error", caseId, message: `核心用例编号重复：${shortId}` });
-          }
           if ((dataIndex >= 0 && !valid(data)) || (independentIndex >= 0 && !valid(independentCheck))) {
             errors.push({ code: "INVALID_PLAN", severity: "error", caseId,
               message: `${shortId} 请说明数据安排与可独立验证的断言。必须新建时可写“无，需本轮写入”。` });
@@ -425,7 +429,7 @@ export function lintCharterMarkdown(
           reqId,
           message: `用例 ${caseId} 引用了未在需求点列表中定义的 ${reqId}。`,
         });
-      } else {
+      } else if (!duplicate) {
         coveredReqSet.add(reqId);
       }
     }
@@ -438,6 +442,8 @@ export function lintCharterMarkdown(
         rowDims.push(d);
       }
     }
+    if (duplicate) continue;
+    caseReqs[shortId] = rowReqs;
     caseMeta[shortId] = {
       title,
       dimensions: rowDims,
@@ -473,7 +479,7 @@ export function lintCharterMarkdown(
       warnings.push({
         code: "CORE_SCOPE_OVER_BUDGET",
         severity: "warning",
-        message: `核心范围偏大（当前 ${coreGroups.size} 组 / ${coreCasesCount} 条核心用例，目标 ${targetMin} 分钟建议 ≤ ${maxGroups} 组且 ≤ ${maxCases} 条）。请合并同类只读入口，将非主链路移入「条件」或「暂缓」，避免执行超时。`,
+        message: `核心范围偏大（当前 ${coreGroups.size} 组 / ${coreCasesCount} 条核心用例，目标 ${targetMin} 分钟建议 ≤ ${maxGroups} 组且 ≤ ${maxCases} 条）。请复用同一路径的操作和材料，保留必测范围，必要时分段续测。`,
       });
     }
     if (estimatedCoreMin !== undefined) {
@@ -481,7 +487,7 @@ export function lintCharterMarkdown(
         warnings.push({
           code: "CORE_BUDGET_EXCEEDS_EXEC_WINDOW",
           severity: "warning",
-          message: `核心组估时合计 ${estimatedCoreMin} 分钟，已超过目标 ${targetMin} 分钟的 85% 执行窗（${execWindowMin} 分钟），将挤压收尾对账或导致超时。请削减核心次要项或放宽目标时长。`,
+          message: `核心组估时合计 ${estimatedCoreMin} 分钟，已超过目标 ${targetMin} 分钟的 85% 执行窗（${execWindowMin} 分钟），将挤压收尾对账或导致超时。请分段续测或与用户确认延长目标时间。`,
         });
       } else if (estimatedCoreMin === execWindowMin && conditionalGroups.size > 0) {
         warnings.push({

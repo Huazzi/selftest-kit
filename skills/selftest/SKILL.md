@@ -21,7 +21,7 @@ description: Use when a developer asks to run pre-QA local self-testing on a req
 5. **数据库只读 + 写操作必登记**：只读查询测试库；所有通过 UI 或接口触发的写操作，名称/备注类字段尽量带上 `runId`，并在写入成功后**立即**调用 `selftest record add` 登记实际记录 ID（含通过 DBHub 顺外键查到的子表/级联记录）；不在登记范围内的记录严禁改删。
 6. **证据优先 + 脱敏**。关键断言执行前用 `run case --require-evidence` 声明材料，按[阶段 3](stages/03-ui.md)绑定到具体断言。每条“通过/失败”结论必须附语义化命名的相对证据链接（禁用 `[1][2]`）。禁止输出账号密码/Token/Cookie。交付前必跑 `selftest evidence verify --run <runId> --round <R1> --require-actions --json`，核查本轮提测建议、断言材料、报告及明细引用的证据和文本脱敏。分别汇报核证状态 `ok` 与提测建议 `decision`。主观页面布局/观感只记为「探索发现」，不计入通过/失败。
 7. **不可跳过两道人工闸门**：
-   - **闸门 1（阶段 1 完成后）**。通过 `selftest charter lint` 后按阶段 1 展示清单版本、拟写入范围、未覆盖需求点、`needs_review` 和「待确认」项并**暂停**。收到修改意见就重新预览。确认本版后再执行。
+   - **闸门 1（阶段 1 完成后）**。通过 `selftest charter lint` 后展示清单版本、核心问题、主要探索方向、外部依赖和拟写入范围并**暂停**。突出影响必测范围的遗漏、`needs_review` 和「待确认」项。先澄清必要口径或由用户明确缩小范围，修改后重新校验和预览。确认本版后再执行。
    - **闸门 2（阶段 4 完成后）**。输出产品视角主报告 `report-R<n>.md`（重路径附 `details-R<n>.md`）、核证版本与 `cleanup-R<n>.sql` 并**暂停**，等待研发审报告。清理被阻断时禁止执行 SQL，须逐项核对后重新生成。
    - `selftest run review --run <id> --round R1 --json` 可只读核对两个版本。禁止自行确认、套用旧版或替用户编写意见。工作台会话由用户点击相应按钮，Agent 不代填。
 
