@@ -112,7 +112,7 @@ selftest init --blackbox
 
 默认从确认清单到核证交付，小需求目标 15 分钟，跨角色或多状态需求目标 30 分钟，尽量不超过 50 分钟。预检、规划、人工确认时间另外报告。目标是计划值，CLI 提示进度，不强杀在途写入。指定全量时仍按指定范围执行。
 
-- 清单保留全部 REQ。新增「数据安排」和「可独立验证」两列。状态变化需要受控前后态时直接新建并登记，查看类断言可复用已核实的已有样例。没有造数上限。旧表仍可读取。
+- 清单保留全部 REQ。场景编号在各组间必须唯一，重号会提示两处行号。主流程和用户点名必测的项目列为核心，缺少样本时保留在核心并说明依赖。必要口径须在闸门 1 澄清或由用户明确缩小范围。状态变化需要受控前后态时按授权新建并登记，查看类断言可复用已核实的样例。旧表仍可读取。
 - 确认后执行一次 `selftest run log-step --run <id> --round R1 --activity --action start --target-min 30`，恢复时沿用原起点。用 `selftest run pace --run <id> --round R1 --json` 查看预算。有效时间到 50% 聚焦核心，80% 核对缺口并收尾。
 - 墙钟时长 `rawElapsedSec` 扣除重叠去重后的 `externalWaitSec`（等待人工/外部支持）得到有效执行时间 `elapsedSec`；`run metrics --from-log` 统计各阶段命令耗时与 `timeline` 日志覆盖。
 - [DBHub 恢复](skills/selftest/stages/02-api-db.md)使用 `run log-step --activity` 记录 db-down、db-probe、db-ready。Agent 在指定测试源限次复验并对账，CLI 持续显示下一步，不重发业务写入。
@@ -158,6 +158,21 @@ selftest run case --run "$RUN_ID" --round R1 --id SC-08 --check '@A02=pass' \
 每个 `--require-evidence` 设置一条断言的完整要求，逗号表示同时满足。用 `--rename-check '@A01=新的表述'` 润色，语义改变时另建断言。同次命令的全部 `--evidence` 只绑定到显式列出的 `--check`。材料不同时分开录入，补证时带齐这条断言的当前材料，旧文件保留在场景索引。改判为通过或失败也要明确提供证据。旧断言无编号时保留场景证据并标注“未精确绑定”。
 
 `run case` 的 `item` 保留原始录入，保存后的 `effectiveStatus` 展示核查结果。通过 `run pace`、`run resume` 或 `evidence verify` 的 `--json` 查看 `assertionCoverage`。其中 `observations` 记录逐项观察，`supplements` 只列缺少的材料，`reviews` 列出契约、字段或请求归属疑点。缺正文时先按请求编号找原始证据，禁止自动重放写操作。详见 [P1b.4 核查规则](dev-plan/p1b-4-assertion-evidence.md)。
+
+### 断言级阻塞归因
+
+同一场景共用前置时只填一次 `--reason` 和 `--next`。独立分支用 `--for-check @A02` 指定已有断言。下面两次录入分别说明已有缺陷阻断详情，以及另一分支缺少账号。
+
+```sh
+selftest run case --run "$RUN_ID" --round R1 --id SC-07 \
+  --check '@A02=blocked' --for-check @A02 --blocked-by BUG-01
+selftest run case --run "$RUN_ID" --round R1 --id SC-07 \
+  --check '@A03=blocked' --for-check @A03 --reason '缺教师账号' --next '补齐账号后核对筛选'
+```
+
+同一命令只用一种归因，后续可替换。指定 `--for-check` 时至多附带一个匹配的 `--check`，普通批量录入不受影响。缺陷必须是本轮仍活动的结构化记录。
+
+[P1b.6](dev-plan/p1b-6-result-simplification.md) 正在分批实施。当前已支持录入分支归因，报告、核证与外发仍沿用旧版。现阶段交付时请保留旧版要求的场景级四列跟进，断言级记录暂不替代该表。
 
 ### 提测建议与报告核证
 

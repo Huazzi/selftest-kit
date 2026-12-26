@@ -77,11 +77,22 @@ export const EvidenceRequirements = z.array(z.string().refine(validRequirement))
   !rules.some(rule => /^(role|request|action|path):/.test(rule)) ||
     rules.some(rule => /^(http$|json:|array:)/.test(rule)));
 
+export const CaseFollowUpSchema = z.object({
+  reason: z.string().min(1),
+  owner: z.string().min(1).optional(),
+  next: z.string().min(1),
+  done: z.string().min(1).optional(),
+});
+
+export type CaseFollowUp = z.infer<typeof CaseFollowUpSchema>;
+
 export const CaseAssertionSchema = z.object({
   id: z.string().regex(/^A\d+$/).optional(),
   requirements: EvidenceRequirements.optional(),
   text: z.string().min(1),
   status: z.enum(CASE_ASSERTION_STATUSES).default("pending"),
+  followUp: CaseFollowUpSchema.optional(),
+  blockedBy: z.string().min(1).optional(),
   reqs: z.array(z.string()).optional(),
   bindingHistory: z.array(z.object({
     at: z.string(), reason: z.string().min(1), before: z.array(z.string()), after: z.array(z.string()),
@@ -213,13 +224,6 @@ export function deriveCaseReqsFromChecks(checks: CaseAssertion[]): {
     hasReqBindings: byReq.size > 0,
   };
 }
-
-export const CaseFollowUpSchema = z.object({
-  reason: z.string().min(1),
-  owner: z.string().min(1),
-  next: z.string().min(1),
-  done: z.string().min(1),
-});
 
 export const StoredCaseResultSchema = z.object({
   id: z.string().min(1),
@@ -355,6 +359,8 @@ export function loadCaseResultsFile(
                   requirements: c.requirements,
                   text: String(c.text).trim(),
                   status: normalizeAssertionStatus(String(c.status ?? "pending")),
+                  ...(c.followUp !== undefined ? { followUp: c.followUp } : {}),
+                  ...(c.blockedBy !== undefined ? { blockedBy: c.blockedBy } : {}),
                   ...(Array.isArray(c.reqs) ? { reqs: c.reqs.map(String) } : {}),
                   ...(Array.isArray(c.bindingHistory) ? { bindingHistory: c.bindingHistory } : {}),
                   ...(Array.isArray(c.evidence) ? { evidence: c.evidence } : {}),

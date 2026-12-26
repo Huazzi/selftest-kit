@@ -92,6 +92,10 @@ export const StoredDefectSchema = z.object({
 });
 export type StoredDefect = z.infer<typeof StoredDefectSchema>;
 
+export function isActiveDefect(defect: StoredDefect): boolean {
+  return defect.status === "open" || defect.status === "reopened" || defect.status === "not_retested";
+}
+
 export const DefectsFileSchema = z.object({
   schema: z.literal(1).default(1),
   round: z.string().min(1),
@@ -507,12 +511,18 @@ export function resolveRoundDefects(params: {
   runDir: string;
   round: string;
   reportMarkdown?: string | null;
+  policy?: "strict-v1" | "strict-v2";
 }): {
   source: "defects-json" | "report-md-legacy" | "none";
   defects: StoredDefect[];
+  conflict?: string;
 } {
   const structured = loadDefectsFile(params.runDir, params.round);
-  if (structured && structured.defects.length > 0) {
+  if (structured && params.policy === "strict-v2" && structured.round !== params.round) {
+    return { source: "defects-json", defects: [], conflict: "缺陷清单与当前轮次不符，请复核" };
+  }
+  // An explicitly empty ledger supersedes the cards in a previous render.
+  if (structured && (structured.defects.length > 0 || params.policy === "strict-v2")) {
     return { source: "defects-json", defects: structured.defects };
   }
 

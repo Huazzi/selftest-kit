@@ -882,6 +882,8 @@ export function buildProgram(): Command {
     .option("--source <source>", "Independent expectation source (e.g. PRD §2.1 | EXP-xxx | 待确认)")
     .option("--plan <assertions>", "Semicolon-separated assertion checklist to initialize/append as pending (e.g. '来源范围;去重;再次发布')")
     .option("--check <expr>", "Update/add an assertion result ('断言=pass|fail|pending|blocked' or 'pass:断言'; repeatable)", collectOption, [])
+    .option("--for-check <@id>", "Target one existing assertion (e.g. @A02). With --check use only one matching result", collectOption, [])
+    .option("--blocked-by <id>", "Link a blocked --for-check target to an active defect in this round instead of --reason and --next", collectOption, [])
     .option("--require-evidence <selector=list>", "E.g. '@A01=array:data.list,role:student,page:after@student'. Rules: http, json:path, array:path, page[:label[@role]], db:label. Response constraints: role:name, path:/tasks/42, request:id, action:id", collectOption, [])
     .option("--rename-check <@id=text>", "Reword an assertion without changing its ID, requirements or bindings")
     .option("--bind <text=REQs>", "Bind exact assertions (repeatable). Preview with --dry-run, save, then run --check separately", collectOption, [])
@@ -895,12 +897,15 @@ export function buildProgram(): Command {
     .option("--partial-reqs <list>", "Comma/ideographic-comma separated partially evidenced REQ IDs")
     .option("--summary <text>", "Verified assertions and remaining gaps summary")
     .option("--evidence <label=path>", "Semantic evidence link (repeatable; e.g. '上传截图=evidence/R1/SC-01.png')", collectOption, [])
-    .option("--reason <text>", "Follow-up gap reason. Supply --reason, --owner, --next, --done together")
-    .option("--owner <text>", "Follow-up suggested owner (for unfinished cases)")
-    .option("--next <text>", "Follow-up next action (for unfinished cases)")
-    .option("--done <text>", "Follow-up acceptance criteria (for unfinished cases)")
+    .option("--reason <text>", "Follow-up gap reason. Supply --reason and --next together")
+    .option("--owner <text>", "Optional follow-up owner")
+    .option("--next <text>", "Follow-up next action. Requires --reason")
+    .option("--done <text>", "Optional follow-up acceptance criteria")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
+      if (opts.forCheck.length > 1 || opts.blockedBy.length > 1) {
+        throw new CliError("Use --for-check and --blocked-by at most once each.", 2);
+      }
       const res = runRecordCaseCommand({
         cwd: g.cwd,
         configPath: g.configPath,
@@ -915,6 +920,8 @@ export function buildProgram(): Command {
         source: opts.source,
         plan: opts.plan,
         checks: opts.check,
+        forCheck: opts.forCheck[0],
+        blockedBy: opts.blockedBy[0],
         requirements: opts.requireEvidence,
         renameCheck: opts.renameCheck,
         reqs: opts.req,
@@ -941,7 +948,8 @@ export function buildProgram(): Command {
             ...(r.assertionCoverage?.supplements.filter(a => a.caseId === r.item.id).map(a => "  [待补证] " + describeEvidenceAction(a)) ?? []),
             ...(r.assertionCoverage?.reviews.filter(a => a.caseId === r.item.id).map(a => "  [待复核] " + describeEvidenceAction(a)) ?? []),
             ...r.changes.map(c=>"  "+(c.id ? "@"+c.id+" " : "")+c.text+": "+c.before.join(",")+" -> "+c.after.join(",")+" ("+c.to+")"+
-              (c.requirements ? " ["+c.requirements.join(", ")+"]" : "")),
+              (c.requirements ? " ["+c.requirements.join(", ")+"]" : "") +
+              (c.blockedBy ? " 受阻于 " + c.blockedBy : c.followUp ? " " + c.followUp.reason + " → " + c.followUp.next : "")),
             ...(r.rederivedReqs.length ? ["  Recalculated: " + r.rederivedReqs.join(", ")] : []),
             ...(r.assertionCoverage
               ? [

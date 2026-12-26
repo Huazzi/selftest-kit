@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
   caseResultsFilePath, StoredCaseResultSchema,
   type CaseAssertion,
+  type CaseFollowUp,
   deriveCaseReqsFromChecks,
   deriveCaseStatusFromChecks,
   EvidenceRequirements,
@@ -21,6 +22,8 @@ import { renderStatusBlock, syncReportStatusBlock } from "../core/report-status.
 import { deliveryMarker } from "../core/round-revision.js";
 import { decideRound, renderDecision, reportRecommendation } from "../core/round-decision.js";
 import {
+  isActiveDefect,
+  loadDefectsFile,
   resolveRoundDefects,
   renderDefectsForReport,
 } from "../core/defect-store.js";
@@ -63,6 +66,8 @@ export function runRecordCaseCommand(params: {
   source?: string;
   plan?: string;
   checks?: string[];
+  forCheck?: string;
+  blockedBy?: string;
   requirements?: string[];
   renameCheck?: string;
   reqs?: string;
@@ -107,20 +112,19 @@ export function runRecordCaseCommand(params: {
     );
   }
 
-  const hasAnyFollowUp = Boolean(
-    params.reason || params.owner || params.next || params.done,
-  );
-  if (
-    hasAnyFollowUp &&
-    (!params.reason?.trim() ||
-      !params.owner?.trim() ||
-      !params.next?.trim() ||
-      !params.done?.trim())
-  ) {
-    throw new CliError(
-      "Follow-up action requires all 4 fields: --reason, --owner, --next, and --done.",
-      2,
-    );
+  let followUp: CaseFollowUp | undefined;
+  if ([params.reason, params.owner, params.next, params.done].some(v => v !== undefined)) {
+    const reason = params.reason?.trim();
+    const next = params.next?.trim();
+    if (!reason || !next || params.owner?.trim() === "" || params.done?.trim() === "") {
+      throw new CliError("Follow-up requires --reason and --next. Optional --owner and --done must be nonempty.", 2);
+    }
+    followUp = {
+      reason,
+      ...(params.owner ? { owner: params.owner.trim() } : {}),
+      next,
+      ...(params.done ? { done: params.done.trim() } : {}),
+    };
   }
 
   const newEvidence = parseEvidenceSpecs(params.evidence ?? [], params.round, runDir);
@@ -153,6 +157,14 @@ export function runRecordCaseCommand(params: {
   function original(check: CaseAssertion) {
     return existing?.checks?.find(c => c.id ? c.id === check.id : c.text === check.text);
   }
+  if (params.blockedBy !== undefined && (params.forCheck === undefined || followUp)) {
+    throw new CliError("--blocked-by requires --for-check and cannot be used with --reason / --next.", 2);
+  }
+  const selector = params.forCheck?.trim();
+  if (selector !== undefined && !/^@A\d+$/i.test(selector)) {
+    throw new CliError("Expected one stable assertion ID for --for-check (e.g. @A01).", 2);
+  }
+  const target = selector ? findCheck(selector) : undefined;
   if (params.renameCheck !== undefined) {
     const match = /^(@A\d+)=(.+)$/i.exec(params.renameCheck.trim());
     const text = match?.[2]?.trim();
@@ -235,11 +247,16 @@ export function runRecordCaseCommand(params: {
     for (const rawCheck of params.checks) {
       const parsed = parseCheckSpec(rawCheck);
       const found = findCheck(parsed.text);
+      if (target && (params.checks.length !== 1 || found !== target)) {
+        throw new CliError("--for-check can only accompany a single --check for the same assertion.", 2);
+      }
       if (found) {
         found.id ??= newAssertionId();
         const newDecision = found.status !== parsed.status && (parsed.status === "pass" || parsed.status === "fail");
         const blockerChanged = (found.status === "blocked") !== (parsed.status === "blocked");
         found.status = parsed.status;
+        if (found.status === "pass" || found.status === "fail") delete found.followUp;
+        if (found.status !== "blocked") delete found.blockedBy;
         if (boundReqs && boundReqs.length > 0) {
           found.reqs = [...new Set([...(found.reqs ?? []), ...boundReqs])];
         }
@@ -258,6 +275,27 @@ export function runRecordCaseCommand(params: {
       }
     }
   }
+
+  if (target && params.blockedBy !== undefined) {
+    if (target.status !== "blocked") throw new CliError("--blocked-by requires a blocked assertion.", 2);
+    const id = params.blockedBy.trim().toUpperCase();
+    const file = loadDefectsFile(runDir, params.round);
+    const matches = file?.defects.filter(d => d.id.toUpperCase() === id);
+    if (file?.round !== params.round || !matches?.[0] || !matches.every(isActiveDefect)) {
+      throw new CliError("--blocked-by requires an active defect in this round. Check " + id, 2);
+    }
+    target.blockedBy = matches[0].id;
+    delete target.followUp;
+  } else if (target && followUp) {
+    if (target.status === "pass" || target.status === "fail") {
+      throw new CliError("--for-check follow-ups require a pending or blocked assertion.", 2);
+    }
+    target.followUp = followUp;
+    delete target.blockedBy;
+  }
+  const usesSharedReason = !mergedChecks?.length || mergedChecks.some(c =>
+    (c.status === "pending" || c.status === "blocked") && !c.followUp && !c.blockedBy);
+  const caseFollowUp = target ? existing?.followUp : followUp ?? existing?.followUp;
 
   const configured = new Set<CaseAssertion>();
   for (const spec of params.requirements ?? []) {
@@ -373,27 +411,18 @@ export function runRecordCaseCommand(params: {
         ? params.summary.trim()
         : (existing?.actualAndGaps ?? ""),
     evidence: finalEvidence,
-    ...(hasAnyFollowUp
-      ? {
-          followUp: {
-            reason: params.reason!.trim(),
-            owner: params.owner!.trim(),
-            next: params.next!.trim(),
-            done: params.done!.trim(),
-          },
-        }
-      : existing?.followUp
-        ? { followUp: existing.followUp }
-        : {}),
+    ...(usesSharedReason && caseFollowUp ? { followUp: caseFollowUp } : {}),
   };
 
-  const changes = (mergedChecks??[]).flatMap(c=>{
+  const changes = (mergedChecks ?? []).flatMap(c => {
     const old = original(c);
-    const before = old?.reqs??[], after = c.reqs??[];
-    return old?.status===c.status && old.text === c.text && old.id === c.id &&
+    const before = old?.reqs ?? [], after = c.reqs ?? [];
+    return old?.status === c.status && old.text === c.text && old.id === c.id &&
+      old.blockedBy === c.blockedBy && JSON.stringify(old.followUp) === JSON.stringify(c.followUp) &&
       JSON.stringify(old.requirements) === JSON.stringify(c.requirements) &&
-      JSON.stringify(before)===JSON.stringify(after) ? [] :
-      [{id:c.id,text:c.text,requirements:c.requirements,before,after,from:old?.status,to:c.status}];
+      JSON.stringify(before) === JSON.stringify(after) ? [] :
+      [{ id: c.id, text: c.text, requirements: c.requirements, before, after, from: old?.status, to: c.status,
+        blockedBy: c.blockedBy, followUp: c.followUp }];
   });
   StoredCaseResultSchema.parse({...item,updatedAt:new Date().toISOString()});
   const saved = params.dryRun ? {filePath:caseResultsFilePath(runDir,params.round),replaced:!!existing,file:existingFile}
@@ -752,9 +781,9 @@ export function reportRenderCommand(params: {
       rawFollowUpRows.push([
         c.id,
         c.followUp.reason,
-        c.followUp.owner,
+        c.followUp.owner ?? "—",
         c.followUp.next,
-        c.followUp.done,
+        c.followUp.done ?? "—",
       ]);
     } else if (openChecks.length > 0) {
       const names = openChecks.map((x) => x.text).join("、");

@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
+import { CaseFollowUpSchema, type CaseFollowUp } from "../core/case-store.js";
 
 export type NormalizedCaseStatus =
   | "pass"
@@ -27,6 +28,8 @@ export interface CoverageAssertionItem {
   reqs?: string[];
   evidence?: EvidenceLinkRef[];
   note?: string;
+  followUp?: CaseFollowUp;
+  blockedBy?: string;
 }
 
 export interface CoverageMatrixRow {
@@ -40,6 +43,7 @@ export interface CoverageMatrixRow {
   result: string;
   normalizedStatus: NormalizedCaseStatus;
   expectationSource?: string;
+  followUp?: CaseFollowUp;
   followUps?: Array<{ reason: string; owner: string; next: string; done: string }>;
   summary: string;
   evidenceLinks: EvidenceLinkRef[];
@@ -331,6 +335,13 @@ export function parseCoverageMatrixFromMarkdown(
   return rows;
 }
 
+// Invalid follow-up metadata must not discard the recorded result.
+function readFollowUp(value: unknown) {
+  if (value == null) return {};
+  const parsed = CaseFollowUpSchema.safeParse(value);
+  return parsed.success ? { followUp: parsed.data } : {};
+}
+
 /**
  * Parses `case-results-R<n>.json` (supports both modern object evidence and legacy string array evidence).
  */
@@ -355,6 +366,7 @@ export function parseCoverageFromCaseResultsJson(
         verifiedReqs?: string[];
         failedReqs?: string[];
         partialReqs?: string[];
+        followUp?: unknown;
         checks?: Array<{
           id?: string;
           requirements?: string[];
@@ -363,6 +375,8 @@ export function parseCoverageFromCaseResultsJson(
           reqs?: string[];
           evidence?: Array<{ label?: string; path?: string; target?: string }>;
           note?: string;
+          followUp?: unknown;
+          blockedBy?: unknown;
         }>;
         summary?: string;
         notes?: string;
@@ -445,6 +459,8 @@ export function parseCoverageFromCaseResultsJson(
                 requirements: chk.requirements,
                 text: chk.text!.trim(),
                 status,
+                ...readFollowUp(chk.followUp),
+                ...(typeof chk.blockedBy === "string" && chk.blockedBy.trim() ? { blockedBy: chk.blockedBy.trim() } : {}),
                 ...(Array.isArray(chk.reqs) ? { reqs: chk.reqs.map(String) } : {}),
                 ...(evLinks && evLinks.length > 0 ? { evidence: evLinks } : {}),
                 ...(typeof chk.note === "string" && chk.note.trim() ? { note: chk.note.trim() } : {}),
@@ -455,6 +471,7 @@ export function parseCoverageFromCaseResultsJson(
       rows.push({
         caseId,
         layer: inferCaseLayer(caseId, c.layer),
+        ...readFollowUp(c.followUp),
         ...(c.verifiedReqs !== undefined ? { verifiedReqs: Array.isArray(c.verifiedReqs) ? c.verifiedReqs : ["?"] } : {}),
         ...(c.failedReqs !== undefined ? { failedReqs: Array.isArray(c.failedReqs) ? c.failedReqs : ["?"] } : {}),
         ...(c.partialReqs !== undefined ? { partialReqs: Array.isArray(c.partialReqs) ? c.partialReqs : ["?"] } : {}),
