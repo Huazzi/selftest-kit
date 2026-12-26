@@ -884,12 +884,12 @@ export function buildProgram(): Command {
     .option("--check <expr>", "Update/add an assertion result ('断言=pass|fail|pending|blocked' or 'pass:断言'; repeatable)", collectOption, [])
     .option("--for-check <@id>", "Target one existing assertion (e.g. @A02). With --check use only one matching result", collectOption, [])
     .option("--blocked-by <id>", "Link a blocked --for-check target to an active defect in this round instead of --reason and --next", collectOption, [])
-    .option("--require-evidence <selector=list>", "E.g. '@A01=array:data.list,role:student,page:after@student'. Rules: http, json:path, array:path, page[:label[@role]], db:label. Response constraints: role:name, path:/tasks/42, request:id, action:id", collectOption, [])
+    .option("--require-evidence <selector=list>", "Set all rules for one assertion, e.g. '@A01=array:data.list,role:student,page:after@student'. Rules: http, json:path, array:path, page[:label[@role]], db:label. Response constraints: role:name, path:/tasks/42, request:id, action:id. Omit to keep existing rules", collectOption, [])
     .option("--rename-check <@id=text>", "Reword an assertion without changing its ID, requirements or bindings")
     .option("--bind <text=REQs>", "Bind exact assertions (repeatable). Preview with --dry-run, save, then run --check separately", collectOption, [])
     .option("--dry-run", "Preview case changes without saving. Aggregate coverage remains current.")
     .option("--rebind <text>", "Replace one existing assertion’s REQs using --req (use - to clear)")
-    .option("--binding-reason <reason>", "Required audit reason for --rebind")
+    .option("--binding-reason <reason>", "Required for REQ corrections or replacing/removing evidence rules after any pass/fail, including the implicit file rule. Submit these corrections separately. Reordering and adding to explicit rules are exempt")
     .option("--req <list>", "REQ ID(s) bound to the assertions declared/updated by --plan or --check (e.g. REQ-28,REQ-29)")
     .option("--verified-reqs <list>", "Comma/ideographic-comma separated fully evidenced passed REQ IDs")
     .option("--passed-reqs <list>", "Alias of --verified-reqs (fully evidenced passed REQ IDs)")
@@ -945,10 +945,12 @@ export function buildProgram(): Command {
           [
             `${r.dryRun ? "Preview (not saved)" : r.replaced ? "Updated" : "Recorded"} ${r.item.id} (${r.item.status}) -> ${r.filePath} (${r.totalRecordedCases} case(s) total)`,
             ...(r.effectiveStatus && r.effectiveStatus !== r.item.status ? ["  核查后场景结果 " + r.effectiveStatus] : []),
-            ...(r.assertionCoverage?.supplements.filter(a => a.caseId === r.item.id).map(a => "  [待补证] " + describeEvidenceAction(a)) ?? []),
-            ...(r.assertionCoverage?.reviews.filter(a => a.caseId === r.item.id).map(a => "  [待复核] " + describeEvidenceAction(a)) ?? []),
+            ...(r.assertionCoverage?.supplements.filter(a => a.caseId === r.item.id && (a.recordedStatus === "pass" || a.recordedStatus === "fail")).map(a => "  [证据缺失] " + describeEvidenceAction(a)) ?? []),
+            ...(r.assertionCoverage?.reviews.filter(a => a.caseId === r.item.id && (a.recordedStatus === "pass" || a.recordedStatus === "fail")).map(a => "  [证据不符] " + describeEvidenceAction(a)) ?? []),
             ...r.changes.map(c=>"  "+(c.id ? "@"+c.id+" " : "")+c.text+": "+c.before.join(",")+" -> "+c.after.join(",")+" ("+c.to+")"+
-              (c.requirements ? " ["+c.requirements.join(", ")+"]" : "") +
+              (c.requirementCorrection
+                ? " [" + c.requirementCorrection.before.join(", ") + " → " + c.requirementCorrection.after.join(", ") + "] " + c.requirementCorrection.reason
+                : c.requirements ? " ["+c.requirements.join(", ")+"]" : "") +
               (c.blockedBy ? " 受阻于 " + c.blockedBy : c.followUp ? " " + c.followUp.reason + " → " + c.followUp.next : "")),
             ...(r.rederivedReqs.length ? ["  Recalculated: " + r.rederivedReqs.join(", ")] : []),
             ...(r.assertionCoverage

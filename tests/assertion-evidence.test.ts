@@ -117,7 +117,7 @@ it("distinguishes a real empty array, missing body, wrong path, normal list and 
   expect(verify().ok).toBe(true);
   save({ ...missing, status: 204 });
   expect(verify().gates.assertions.ok).toBe(false);
-  const http = runRecordCaseCommand({ ...p, requirements: ["@A01=http"] });
+  const http = runRecordCaseCommand({ ...p, requirements: ["@A01=http"], bindingReason: "204 只核对响应状态" });
   expect(http.assertionCoverage).toMatchObject({ passed: 1, observations: [{ requirement: "http", reason: expect.stringContaining("204") }] });
   expect(verify().ok).toBe(true);
 });
@@ -160,14 +160,15 @@ it("accepts the API command's archived JSON and status while refusing a filtered
   const projected = runRecordCaseCommand({ ...p, checks: ["@A01=pass"], evidence: [await call("filtered", 200, true)] });
   expect(projected.assertionCoverage?.passed).toBe(0);
   const noBody = runRecordCaseCommand({ ...p, checks: ["@A01=pass"], requirements: ["@A01=http"],
-    evidence: [await call("no-body", 204)] });
+    bindingReason: "空正文样例改核对响应状态", evidence: [await call("no-body", 204)] });
   expect(noBody.assertionCoverage).toMatchObject({ passed: 1, observations: [{ reason: expect.stringContaining("204") }] });
 });
 
 it("fails closed on ambiguous, unreadable, cross-round or untrusted proof without disclosing payloads", () => {
   const proof = { ...missing, bodyStatus: "available", response: [{ enabled: false }] };
   const inspect = (path: string, rule = "array:$") => runRecordCaseCommand({ ...p,
-    checks: ["列表=pass"], reqs: "REQ-01", requirements: ["列表=" + rule], evidence: [path] }).assertionCoverage!;
+    checks: ["列表=pass"], reqs: "REQ-01", requirements: ["列表=" + rule],
+    bindingReason: "按样例核对不同响应字段", evidence: [path] }).assertionCoverage!;
   expect(inspect(save(proof)).passed).toBe(1);
   expect(inspect(save([proof, missing])).reviews).toHaveLength(1);
   expect(inspect(save(proof), "json:0.enabled").passed).toBe(1);
@@ -363,18 +364,21 @@ function page(name: string) {
   return path;
 }
 
-it("refuses to choose a before or after page by order and binds distinct page and DB snapshots by label", () => {
+it("accepts several pages for a bare page rule but still binds precise page and DB snapshots by label", () => {
   const req = save({ ...missing, role: "student", path: "/tasks/42/submit" });
   const before = page("zero"), after = page("one");
   const db = save([{ submitted: 1 }], "readback.json");
   const record = (rules: string, evidence: string[]) => runRecordCaseCommand({ ...p, checks: ["提交后统计更新=pass"],
-    reqs: "REQ-01", requirements: ["提交后统计更新=" + rules], evidence }).assertionCoverage!;
+    reqs: "REQ-01", requirements: ["提交后统计更新=" + rules],
+    bindingReason: "分组核对页面和数据库标签", evidence }).assertionCoverage!;
   const refs = [req, "after=" + after, "落库=" + db, "before=" + before];
   for (const input of [refs, [...refs].reverse()]) {
-    expect(record("http,page", input)).toMatchObject({ passed: 0, reviews: [{ reason: expect.stringContaining("多份页面") }] });
+    const result = record("http,page", input);
+    expect(result).toMatchObject({ passed: 1, reviews: [], supplements: [] });
+    expect(result.observations.map(o => o.target).sort()).toEqual([req, before, after].sort());
   }
   render();
-  expect(verify().gates.assertions.ok).toBe(false);
+  expect(verify().ok).toBe(true);
   const rules = "http,page:before,page:after,db:落库";
   for (const input of [refs, [...refs].reverse()]) {
     const result = record(rules, input);
@@ -408,7 +412,7 @@ it("ties a cross-role readback to the exact task, request and action and rejects
   log();
   const rules = "http,role:student,path:/tasks/42/submit,request:req-1,action:click-1,page:before@teacher,page:after@teacher";
   const record = (spec = rules, first = before, last = after) => runRecordCaseCommand({ ...p, checks: ["提交后统计更新=pass"],
-    reqs: "REQ-01", requirements: ["提交后统计更新=" + spec],
+    reqs: "REQ-01", requirements: ["提交后统计更新=" + spec], bindingReason: "逐项验证跨角色请求约束",
     evidence: [req, "after=" + last, "before=" + first] }).assertionCoverage!;
   expect(record()).toMatchObject({ passed: 1, reviews: [], supplements: [] });
   for (const spec of [rules.replace("student", "another"), rules.replace("42", "4"),
@@ -437,7 +441,8 @@ it("matches API roles and exact URL paths without printing private request data"
   const api = save({ meta: { round: "R1", auth: { role: "teacher" } },
     request: { url: "https://demo.invalid/tasks/42?private=HIDDEN" }, response: { status: 200, body: {} } });
   const record = (rules: string) => runRecordCaseCommand({ ...p, checks: ["查看任务=pass"],
-    reqs: "REQ-01", requirements: ["查看任务=" + rules], evidence: [api] }).assertionCoverage!;
+    reqs: "REQ-01", requirements: ["查看任务=" + rules],
+    bindingReason: "分项核对接口角色和路径", evidence: [api] }).assertionCoverage!;
   expect(record("http,role:teacher,path:/tasks/42").passed).toBe(1);
   const wrong = record("http,role:other,path:/tasks/4");
   expect(wrong.reviews).toHaveLength(1);

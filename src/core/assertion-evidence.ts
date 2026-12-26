@@ -1,22 +1,46 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import type { CoverageAssertionItem, CoverageMatrixRow } from "../ui-server/report-parser.js";
 import { CaseAssertionSchema } from "./case-store.js";
 import { readStepLog } from "./step-log-file.js";
 import type { StepLogEntry } from "./schemas.js";
 
-export function localEvidenceFile(root: string, target: string, round?: string): string | undefined {
+function resolveFile(root: string, target: string, round?: string) {
   try {
     const path = decodeURIComponent(target.split(/[?#]/)[0]!);
-    if (isAbsolute(path)) return;
-    const file = realpathSync(join(root, path));
+    if (!path.trim()) return "证据路径为空";
+    if (isAbsolute(path) || (round && path.split(/[\\/]/).includes(".."))) return "证据路径越界";
+    const source = join(root, path);
+    const declared = relative(root, source);
+    if (isAbsolute(declared) || declared === ".." || declared.startsWith(".." + sep)) return "证据路径越界";
+    const file = realpathSync(source);
     const rel = relative(root, file);
-    if (isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep)) return;
-    const [folder, owner] = rel.split(sep);
-    if (round && folder === "evidence" && owner && /^R\d+$/i.test(owner) && owner !== round) return;
-    const info = statSync(file);
-    if (info.isFile() && info.size > 0) return file;
-  } catch { /* Missing, malformed or unreadable local reference. */ }
+    if (isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep)) return "证据真实路径越界";
+    // Historical runs also have loose files at the run root. A reference into
+    // the evidence tree must stay in the same round after resolving symlinks.
+    if (round) {
+      const prefix = join("evidence", round) + sep;
+      if (declared.startsWith(prefix) && !rel.startsWith(prefix)) return "证据真实路径超出本轮目录";
+      for (const name of [declared, rel]) {
+        if (name.startsWith("evidence" + sep) && !name.startsWith(prefix)) return "证据目录与本轮不符";
+        if (/^(?:run\.json|charter\.md|(?:delivery|charter-review)-R\d+\.json)$/i.test(name)) return "运行记录、清单或回执不能作为实测证据";
+        const owner = /^(?:report|details|step-log|case-results|defects|cleanup)-(R\d+)[.-]/i.exec(name)?.[1];
+        if (owner && owner !== round) return "证据轮次不符";
+      }
+    }
+    const info = statSync(file, { bigint: true });
+    if (!info.isFile()) return "证据路径不是普通文件";
+    if (info.size === 0n) return "证据文件为空";
+    if (!(info.mode & 0o444n)) return "证据文件不可读";
+    accessSync(file, constants.R_OK);
+    // A hard link and its source are one observation even with distinct names.
+    return { file, key: info.ino ? `${info.dev}:${info.ino}` : file };
+  } catch { return "证据路径无效、文件缺失或不可读"; }
+}
+
+export function localEvidenceFile(root: string, target: string, round?: string): string | undefined {
+  const ref = resolveFile(root, target, round);
+  if (typeof ref !== "string") return ref.file;
 }
 
 export interface EvidenceAction {
@@ -37,6 +61,7 @@ export interface EvidenceObservation extends Omit<EvidenceAction, "next"> {
   outcome: "ok" | "empty" | "missing" | "review" | "legacy" | "blocked";
   target?: string;
   requestId?: string;
+  invalidReference?: true;
 }
 
 interface ResponseProof {
@@ -90,12 +115,11 @@ function field(body: unknown, path: string) {
 }
 
 type Finding = Pick<EvidenceObservation, "outcome" | "reason" | "requestId" | "target">;
-function inspectResponse(proof: ResponseProof, rule: string, round: string): Finding {
+function inspectResponse(proof: ResponseProof, rule: string): Finding {
   const { target, requestId, status, bodyStatus, body } = proof;
   const result = (outcome: Finding["outcome"], message: string): Finding => ({
     target, requestId, outcome, reason: requestId ? `请求 ${requestId} ${message}` : message,
   });
-  if (proof.round !== undefined && proof.round !== round) return result("missing", "证据轮次不符");
   if (rule.startsWith("role:") || rule.startsWith("path:") || rule.startsWith("request:")) {
     const [key, value] = rule.startsWith("role:") ? ["角色", proof.role] :
       rule.startsWith("path:") ? ["请求路径", proof.path] : ["请求编号", requestId];
@@ -126,6 +150,55 @@ function screenshot(file: string, data: Buffer): boolean {
   return /\.webp$/i.test(file) && data.toString("ascii", 0, 4) === "RIFF" && data.toString("ascii", 8, 12) === "WEBP";
 }
 
+interface Material {
+  file: string;
+  key: string;
+  kind?: "page" | "db";
+  responses?: ResponseProof[];
+}
+
+function readMaterial(root: string, round: string, target: string): Material | string {
+  const ref = resolveFile(root, target, round);
+  if (typeof ref === "string") return ref + " " + (target || "（空路径）");
+  const { file } = ref;
+  let data: Buffer;
+  try { data = readFileSync(file); }
+  catch { return "证据不可读 " + target; }
+  const inRound = relative(root, file).startsWith(join("evidence", round) + sep);
+  if (screenshot(file, data)) return inRound ? { ...ref, kind: "page" } : ref;
+  const json = /\.json$/i.test(file);
+  if (!json && data.includes(0)) return ref;
+  const content = data.toString("utf8").trim();
+  if (!content) return "证据内容为空 " + target;
+  // API --save accepts arbitrary filenames. Check provenance before filtering
+  // by type, even for an extra response alongside a perfectly good page.
+  let raw: unknown;
+  if (json || content.startsWith("{") || content.startsWith("[")) {
+    try { raw = JSON.parse(content); }
+    catch { if (json) return "无法解析 JSON 证据 " + target; }
+  }
+  const responses: ResponseProof[] = [];
+  for (const entry of Array.isArray(raw) ? raw : [raw]) {
+    const proof = asResponse(entry, target);
+    if (!proof) continue;
+    if (proof.round !== undefined && proof.round !== round) return "响应归档的轮次不符 " + target;
+    // findRunDir accepts the run ID or the full <runId>-<slug> directory name.
+    if (proof.runId !== undefined && proof.runId !== basename(root) && proof.runId !== basename(root).split("-")[0]) {
+      return "响应归档的 runId 与本轮不符 " + target;
+    }
+    responses.push(proof);
+  }
+  if (responses.length) return { ...ref, responses };
+  if (inRound && raw === undefined && /\.(?:txt|html?|md)$/i.test(file)) return { ...ref, kind: "page" };
+  if (inRound && json && (object(raw) || Array.isArray(raw))) return { ...ref, kind: "db" };
+  return ref;
+}
+
+export function invalidEvidenceReference(root: string, round: string, target: string): string | undefined {
+  const material = readMaterial(root, round, target);
+  if (typeof material === "string") return material;
+}
+
 export function evidenceSteps(root: string, round: string) {
   let steps: StepLogEntry[] | undefined;
   return () => {
@@ -141,56 +214,26 @@ export function checkEvidence(root: string, round: string, row: CoverageMatrixRo
   steps = evidenceSteps(root, round)): EvidenceObservation[] {
   const identity = { caseId: row.caseId.split(/\s+/)[0]!, assertionId: check.id, text: check.text, recordedStatus: check.status };
   if (!check.requirements && !check.evidence?.length && check.status === "pending") return [];
-  const parsed = CaseAssertionSchema.shape.requirements.safeParse(check.requirements);
-  if (!parsed.success) return [{ ...identity, requirement: "unknown", outcome: "review", reason: "证据要求格式错误" }];
   const legacy = !check.id && !check.requirements;
   const refs = legacy ? [...check.evidence ?? [], ...row.evidenceLinks] : check.evidence ?? [];
-  const files = refs.flatMap(({ target, label }) => {
-    const file = localEvidenceFile(root, target, legacy ? undefined : round);
-    return file ? [{ target, label, file }] : [];
-  });
+  const files: (Material & { target: string; label: string })[] = [];
+  const invalid: EvidenceObservation[] = [];
+  for (const { target, label } of refs) {
+    const material = readMaterial(root, round, target);
+    if (typeof material === "string") {
+      invalid.push({ ...identity, target, requirement: "引用", outcome: "missing", invalidReference: true, reason: material });
+    } else files.push({ target, label, ...material });
+  }
+  if (invalid.length) return invalid;
+  const parsed = CaseAssertionSchema.shape.requirements.safeParse(check.requirements);
+  if (!parsed.success) return [{ ...identity, requirement: "unknown", outcome: "review", reason: "证据要求格式错误" }];
   // Blocker evidence explains why the target action could not be taken. Keep
   // checking its references, but defer the target's contract until unblocked.
   if (check.status === "blocked") {
-    const broken = files.length !== refs.length;
-    return [{ ...identity, requirement: "前置条件", outcome: broken ? "missing" : "blocked",
-      reason: broken ? "阻塞材料存在失效引用" : "前置条件未满足，尚未核查目标断言" }];
-  }
-  const responses: ResponseProof[] = [];
-  const pages = new Set<string>();
-  const readbacks = new Set<string>();
-  let invalidJson = false;
-  for (const { file, target } of files) {
-    if (legacy) continue;
-    try {
-      // API --save accepts arbitrary filenames. Recognize the envelope even in .txt.
-      const data = readFileSync(file);
-      const inRound = relative(root, file).startsWith(join("evidence", round) + sep);
-      if (screenshot(file, data)) {
-        if (inRound) pages.add(file);
-        continue;
-      }
-      if (data.includes(0)) continue;
-      const content = data.toString("utf8").trim();
-      const json = /\.json$/i.test(file);
-      if (!content && !json) continue;
-      let raw: unknown;
-      if (json || content.startsWith("{") || content.startsWith("[")) {
-        try { raw = JSON.parse(content); }
-        catch { if (json) invalidJson = true; }
-      }
-      if (inRound && raw === undefined && /\.(?:txt|html?|md)$/i.test(file)) pages.add(file);
-      const previousCount = responses.length;
-      for (const entry of Array.isArray(raw) ? raw : [raw]) {
-        const proof = asResponse(entry, target);
-        if (proof) responses.push(proof);
-      }
-      if (inRound && json && (object(raw) || Array.isArray(raw)) && previousCount === responses.length) {
-        readbacks.add(file);
-      }
-    } catch { invalidJson = true; }
+    return [{ ...identity, requirement: "前置条件", outcome: "blocked", reason: "前置条件未满足，尚未核查目标断言" }];
   }
 
+  const responses = files.flatMap(ref => ref.responses ?? []);
   const relativeFile = (file: string) => relative(join(root, "evidence", round), file).split(sep).join("/");
   const selected = new Set<string>();
   const action = parsed.data?.find(rule => rule.startsWith("action:"))?.slice(7);
@@ -199,18 +242,17 @@ export function checkEvidence(root: string, round: string, row: CoverageMatrixRo
     const [kind, selector] = rule.split(":");
     const [label, role] = selector?.split("@") ?? [];
     const page = kind === "page";
-    const candidates = page ? pages : readbacks;
     const name = page ? "页面" : "数据库对账";
-    const matches = files.filter(ref => candidates.has(ref.file) && (!label || ref.label === label));
-    const match = matches[0];
-    if (!match) return { outcome: "missing", reason: page ? "缺少页面截图或 DOM 快照" : "缺少本轮独立的对账 JSON" };
-    if (matches.length !== 1 || (label && refs.filter(ref => ref.label === label).length !== 1)) {
-      return { outcome: "review", reason: "多份" + name + "材料或标签重复，请按唯一标签指定所需材料" };
+    const matches = files.filter(ref => ref.label === label);
+    if (matches.length > 1) {
+      return { outcome: "review", reason: name + "标签重复，请按唯一标签指定所需材料" };
     }
-    if (selected.has(match.file)) {
+    const match = matches[0];
+    if (!match || match.kind !== kind) return { outcome: "missing", reason: page ? "缺少页面截图或 DOM 快照" : "缺少本轮独立的对账 JSON" };
+    if (selected.has(match.key)) {
       return { outcome: "review", reason: "不同观察位置引用同一文件，请分别绑定" + name + "材料" };
     }
-    selected.add(match.file);
+    selected.add(match.key);
     const ordered = action && (label === "before" || label === "after");
     if (page && (role || ordered)) {
       const file = relativeFile(match.file);
@@ -233,19 +275,14 @@ export function checkEvidence(root: string, round: string, row: CoverageMatrixRo
 
   function inspect(rule: string): Finding {
     if (legacy && files.length) return { outcome: "legacy", reason: "旧断言证据要求未知，未精确绑定" };
-    if (rule === "page" || rule.startsWith("page:") || rule.startsWith("db:")) return inspectMaterial(rule);
-    if (rule === "file" && files.length && !responses.length && !invalidJson) {
+    if (rule.startsWith("page:") || rule.startsWith("db:")) return inspectMaterial(rule);
+    if (rule === "file" && files.length && !responses.length) {
       return { outcome: "ok", reason: "已绑定本地文件", target: files[0]!.target };
     }
     if (!files.length) return { outcome: "missing", reason: "缺少有效本地证据" };
-    if (invalidJson) return { outcome: "missing", reason: "无法解析 JSON 证据" };
     if (!responses.length) return { outcome: "missing", reason: "缺少响应归档" };
     if (responses.length !== 1) return { outcome: "review", reason: "有多条响应，请精确绑定单次请求" };
     const proof = responses[0]!;
-    // findRunDir accepts the run ID or the full <runId>-<slug> directory name.
-    if (proof.runId !== undefined && proof.runId !== basename(root) && proof.runId !== basename(root).split("-")[0]) {
-      return { target: proof.target, outcome: "review", reason: "响应归档的 runId 与本轮不符" };
-    }
     if (rule.startsWith("action:")) {
       const archive = actions[0]?.archive;
       if (!archive) return { outcome: "missing", reason: "找不到对应动作的网络归档记录" };
@@ -256,9 +293,22 @@ export function checkEvidence(root: string, round: string, row: CoverageMatrixRo
       return { target: proof.target, requestId: proof.requestId, outcome: matched ? "ok" : "review",
         reason: matched ? "本次动作的新请求已匹配" : "动作、角色或新请求归档不符" };
     }
-    return inspectResponse(proof, rule, round);
+    return inspectResponse(proof, rule);
   }
-  return (parsed.data ?? ["file"]).map(requirement => ({
+
+  // Exact selectors reserve their observations first. A bare page accepts all
+  // remaining page captures, regardless of rule order or attachment order.
+  const rules = parsed.data ?? ["file"];
+  const observations: EvidenceObservation[] = rules.filter(rule => rule !== "page").map(requirement => ({
     ...identity, requirement, ...inspect(requirement),
   }));
+  if (rules.includes("page")) {
+    const pages = files.filter(ref => ref.kind === "page" && !selected.has(ref.key));
+    if (!pages.length) observations.push({ ...identity, requirement: "page", outcome: "missing",
+      reason: "缺少未被指定标签占用的本轮页面截图或 DOM 快照" });
+    for (const { target } of pages) {
+      observations.push({ ...identity, requirement: "page", outcome: "ok", reason: "已绑定页面材料", target });
+    }
+  }
+  return observations;
 }

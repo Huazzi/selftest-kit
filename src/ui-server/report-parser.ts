@@ -342,6 +342,29 @@ function readFollowUp(value: unknown) {
   return parsed.success ? { followUp: parsed.data } : {};
 }
 
+type StoredLink = { label?: string; path?: string; target?: string };
+
+// Keep malformed bindings visible to the evidence audit. Silently dropping an
+// empty path would let another valid attachment hide the broken reference.
+function caseEvidenceLinks(runDir: string, round: string, value: (string | StoredLink)[] | undefined,
+  scope: "scenario" | "assertion"): EvidenceLinkRef[] {
+  if (value === undefined) return [];
+  const items = Array.isArray(value) ? value : [null];
+  const links: EvidenceLinkRef[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const ref = typeof item === "string" ? { path: scope === "scenario" ? item : "" } : item;
+    const path = ref?.path ?? ref?.target;
+    const raw = typeof path === "string" ? path.trim() : "";
+    const target = !raw || raw.includes("/") || existsSync(join(runDir, raw)) ? raw : `evidence/${round}/${raw}`;
+    if (scope === "scenario" && seen.has(target)) continue;
+    seen.add(target);
+    const label = typeof ref?.label === "string" ? ref.label.trim() : "";
+    links.push({ label: label || basename(raw), target });
+  }
+  return links;
+}
+
 /**
  * Parses `case-results-R<n>.json` (supports both modern object evidence and legacy string array evidence).
  */
@@ -373,14 +396,14 @@ export function parseCoverageFromCaseResultsJson(
           text?: string;
           status?: string;
           reqs?: string[];
-          evidence?: Array<{ label?: string; path?: string; target?: string }>;
+          evidence?: StoredLink[];
           note?: string;
           followUp?: unknown;
           blockedBy?: unknown;
         }>;
         summary?: string;
         notes?: string;
-        evidence?: Array<string | { label?: string; path?: string; target?: string }>;
+        evidence?: Array<string | StoredLink>;
       }>;
     };
     if (parsed.round && parsed.round !== roundName) return null;
@@ -392,32 +415,7 @@ export function parseCoverageFromCaseResultsJson(
       if (!caseId) continue;
       const statusText = (c.status ?? c.result ?? "").trim();
       const summary = (c.actualAndGaps ?? c.summary ?? c.notes ?? "").trim();
-      const evidenceLinks: EvidenceLinkRef[] = [];
-      const seen = new Set<string>();
-      for (const ev of c.evidence ?? []) {
-        if (typeof ev === "string") {
-          const target =
-            ev.includes("/") || existsSync(join(runDir, ev))
-              ? ev
-              : `evidence/${roundName}/${ev}`;
-          if (seen.has(target)) continue;
-          seen.add(target);
-          evidenceLinks.push({ label: basename(ev), target });
-        } else if (ev && typeof ev === "object") {
-          const rawTarget = (ev.path ?? ev.target ?? "").trim();
-          if (!rawTarget) continue;
-          const target =
-            rawTarget.includes("/") || existsSync(join(runDir, rawTarget))
-              ? rawTarget
-              : `evidence/${roundName}/${rawTarget}`;
-          if (seen.has(target)) continue;
-          seen.add(target);
-          evidenceLinks.push({
-            label: (ev.label ?? "").trim() || basename(rawTarget),
-            target,
-          });
-        }
-      }
+      const evidenceLinks = caseEvidenceLinks(runDir, roundName, c.evidence, "scenario");
 
       const expectationSource = (
         c.expectationSource ??
@@ -438,22 +436,7 @@ export function parseCoverageFromCaseResultsJson(
                     : stRaw === "blocked" || stRaw === "阻塞"
                       ? "blocked"
                       : "pending";
-              const evLinks: EvidenceLinkRef[] | undefined = Array.isArray(chk.evidence)
-                ? chk.evidence
-                    .map((ev) => {
-                      const rawTarget = String(ev.path ?? ev.target ?? "").trim();
-                      if (!rawTarget) return null;
-                      const target =
-                        rawTarget.includes("/") || existsSync(join(runDir, rawTarget))
-                          ? rawTarget
-                          : `evidence/${roundName}/${rawTarget}`;
-                      return {
-                        label: String(ev.label ?? "").trim() || basename(rawTarget),
-                        target,
-                      };
-                    })
-                    .filter((x): x is EvidenceLinkRef => x !== null)
-                : undefined;
+              const evLinks = caseEvidenceLinks(runDir, roundName, chk.evidence, "assertion");
               return {
                 id: chk.id,
                 requirements: chk.requirements,
@@ -462,7 +445,7 @@ export function parseCoverageFromCaseResultsJson(
                 ...readFollowUp(chk.followUp),
                 ...(typeof chk.blockedBy === "string" && chk.blockedBy.trim() ? { blockedBy: chk.blockedBy.trim() } : {}),
                 ...(Array.isArray(chk.reqs) ? { reqs: chk.reqs.map(String) } : {}),
-                ...(evLinks && evLinks.length > 0 ? { evidence: evLinks } : {}),
+                ...(evLinks.length > 0 ? { evidence: evLinks } : {}),
                 ...(typeof chk.note === "string" && chk.note.trim() ? { note: chk.note.trim() } : {}),
               };
             })

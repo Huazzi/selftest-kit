@@ -89,6 +89,13 @@ export type CaseFollowUp = z.infer<typeof CaseFollowUpSchema>;
 export const CaseAssertionSchema = z.object({
   id: z.string().regex(/^A\d+$/).optional(),
   requirements: EvidenceRequirements.optional(),
+  everDecided: z.boolean().optional(),
+  requirementHistory: z.array(z.object({
+    at: z.string().datetime(),
+    reason: z.string().trim().min(1),
+    before: z.union([EvidenceRequirements, z.tuple([z.literal("file")])]),
+    after: EvidenceRequirements,
+  })).optional(),
   text: z.string().min(1),
   status: z.enum(CASE_ASSERTION_STATUSES).default("pending"),
   followUp: CaseFollowUpSchema.optional(),
@@ -265,7 +272,6 @@ export function parseEvidenceSpecs(
   const out: Array<{ label: string; path: string }> = [];
   for (const raw of rawSpecs) {
     const trimmed = raw.trim();
-    if (!trimmed) continue;
     const eqIdx = trimmed.indexOf("=");
     let label = "";
     let target = trimmed;
@@ -357,6 +363,8 @@ export function loadCaseResultsFile(
                 .map((c) => ({
                   id: c.id,
                   requirements: c.requirements,
+                  ...(c.everDecided !== undefined ? { everDecided: c.everDecided } : {}),
+                  ...(c.requirementHistory !== undefined ? { requirementHistory: c.requirementHistory } : {}),
                   text: String(c.text).trim(),
                   status: normalizeAssertionStatus(String(c.status ?? "pending")),
                   ...(c.followUp !== undefined ? { followUp: c.followUp } : {}),

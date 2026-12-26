@@ -155,7 +155,12 @@ export function runRecordCaseCommand(params: {
     return check;
   }
   function original(check: CaseAssertion) {
-    return existing?.checks?.find(c => c.id ? c.id === check.id : c.text === check.text);
+    const byId = check.id ? existing?.checks?.find(c => c.id === check.id) : undefined;
+    return byId ?? existing?.checks?.find(c => !c.id && c.text === check.text);
+  }
+  function wasDecided(check: CaseAssertion) {
+    // Older ledgers have no marker. Inspect the saved verdict before changing it.
+    return check.everDecided || check.status === "pass" || check.status === "fail";
   }
   if (params.blockedBy !== undefined && (params.forCheck === undefined || followUp)) {
     throw new CliError("--blocked-by requires --for-check and cannot be used with --reason / --next.", 2);
@@ -206,8 +211,8 @@ export function runRecordCaseCommand(params: {
       check.bindingHistory = [...(check.bindingHistory??[]),{at:new Date().toISOString(),reason,before,after}];
       check.reqs=after;
     }
-  } else if (params.rebind !== undefined || params.bindingReason !== undefined) {
-    const check = findCheck(params.rebind?.trim() ?? "");
+  } else if (params.rebind !== undefined) {
+    const check = findCheck(params.rebind.trim());
     const reason = params.bindingReason?.trim();
     if (hasPlanOrChecks || !check || !reason || !params.reqs?.trim() ||
         (!boundReqs?.length && params.reqs.trim() !== "-")) {
@@ -219,6 +224,8 @@ export function runRecordCaseCommand(params: {
       at: new Date().toISOString(), reason, before, after,
     }];
     check.reqs = after;
+  } else if (params.bindingReason !== undefined && !params.requirements?.length) {
+    throw new CliError("Use --binding-reason with --bind, --rebind or --require-evidence.", 2);
   }
 
   if (params.plan?.trim()) {
@@ -246,16 +253,18 @@ export function runRecordCaseCommand(params: {
     mergedChecks = mergedChecks ?? [];
     for (const rawCheck of params.checks) {
       const parsed = parseCheckSpec(rawCheck);
+      const decided = parsed.status === "pass" || parsed.status === "fail";
       const found = findCheck(parsed.text);
       if (target && (params.checks.length !== 1 || found !== target)) {
         throw new CliError("--for-check can only accompany a single --check for the same assertion.", 2);
       }
       if (found) {
         found.id ??= newAssertionId();
-        const newDecision = found.status !== parsed.status && (parsed.status === "pass" || parsed.status === "fail");
+        const newDecision = found.status !== parsed.status && decided;
         const blockerChanged = (found.status === "blocked") !== (parsed.status === "blocked");
+        if (decided || wasDecided(found)) found.everDecided = true;
         found.status = parsed.status;
-        if (found.status === "pass" || found.status === "fail") delete found.followUp;
+        if (decided) delete found.followUp;
         if (found.status !== "blocked") delete found.blockedBy;
         if (boundReqs && boundReqs.length > 0) {
           found.reqs = [...new Set([...(found.reqs ?? []), ...boundReqs])];
@@ -269,6 +278,7 @@ export function runRecordCaseCommand(params: {
           id: newAssertionId(),
           text: parsed.text,
           status: parsed.status,
+          ...(decided ? { everDecided: true } : {}),
           ...(boundReqs && boundReqs.length > 0 ? { reqs: boundReqs } : {}),
           ...(newEvidence.length > 0 ? { evidence: newEvidence } : {}),
         });
@@ -307,7 +317,24 @@ export function runRecordCaseCommand(params: {
     }
     configured.add(check);
     check.id ??= newAssertionId();
-    check.requirements = [...new Set(rules)];
+    const after = [...new Set(rules)];
+    const previous = original(check);
+    if (previous && wasDecided(previous)) {
+      check.everDecided = true;
+      // The implicit file rule checks the response body, even when HTTP alone would pass.
+      const before = previous.requirements ?? ["file"];
+      if (before.some(rule => !after.includes(rule))) {
+        if (params.bindings?.length || params.rebind !== undefined) {
+          throw new CliError("Submit evidence corrections separately from --bind or --rebind.", 2);
+        }
+        const reason = params.bindingReason?.trim();
+        if (!reason) throw new CliError("Changing evidence rules for @" + check.id + " requires --binding-reason.", 2);
+        check.requirementHistory = [...(check.requirementHistory ?? []), {
+          at: new Date().toISOString(), reason, before, after,
+        }];
+      }
+    }
+    check.requirements = after;
   }
 
   // Merge scenario-level evidence incrementally when using --plan/--check
@@ -417,11 +444,12 @@ export function runRecordCaseCommand(params: {
   const changes = (mergedChecks ?? []).flatMap(c => {
     const old = original(c);
     const before = old?.reqs ?? [], after = c.reqs ?? [];
+    const requirementCorrection = c.requirementHistory?.[old?.requirementHistory?.length ?? 0];
     return old?.status === c.status && old.text === c.text && old.id === c.id &&
       old.blockedBy === c.blockedBy && JSON.stringify(old.followUp) === JSON.stringify(c.followUp) &&
       JSON.stringify(old.requirements) === JSON.stringify(c.requirements) &&
       JSON.stringify(before) === JSON.stringify(after) ? [] :
-      [{ id: c.id, text: c.text, requirements: c.requirements, before, after, from: old?.status, to: c.status,
+      [{ id: c.id, text: c.text, requirements: c.requirements, requirementCorrection, before, after, from: old?.status, to: c.status,
         blockedBy: c.blockedBy, followUp: c.followUp }];
   });
   StoredCaseResultSchema.parse({...item,updatedAt:new Date().toISOString()});
