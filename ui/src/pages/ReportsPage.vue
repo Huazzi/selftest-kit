@@ -740,6 +740,7 @@ async function switchRound(round: string) {
 async function reloadCurrentRun() {
   if (!detail.value) return;
   await selectRun(detail.value.runFile.runId, detail.value.activeRound.round);
+  await loadRuns(true);
 }
 
 async function closeExport(refresh = false) {
@@ -747,7 +748,6 @@ async function closeExport(refresh = false) {
   if (!refresh) return;
   try {
     await reloadCurrentRun();
-    await loadRuns(true);
   } catch (err) {
     emit("notify", `简报已复制，工作台刷新失败，请重新加载页面。 ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -765,7 +765,6 @@ async function handleMarkCleaned() {
   try {
     await api.markCleaned(detail.value.runFile.runId, detail.value.activeRound.round);
     await reloadCurrentRun();
-    await loadRuns(true);
     emit("notify", `已标记 ${detail.value.activeRound.round} 数据已清理`);
   } catch (err) {
     emit("notify", err instanceof Error ? err.message : String(err));

@@ -1,7 +1,7 @@
 <template>
   <div class="stack-gap">
     <!-- Top Recursive Evidence Verify Bar -->
-    <div v-if="detail.evidenceVerify || actionGroups.length" class="panel verify-bar">
+    <div v-if="detail.evidenceVerify || detail.assertionCoverage" class="panel verify-bar">
       <div v-if="detail.evidenceVerify" class="verify-left">
         <span
           class="badge"
