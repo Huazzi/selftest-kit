@@ -113,11 +113,11 @@ selftest init --blackbox
 默认从确认清单到核证交付，小需求目标 15 分钟，跨角色或多状态需求目标 30 分钟，尽量不超过 50 分钟。预检、规划、人工确认时间另外报告。目标是计划值，CLI 提示进度，不强杀在途写入。指定全量时仍按指定范围执行。
 
 - 清单保留全部 REQ。场景编号在各组间必须唯一，重号会提示两处行号。主流程和用户点名必测的项目列为核心，缺少样本时保留在核心并说明依赖。必要口径须在闸门 1 澄清或由用户明确缩小范围。状态变化需要受控前后态时按授权新建并登记，查看类断言可复用已核实的样例。旧表仍可读取。
-- 确认后执行一次 `selftest run log-step --run <id> --round R1 --activity --action start --target-min 30`，恢复时沿用原起点。用 `selftest run pace --run <id> --round R1 --json` 查看预算。有效时间到 50% 聚焦核心，80% 核对缺口并收尾。
+- 确认后执行一次 `selftest run log-step --run <id> --round R1 --activity --action start --target-min 30`。`run pace` 只读查看预算和优先验证的核心分支。有效时间达到目标的 50% 时聚焦核心，85% 时转入收尾。实际续测时用 `run resume` 开启独立计时段，段间等待单列。
+- 两个命令默认提示未完成的核心验证和指定复测。已明确受活动缺陷阻断的分支随缺陷复测，同场景的独立缺口仍单列。加 `--all` 查看可选探索、暂缓或待确认项、已有结果、REQ 统计及证据诊断。`--json` 始终保留完整明细。
 - 墙钟时长 `rawElapsedSec` 扣除重叠去重后的 `externalWaitSec`（等待人工/外部支持）得到有效执行时间 `elapsedSec`；`run metrics --from-log` 统计各阶段命令耗时与 `timeline` 日志覆盖。
 - [DBHub 恢复](skills/selftest/stages/02-api-db.md)使用 `run log-step --activity` 记录 db-down、db-probe、db-ready。Agent 在指定测试源限次复验并对账，CLI 持续显示下一步，不重发业务写入。
-- 按组填写结果矩阵。`run pace` 和 `evidence verify` 通过 coreCoverage 区分已通过、已失败、部分覆盖、未完成编号及无实测结果的核心组。`--require-actions` 还会拒绝核心行缺失、重复、无法识别或实测断言没有证据链接的报告。未完成项如实列明且有补测动作时可以交付受限报告，CLI 会保留覆盖告警。
-- 场景覆盖矩阵统一为六态：**通过、失败、部分覆盖、阻塞、未执行、待确认**（不符合 PRD 或已确认业务预期 `EXP-xxx` 统一归入「失败」，「预期来源」作为独立字段标注 `PRD` / `EXP-xxx`）。主报告「3. 待补验证」表按模板列出关联用例、原因、建议负责人、下一步、验收标准，UI 通过完整编号映射到矩阵，支持搜索负责人、原因或预期来源。旧版混合状态保留为未细分。历史报告可在同目录加 `report-R1-actions.md`，沿用该节标题和表头补充操作建议，不改原判定。
+- 场景矩阵保留**通过、失败、部分覆盖、阻塞、未执行、待确认**六态，预期来源单列 `PRD` 或 `EXP-xxx`。未执行的可选探索无需建空断言。只有观察、尚未作判断时，可在执行明细的 `ui-view` 或 `api-db` 人工保留区写一句话，不计通过或已验证 REQ。发现违反明确预期的行为要记失败并建卡。
 
 ### 断言证据与补采
 
@@ -138,7 +138,8 @@ selftest run case --run "$RUN_ID" --round R1 --id SC-01 \
 | `http` | 有效 HTTP 状态码，适用于 204。执行者核对具体值 |
 | `json:data.id` | 响应正文中存在指定字段。用点分隔路径，数组下标从 0 开始，`$` 表示根 |
 | `array:data.list` | 指定位置是数组。空数组是有效观察，业务判定由执行者给出 |
-| `page` 或 `page:标签` | 本轮证据目录内的 PNG、JPEG、WebP 截图或非空 TXT、HTML、MD 页面快照。多份页面需按唯一标签指定 |
+| `page` | 至少一份本轮 PNG、JPEG、WebP 截图或非空 TXT、HTML、MD 页面快照。可同时关联多份 |
+| `page:标签` | 标签必须唯一。与裸 `page` 并列时，另需至少一份未被精确标签占用的页面材料，规则顺序不限 |
 | `db:标签` | 本轮独立对账 JSON 对象或数组。执行者核实数据来源、业务主键和实际值 |
 | `role:student,path:/tasks/42` | 与 `http`、`json` 或 `array` 合用，精确匹配归档角色和请求路径。路径不含查询串，匿名 API 请求无法证明角色 |
 | `request:1.4,action:<动作ID>` | 与响应要求合用。请求编号来自浏览器归档，动作编号取自 `entry.archive.actionId`。指定动作时只接受该步骤匹配的新请求 |
@@ -153,15 +154,26 @@ selftest run case --run "$RUN_ID" --round R1 --id SC-08 --check '@A02=pass' \
   --evidence 'after=one.png' --evidence '落库=readback.json'
 ```
 
-同一文件不能充当前后两份材料。仅使用标签时，工具只按名字选文件。旧归档若缺截图步骤，需人工核实材料归属。遇到多份页面的旧 `page` 断言，新版会要求复核，保留原始录入和已知缺陷。前置条件未满足时记 `blocked`，关联阻塞材料和待补动作。解除阻塞后再绑定实际验证证据。
+每条显式引用都要可读、非空且属于本轮。另一份有效材料不能抵消坏引用，跨轮或通过符号链接越界也会被拒绝。同一文件不能充当前后两份材料。多份页面本身不能证明先后、角色或分页完整。前置未满足时记 `blocked`，核查已绑定的前置材料，尚未发生的目标动作免交材料。解除阻塞后再绑定实际验证证据。
 
 每个 `--require-evidence` 设置一条断言的完整要求，逗号表示同时满足。用 `--rename-check '@A01=新的表述'` 润色，语义改变时另建断言。同次命令的全部 `--evidence` 只绑定到显式列出的 `--check`。材料不同时分开录入，补证时带齐这条断言的当前材料，旧文件保留在场景索引。改判为通过或失败也要明确提供证据。旧断言无编号时保留场景证据并标注“未精确绑定”。
 
-`run case` 的 `item` 保留原始录入，保存后的 `effectiveStatus` 展示核查结果。通过 `run pace`、`run resume` 或 `evidence verify` 的 `--json` 查看 `assertionCoverage`。其中 `observations` 记录逐项观察，`supplements` 只列缺少的材料，`reviews` 列出契约、字段或请求归属疑点。缺正文时先按请求编号找原始证据，禁止自动重放写操作。详见 [P1b.4 核查规则](dev-plan/p1b-4-assertion-evidence.md)。
+省略 `--require-evidence` 会保留已有要求。首次判定前可自由调整。断言一旦记过 `pass` 或 `fail`，即使核证未通过或已改回 `pending`，删除、替换规则或改证据标签都要用 `--binding-reason` 说明原因。默认规则 `file` 还会核查响应正文，已判定后首次改用显式要求也要说明原因。只改文案、换序或保留全部显式规则并追加要求，均免填理由。
+
+例如，已登记的 SC-09 / A01 使用默认规则，核实删除接口按约定只返回 204 后，可先预演更正。确认无误后去掉 `--dry-run` 保存。涉及验收范围变化时，先重新确认清单。
+
+```sh
+selftest run case --run "$RUN_ID" --round R1 --id SC-09 \
+  --require-evidence '@A01=http' --binding-reason '删除接口按约定返回 204，无响应正文' --dry-run
+```
+
+首次判定后，`checks[].everDecided` 保持为 `true`。更正按断言编号写入 `requirementHistory`，包含时间、前后要求和理由。REQ 重绑另用 `--bind` 或 `--rebind` 配合 `--binding-reason` 单独提交，写入 `bindingHistory`。预演不写盘，汇总仍按已保存结果显示。保存后按现有材料重新核查，理由不能替代证据。
+
+`run case` 的 `item` 保留原始录入，保存后的 `effectiveStatus` 展示核查结果。通过 `run pace`、`run resume` 或 `evidence verify` 的 `--json` 查看 `assertionCoverage`。其中 `observations` 记录逐项观察，`supplements` 列出缺失或失效的材料，`reviews` 列出契约、字段或请求归属疑点。缺正文时先按请求编号找原始证据，禁止自动重放写操作。
 
 ### 断言级阻塞归因
 
-同一场景共用前置时只填一次 `--reason` 和 `--next`。独立分支用 `--for-check @A02` 指定已有断言。下面两次录入分别说明已有缺陷阻断详情，以及另一分支缺少账号。
+同一场景共用前置时只填一次 `--reason` 和 `--next`，写清实际原因与解除条件。`--owner` 和 `--done` 可选，默认不指派。独立分支用 `--for-check @A02` 指定已有断言。下面两次录入分别说明已有缺陷阻断详情，以及另一分支缺少账号。
 
 ```sh
 selftest run case --run "$RUN_ID" --round R1 --id SC-07 \
@@ -170,17 +182,19 @@ selftest run case --run "$RUN_ID" --round R1 --id SC-07 \
   --check '@A03=blocked' --for-check @A03 --reason '缺教师账号' --next '补齐账号后核对筛选'
 ```
 
-同一命令只用一种归因，后续可替换。指定 `--for-check` 时至多附带一个匹配的 `--check`，普通批量录入不受影响。缺陷必须是本轮仍活动的结构化记录。
+同一命令只用一种归因，后续可替换。指定 `--for-check` 时至多附带一个匹配的 `--check`，普通批量录入不受影响。仅在确认因果关系后，才将 `blocked` 断言关联到本轮活动缺陷。受阻的核心分支并入缺陷卡的复测范围，仍计入核心缺口。缺陷关闭或关联失效后，未复测的核心分支重新单列。
 
-[P1b.6](dev-plan/p1b-6-result-simplification.md) 正在分批实施。当前已支持录入分支归因，报告、核证与外发仍沿用旧版。现阶段交付时请保留旧版要求的场景级四列跟进，断言级记录暂不替代该表。
+主报告「3. 核心验证受阻」列出关联用例、未验证行为、原因和下一步。原因与解除条件都一致时合并展示，保留所有受影响的用例。没有独立核心风险时省略整节。
 
 ### 提测建议与报告核证
 
-[P1b.3 判定规则](dev-plan/p1b-3-round-decision.md)适用于主报告、工作台、分享预览、HTML 和群简报。新轮次独立判定，没有实测结果时显示“待判定”。失败场景、失败断言、失败需求或活动 P0/P1 会阻止放行。核心闭环数包含有证据的失败。尚未登记缺陷卡的失败会显示“待归并”。
+[提测判定规则](dev-plan/p1b-6-result-simplification.md)按轮次生效。场景、断言或需求失败以及活动 P0/P1 都会阻止放行。探索中违反明确预期的行为即使定为 P2/P3，也要记失败。单独登记的 P2/P3 体验建议不自动降级。没有可核实的核心实测时，不给出正向建议。已有核心实测、没有阻断，但仍有必要行为未验证时，给出「有条件提测」并说明风险和解除条件。
 
 1. 用 `run case`、`run bug` 记录事实，按需用 `run verdict` 记录初次人工建议。已有更正时，后续改判继续用 `run amend`，填写面向接收人的理由。最新更正优先，不能抹去失败事实。
 2. 写入结果后如见“正文待刷新”，先核对手工内容。对于 CLI 生成且人工内容在保留区内的报告，可用 `report render --run <id> --round R1 --write --force` 刷新。仅改时间用 `--timing-only --write`。
 3. 外发前执行 `selftest evidence verify --run <id> --round R1 --require-actions --json`。查看 `ok` 判断核证是否通过，查看 `decision.headline` 和 `decision.reason` 判断是否提测。核证通过的报告可以明确写着“不建议提测”。冲突详见 `gates.report.issues`。更正后重新导出，已保存的外发文件不会自动同步。
+
+`--require-actions` 只对尚未说明的必要风险追问原因和解除条件。可选探索未做、非核心场景部分覆盖或共享 REQ 尚未完整验证，单独出现时均不要求补测动作。仍须检查核心行缺失、重复或无效、失败缺卡、报告与判定不符、证据失效和敏感信息泄漏。
 
 ### 两道人工审核与交付版本
 
@@ -193,7 +207,9 @@ selftest run review --run <id> --round R1 --gate charter --revision <charter.rev
 selftest run review --run <id> --round R1 --gate report --revision <revision> --by "<审核人>" --note "<审阅意见>"
 ```
 
-只有默认主报告的 `evidence verify --require-actions` 写入核证记录。带 `--report` 或 `--group-actions` 时仅检查和预览。核证通过后，覆盖有缺口或缺少清单确认时显示受限版。用例、缺陷、更正、所引证据或正文变化后需重新核证和审阅。单独刷新生成的计时块不会使审核过期。
+只有默认主报告的 `evidence verify --require-actions` 写入 `strict-v2` 核证记录。普通检查、指定 `--report` 或用 `--group-actions` 预览合并后的核心风险均只读。核心全部受阻、尚无实测时，即使原因齐全也只保留草稿。已有核心实测且核证通过时，仍有核心缺口或缺少有效清单确认的报告为受限版。若核心已全部验证且证据完整，发现明确失败也可交付正式版，提测建议仍为「不建议提测」。
+
+旧策略签收不能沿用。清单变化需重新确认，用例、缺陷、更正、所引证据或正文变化后需重新核证和审阅。单独刷新生成的计时块不会使审核过期。
 
 审阅后用最新的完整 `revision` 执行 `export overview` 或 `export bugs` 的 `--revision` 校验。检测到版本变化会中止导出。未审阅、过期和缺少核证记录的材料均标明「仅供预览」。[状态含义和兼容范围](dev-plan/p1b-5-delivery.md)
 
@@ -277,7 +293,9 @@ selftest run start --slug order-submit [--title "订单提交"] [--prd <path>...
 selftest charter lint --run <runId> [--json]
 selftest run review --run <runId> --round R1 --json
 selftest run next-round --run <runId> [--driver playwright-mcp|ego-browser] [--prd <path>...]
-selftest run case --run <runId> --round R1 --id SC-01 --status 通过 --source "PRD §2.1" --verified-reqs REQ-01 --summary "主流程闭环" --evidence "截图=evidence/R1/SC-01.png" --json
+selftest run pace --run <runId> --round R1 [--all] [--json]
+selftest run resume --run <runId> --round R1 [--target-min 30] [--roles teacher,student] [--all] [--json]
+selftest run case --run <runId> --round R1 --id SC-01 --status 通过 --source "PRD §2.1" --verified-reqs REQ-01 --summary "提交后订单详情显示待付款" --evidence "截图=evidence/R1/SC-01.png" --json
 selftest report render --run <runId> --round R1 --write --json
 selftest api request --run <runId> --round R1 --case API-01 --label API-01_create --role admin --method POST --path /orders --body '{"name":"<runId>_A"}' --expect-http 200 --expect-json "code=200" --record-table orders --record-id-path data.id --capture orderId=data.id --json
 selftest exec --run <runId> --round R1 --phase recover --role admin -- agent-browser verify "订单管理"
@@ -304,6 +322,6 @@ selftest expect confirm --id EXP-order-submit-001 --by zhangsan --source "PRD-12
 # 以上均需 --run、--round、--table 和 --reason。确认解除阻断后再由人工执行。
 selftest cleanup gen --run <runId> --round R1
 selftest cleanup mark-cleaned --run <runId> --round R1
-selftest evidence verify --run <runId> --round R1 [--require-actions]  # 验证未完成项是否有完整建议
+selftest evidence verify --run <runId> --round R1  # 只读检查，不写核证记录
 selftest evidence sanitize --path selftest/runs/<runId>-order-submit
 ```
