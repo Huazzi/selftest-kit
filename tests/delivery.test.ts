@@ -81,6 +81,157 @@ it("separates read-only previews, strict receipts and human review of a blocked 
   expect(readFileSync(r.reportPath, "utf8")).toBe(r.reportMarkdown);
 });
 
+it("requires current verification and a new review for a prior policy, even with unchanged facts", () => {
+  approvePlan();
+  render();
+  const signed = review(stamp().delivery.revision);
+  const old = JSON.parse(readFileSync(file(receipt), "utf8"));
+  old.verification.policy = old.reviews[0].policy = "strict-v1";
+  writeFileSync(file(receipt), JSON.stringify(old));
+  expect(read()).toMatchObject({ status: "stale", reportReview: "stale" });
+  expect(exportOverviewCommand({ ...p, format: "text" }).textSummary).toContain("仅供预览");
+  expect(() => review(signed.revision)).toThrow();
+  evidenceVerifyCommand({ ...p, requireActions: true, groupActions: true });
+  expect(readFileSync(file(receipt), "utf8")).toBe(JSON.stringify(old));
+  const refreshed = stamp().delivery;
+  expect(refreshed).toMatchObject({ status: "verified", reportReview: "stale" });
+  expect(review(refreshed.revision).reportReview).toBe("current");
+  const saved = JSON.parse(readFileSync(file(receipt), "utf8"));
+  expect(saved.verification.policy).toBe("strict-v2");
+  expect(saved.reviews).toMatchObject([old.reviews[0], { policy: "strict-v2" }]);
+});
+
+it("keeps a confirmed complete core formal despite optional gaps in the same REQ", () => {
+  appendFileSync(file("charter.md"), [
+    "", "| SC-02 | REQ-01 | VIEW | PRD §1 | G2 | 条件 | 有旧样本时 |",
+    "| SC-03 | REQ-01 | VIEW | PRD §1 | G3 | 暂缓 | 排除旧版 |",
+    "| SC-04 | REQ-01 | VIEW | 待确认 | G4 | 待确认 | 可选边界 |",
+  ].join("\n"));
+  approvePlan();
+  runRecordCaseCommand({ ...p, id: "SC-02", reqs: "REQ-01", plan: "旧任务", requirements: ["旧任务=page"] });
+  runRecordCaseCommand({ ...p, id: "SC-03", status: "未执行" });
+  runRecordCaseCommand({ ...p, id: "SC-04", status: "待确认" });
+  const output = render();
+  const verified = stamp();
+  expect(verified.reqCoverage?.verified?.partialIds).toEqual(["REQ-01"]);
+  expect(verified.decision?.recommendation).toBe("pass");
+  expect(verified.gates.assertions.issues).toEqual([]);
+  expect(verified.warnings.join()).not.toMatch(/旧任务.*补采/);
+  expect(verified.delivery.status).toBe("verified");
+  expect(output.reportMarkdown).not.toMatch(/待补验证|待指定负责人|## 3\. 核心验证受阻/);
+});
+
+it("rejects an obsolete generated report until refreshed, without resurrecting its receipt", () => {
+  approvePlan();
+  const r = render();
+  review(stamp().delivery.revision);
+  writeFileSync(r.reportPath, r.reportMarkdown.replace("delivery:v2", "delivery:v1"));
+  expect(stamp().ok).toBe(false);
+  expect(read().reportReview).not.toBe("current");
+  render();
+  expect(stamp().delivery.reportReview).not.toBe("current");
+});
+
+it("keeps a wholly blocked core in draft even with complete explanations", () => {
+  approvePlan();
+  runRecordCaseCommand({ ...p, id: "SC-01", checks: ["列表=blocked"], reqs: "REQ-01",
+    reason: "无任务数据", next: "发布后检查列表" });
+  cleanupGenCommand(p);
+  const r = reportRenderCommand({ ...p, write: true });
+  writeFileSync(r.reportPath, r.reportMarkdown.replace(/<请用[^>]+>/g, "无实测"));
+  writeFileSync(r.detailsPath, r.detailsMarkdown.replace(/<按需补充[^>]+>/g, "无实测"));
+  const checked = stamp();
+  expect(checked.decision?.recommendation).toBe("pending");
+  expect(checked.gates.report.issues.join()).toContain("核心实测");
+  expect(checked.ok).toBe(false);
+  expect(() => review(checked.delivery.revision)).toThrow();
+
+  // Even a genuine blocker cannot stand in for having exercised the planned core.
+  runBugCommand({ ...p, id: "BUG-01", severity: "P1", title: "入口不可用", cases: "SC-01" });
+  const again = reportRenderCommand({ ...p, write: true, force: true });
+  expect(again.reportMarkdown).toContain("不建议提测");
+  const blocked = stamp();
+  expect(blocked.decision?.recommendation).toBe("block");
+  expect(blocked.gates.report.issues.join()).toContain("核心实测");
+  expect(blocked.delivery.status).toBe("draft");
+});
+
+it("keeps a P2-linked branch limited and checks its disclosure even with no separate risk table", () => {
+  approvePlan();
+  writeFileSync(file(proof), "列表可见，详情入口遮挡");
+  runBugCommand({ ...p, id: "BUG-02", title: "入口遮挡", severity: "P2", cases: "SC-01" });
+  runRecordCaseCommand({ ...p, id: "SC-01", checks: ["列表=pass", "详情=blocked"], reqs: "REQ-01", evidence: [proof] });
+  runRecordCaseCommand({ ...p, id: "SC-01", forCheck: "@A02", blockedBy: "BUG-02" });
+  runVerdictCommand({ ...p, recommendation: "conditional", headline: "入口恢复后核对详情" });
+  cleanupGenCommand(p);
+  const r = reportRenderCommand({ ...p, write: true });
+  writeFileSync(r.detailsPath, r.detailsMarkdown.replace(/<按需补充[^>]+>/g, "已对照样例"));
+  expect(r.reportMarkdown).toContain("修复后复测受阻分支 详情");
+  expect(r.reportMarkdown).not.toContain("## 3. 核心验证受阻");
+  expect(stamp()).toMatchObject({ ok: true, decision: { recommendation: "conditional" }, delivery: { status: "limited" } });
+  writeFileSync(r.reportPath, r.reportMarkdown.replace("修复后复测受阻分支 详情", "已核实"));
+  expect(stamp().gates.report.ok).toBe(false);
+});
+
+it("rejects a blank or foreign scenario proof in readiness and in REQ coverage", () => {
+  approvePlan();
+  writeFileSync(file(proof), "   \n");
+  runRecordCaseCommand({ ...p, id: "SC-01", status: "通过", summary: "已比对列表", passedReqs: "REQ-01", evidence: [proof] });
+  cleanupGenCommand(p);
+  reportRenderCommand({ ...p, write: true });
+  for (const body of ["   \n", JSON.stringify({ meta: { round: "R2" }, request: {}, response: { status: 200 } })]) {
+    writeFileSync(file(proof), body);
+    const checked = stamp();
+    expect(checked.gates.assertions.ok).toBe(false);
+    expect(checked.decision?.recommendation).toBe("pending");
+    expect(checked.reqCoverage?.verified).toBeNull();
+    expect(checked.coreCoverage?.withoutEvidence).toEqual(["SC-01"]);
+  }
+});
+
+it("rejects a stale link on an active defect even when it was never rendered", () => {
+  approvePlan();
+  render(true);
+  const path = file("defects-R1.json");
+  const bugs = JSON.parse(readFileSync(path, "utf8"));
+  bugs.defects[0].evidence = [{ label: "截图", path: "evidence/R1/gone.png" }];
+  writeFileSync(path, JSON.stringify(bugs));
+  const checked = stamp();
+  expect(checked.gates.files.ok).toBe(true);
+  expect(checked.gates.assertions.issues.join()).toMatch(/BUG-01.*gone.png/);
+  expect(checked.decision?.recommendation).toBe("block");
+  expect(checked.ok).toBe(false);
+});
+
+it("cannot cover a failure with another case's card or a non-defect heading", () => {
+  approvePlan();
+  const r = render(true);
+  runBugCommand({ ...p, id: "BUG-01", cases: "SC-02" });
+  const unrelated = stamp();
+  expect(unrelated.gates.report.missingDefectCards).toBe(true);
+  expect(unrelated.gates.report.issues.join()).toContain("SC-01");
+  rmSync(file("defects-R1.json"));
+  writeFileSync(r.reportPath, r.reportMarkdown.replace("### [BUG-01] 未展示任务", "### 环境问题"));
+  expect(stamp().gates.report.missingDefectCards).toBe(true);
+});
+
+it("requires a refresh once an independent blocked branch on a failing case has been resolved", () => {
+  approvePlan();
+  render(true);
+  const c = { ...p, id: "SC-01", reqs: "REQ-01", evidence: [proof] };
+  runRecordCaseCommand({ ...c, checks: ["可预览=blocked"], reason: "角色 A | 角色 B 无权限", next: "授权后\n核对" });
+  const draft = reportRenderCommand({ ...p, write: true, force: true });
+  expect(draft.reportMarkdown).toContain("## 3. 核心验证受阻");
+  expect(stamp().delivery.status).toBe("limited");
+  runRecordCaseCommand({ ...c, checks: ["@A02=pass"] });
+  const stale = stamp();
+  expect(stale.decision).toMatchObject({ recommendation: "block", coreRisks: [] });
+  expect(stale.gates.report.issues.join()).toContain("核心风险");
+  expect(stale.ok).toBe(false);
+  reportRenderCommand({ ...p, write: true, force: true });
+  expect(stamp().delivery.status).toBe("verified");
+});
+
 it("invalidates a changed proof even with the same path, byte count and decision, then requires fresh human review", () => {
   approvePlan();
   render();

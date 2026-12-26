@@ -6,11 +6,12 @@ import { apiRequestCommand } from "../src/commands/api.js";
 import { evidenceVerifyCommand } from "../src/commands/evidence.js";
 import { runExecCommand } from "../src/commands/exec.js";
 import { runInit } from "../src/commands/init.js";
+import { runRecordCaseCommand } from "../src/commands/report.js";
 import { runLogStepCommand, runPaceCommand, runStartCommand } from "../src/commands/run.js";
 import { lintCharterMarkdown } from "../src/core/charter-linter.js";
 import { coverageText, requirementCoverage } from "../src/core/core-coverage.js";
 import { appendStepLog, buildPaceHint, computeRoundPace, readStepLog, summarizeStepLog } from "../src/core/step-log.js";
-import { groupPending, resolveCoverageMatrix, splitPrepAndAction } from "../src/ui-server/report-parser.js";
+import { resolveCoverageMatrix } from "../src/ui-server/report-parser.js";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -27,7 +28,22 @@ function setup() {
 
 const step = { round: "R1", phase: "exec" as const, action: "test", ok: true, retry: false };
 
-it("separates plan, core and proven REQs and keeps per-case acceptance in shared recovery", () => {
+function plannedRound(extra: string[] = []) {
+  const args = setup();
+  writeFileSync(join(args.runDir, "charter.md"), [
+    "## 需求点", "- REQ-01", "## 场景清单",
+    "| 用例 | 对应需求点 | 预期来源 | 执行组 | 安排 | 前提或暂缓原因 |",
+    "| --- | --- | --- | --- | --- | --- |",
+    "| SC-01 | REQ-01 | PRD §1 | G1 | 核心 | 学生已有任务 |", ...extra,
+  ].join("\n"));
+  appendStepLog(args.runDir, { ...step, kind: "cmd", action: "start", durationMs: 0,
+    ts: new Date(Date.now() - 27 * 60000).toISOString() });
+  const proof = "evidence/R1/list.json";
+  writeFileSync(join(args.runDir, proof), '{"count":2}');
+  return { ...args, id: "SC-01", evidence: [proof] };
+}
+
+it("separates plan, core and proven REQs and excludes optional scenarios from core recovery", () => {
   const args = setup();
   const save = (name: string, body: string) => writeFileSync(join(args.runDir, name), body);
   save("charter.md", `## PRD 需求点
@@ -41,7 +57,7 @@ it("separates plan, core and proven REQs and keeps per-case acceptance in shared
 | SC-2 | REQ-02、REQ-03 | B | 条件 | 学生 |`);
   save("proof.txt", "ok");
   save("report-R1.md", `[明细](details-R1.md)
-## 3. 待补验证
+## 3. 核心验证受阻
 | 关联用例 | 原因 | 建议负责人 | 下一步 | 验收标准 |
 | --- | --- | --- | --- | --- |
 | SC-1 | 无数据 | 测试 | 建任务；执行：上传 | 教师可编辑 |
@@ -58,10 +74,10 @@ it("separates plan, core and proven REQs and keeps per-case acceptance in shared
   expect(result).toMatchObject({ ok: true, reqCoverage: {
     total: 3, planned: { percent: 100 }, corePlanned: { percent: 66.7 },
     verified: { percent: 33.3, ids: ["REQ-01"], partialIds: ["REQ-02"] },
-  }, groupedActions: { before: 3, after: 2 } });
+  }, groupedActions: { before: 1, after: 1 } });
   const preview = result.groupedActions!.markdownTable;
-  expect(preview).toContain("SC-1 教师可编辑；SC-2 学生只读");
-  expect(preview).toContain("建任务；SC-1 上传；SC-2 播放");
+  expect(preview).toContain("建任务；执行：上传");
+  expect(preview).not.toMatch(/SC-2|播放|管理员/);
   for (const invalid of [details.replace("REQ-01", "REQ-03"), details.replace("部分覆盖", "阻塞"), details.replace("proof.txt", "missing.txt")]) {
     save("details-R1.md", invalid);
     expect(verify()).toMatchObject({ ok: false, reqCoverage: { verified: null } });
@@ -150,7 +166,7 @@ it("checks actual core results, flags gaps and accepts documented limited report
     missing: ["SC-1", "SC-10"], independentChecks: [{ id: "SC-10", independentCheck: "历史记录可见性" }],
   });
   writeFileSync(join(args.runDir, "report-R1.md"), `[明细](details-R1.md)
-## 3. 待补验证
+## 3. 核心验证受阻
 | 关联用例 | 原因 | 建议负责人 | 下一步 | 验收标准 |
 | --- | --- | --- | --- | --- |
 | SC-1、SC-10 | 写入暂停 | 测试 | 恢复 | 可维护 |`);
@@ -194,7 +210,7 @@ it("keeps DB recovery across commands until probe and ledger reconciliation, wit
   expect(summarizeStepLog(readStepLog(args.runDir, args.round)).uiStepsTotal).toBe(0);
 });
 
-it("keeps historical results and checks exact IDs, shared actions and missing owners", () => {
+it("matches exact core IDs without requiring owners or inheriting unrelated follow-ups", () => {
   const args = setup();
   const detailsMarkdown = `## 1. 完整覆盖矩阵
 
@@ -206,7 +222,7 @@ it("keeps historical results and checks exact IDs, shared actions and missing ow
 | SC-21 | 未执行 | — |
 | SC-22 | 阻塞／未覆盖 | — |`;
   const reportMarkdown = `[明细](details-R1.md)
-## 3. 待补验证
+## 3. 核心验证受阻
 
 | 关联用例 | 原因 | 建议负责人 | 下一步 | 验收标准 |
 | --- | --- | --- | --- | --- |
@@ -215,16 +231,21 @@ it("keeps historical results and checks exact IDs, shared actions and missing ow
   writeFileSync(join(args.runDir, "details-R1.md"), detailsMarkdown);
   writeFileSync(join(args.runDir, "report-R1.md"), reportMarkdown);
   const verify = () => evidenceVerifyCommand({ ...args, requireActions: true });
-  expect(verify().warnings).toContain("缺少完整补测建议：SC-10");
-  const supplement = (owner: string) => writeFileSync(join(args.runDir, "report-R1-actions.md"),
-    reportMarkdown.split("| SC-1、")[0] + `| SC-10 | 权限 | ${owner} | 授权 | 显示 |`);
-  supplement("—");
-  expect(verify().ok).toBe(false);
-  supplement("管理员");
+  writeFileSync(join(args.runDir, "charter.md"), [
+    "## 需求点", "- REQ-01", "## 场景清单",
+    "| 用例 | 对应需求点 | 预期来源 | 执行组 | 安排 | 前提或暂缓原因 |",
+    "| --- | --- | --- | --- | --- | --- |",
+    "| SC-1 | REQ-01 | PRD §1 | G1 | 核心 | 有样本 |",
+    "| SC-10 | REQ-01 | PRD §1 | G1 | 核心 | 有权限 |",
+  ].join("\n"));
+  writeFileSync(join(args.runDir, "proof.txt"), "已验证入口");
+  writeFileSync(join(args.runDir, "details-R1.md"), detailsMarkdown.replace("部分覆盖 | —", "部分覆盖 | [入口](proof.txt)"));
+  expect(verify().gates.assertions.issues.join()).toMatch(/--reason.*SC-10/);
+  writeFileSync(join(args.runDir, "report-R1.md"), reportMarkdown + "\n| SC-10 | 权限 | — | 授权 | — |");
   expect(verify().ok).toBe(true);
   const result = resolveCoverageMatrix({ ...args, reportMarkdown, detailsMarkdown, roundName: args.round });
   expect(result.counts).toMatchObject({ partial: 1, blocked: 1, mixed: 1, pending: 1, untested: 1 });
-  expect(result.rows[1]?.followUps).toEqual([{ reason: "权限", owner: "管理员", next: "授权", done: "显示" }]);
+  expect(result.rows[1]?.followUps).toBeUndefined();
 });
 
 it("accepts custom targetMin (5-120), excludes external waits, and returns active pace hints from exec & api request", async () => {
@@ -419,40 +440,21 @@ it("matches spaced REQ headers, keeps valid REQ stats alongside annotation error
   expect(coverageText(reqCov)).toContain("1/2 (50%)（含 1 项标注异常）");
 });
 
-it("groups pending actions across natural Chinese phrasings while preventing false merges", () => {
-  expect(splitPrepAndAction("先构造关联重练，再核对原任务同步")).toEqual({
-    prep: "构造关联重练",
-    action: "核对原任务同步",
-  });
-  expect(splitPrepAndAction("前置：申请总部权限；验证：分发详情只读")).toEqual({
-    prep: "申请总部权限",
-    action: "分发详情只读",
-  });
-
-  const grouped = groupPending({
-    headers: ["关联用例", "缺口原因", "负责人", "下一步操作", "验收标准"],
-    rows: [
-      // Natural Chinese variations sharing same prep -> merged!
-      ["SC-06", "缺关联重练", "测试", "先构造关联重练，再核对原任务与重练同步", "SC-06 双向同步"],
-      ["SC-29", "缺关联重练", "测试", "构造关联重练后，分别验证学生作答隐藏与回顾", "学生作答隐藏"],
-      // Level-2 shared lead clause (>= 4 chars) within same (reason, owner) -> merged!
-      ["SC-T23", "缺行政班数据", "测试", "准备授权测试行政班样例，检查班级错题本", "展示班级错题"],
-      ["SC-T24", "缺行政班数据", "测试", "准备授权测试行政班样例，检查知识点共性错题", "展示共性错题"],
-      // Anti-false-merge: same (reason, owner) but unrelated preps -> MUST stay separate!
-      ["SC-X1", "缺样例", "测试", "导入专用解析草稿并核对无入口", "草稿无按钮"],
-      ["SC-X2", "缺样例", "测试", "上传超限大文件验证报错保留原值", "报错且原值不变"],
-    ],
-  });
-
-  expect(grouped.rows).toHaveLength(4);
-  // Row 0: merged SC-06 + SC-29 without duplicating "SC-06" prefix in acceptance criteria
-  expect(grouped.rows[0]?.[0]).toBe("SC-06、SC-29");
-  expect(grouped.rows[0]?.[3]).toBe("构造关联重练；SC-06 核对原任务与重练同步；SC-29 验证学生作答隐藏与回顾");
-  expect(grouped.rows[0]?.[4]).toBe("SC-06 双向同步；SC-29 学生作答隐藏");
-  // Row 1: Level-2 shared lead clause merged
-  expect(grouped.rows[1]?.[0]).toBe("SC-T23、SC-T24");
-  expect(grouped.rows[1]?.[3]).toContain("准备授权测试行政班样例");
-  // Rows 2 & 3: unrelated rows stayed separate
-  expect(grouped.rows[2]?.[0]).toBe("SC-X1");
-  expect(grouped.rows[3]?.[0]).toBe("SC-X2");
+it("groups only identical causes AND recovery steps in the read-only preview", () => {
+  const p = plannedRound([2, 3, 4].map(n =>
+    `| SC-0${n} | REQ-01 | PRD §1 | G${n} | 核心 | 有旧任务 |`));
+  for (const [id, reason, next] of [
+    ["SC-01", "账号 1 未授权。", "授权后核对学生列表"],
+    ["SC-02", "账号 1 未授权", "授权后核对学生列表。"],
+    ["SC-03", "账号 1 未授权", "授权后核对学生详情"],
+    ["SC-04", "账号 2 未授权", "授权后核对学生列表"],
+  ] as const) {
+    runRecordCaseCommand({ ...p, id, reqs: "REQ-01", checks: ["入口=pass", "内容=blocked"], reason, next });
+  }
+  writeFileSync(join(p.runDir, "report-R1.md"), "# 草稿");
+  const preview = evidenceVerifyCommand({ ...p, groupActions: true }).groupedActions;
+  expect(preview).toMatchObject({ before: 4, after: 3 });
+  expect(preview?.markdownTable).toMatch(/SC-01、SC-02.*账号 1.*学生列表/);
+  expect(preview?.markdownTable).toMatch(/SC-03.*账号 1.*学生详情/);
+  expect(preview?.markdownTable).toMatch(/SC-04.*账号 2.*学生列表/);
 });

@@ -54,7 +54,7 @@
                 {{ preview.overview.verdictReason }}
               </div>
               <div>
-                已登记 {{ preview.overview.defectCount }} 个独立缺陷，另有 {{ preview.overview.pendingCount }} 项待补验证，默认收起明细。
+                已登记 {{ preview.overview.defectCount }} 个独立缺陷。<template v-if="preview.overview.pendingCount">{{ preview.overview.pendingCount }} 项核心验证受阻。</template>
               </div>
               <div class="num">
                 <strong>预计体积：</strong>

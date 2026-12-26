@@ -511,18 +511,17 @@ export function resolveRoundDefects(params: {
   runDir: string;
   round: string;
   reportMarkdown?: string | null;
-  policy?: "strict-v1" | "strict-v2";
 }): {
   source: "defects-json" | "report-md-legacy" | "none";
   defects: StoredDefect[];
   conflict?: string;
 } {
   const structured = loadDefectsFile(params.runDir, params.round);
-  if (structured && params.policy === "strict-v2" && structured.round !== params.round) {
+  if (structured && structured.round !== params.round) {
     return { source: "defects-json", defects: [], conflict: "缺陷清单与当前轮次不符，请复核" };
   }
   // An explicitly empty ledger supersedes the cards in a previous render.
-  if (structured && (structured.defects.length > 0 || params.policy === "strict-v2")) {
+  if (structured) {
     return { source: "defects-json", defects: structured.defects };
   }
 

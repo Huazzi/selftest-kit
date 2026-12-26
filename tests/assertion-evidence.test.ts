@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
@@ -226,7 +226,7 @@ it("never interprets malformed requirement metadata as satisfied", () => {
   }
 });
 
-it("renders only unresolved assertion actions, separates contract review, and permits an honest limited report", () => {
+it("keeps evidence diagnostics in details and requires only the cause and next step for core gaps", () => {
   runRecordCaseCommand({ ...p, plan: "响应状态;列表项;页面字段", reqs: "REQ-01",
     requirements: ["响应状态=http", "列表项=array:data.list", "页面字段=json:data.title"] });
   runRecordCaseCommand({ ...p, checks: ["@A01=pass", "@A02=pass"], evidence: [save(missing)] });
@@ -236,10 +236,9 @@ it("renders only unresolved assertion actions, separates contract review, and pe
   expect(report.stats.counts.partial).toBe(1);
   expect(report.detailsMarkdown).toContain("断言 1/3");
   expect(report.detailsMarkdown).not.toContain("PRIVATE_VALUE");
-  const actions = report.reportMarkdown.split("## 3. 待补验证")[1]!.split("## 4.")[0]!;
-  expect(actions).toMatch(/A02.*列表项.*req-1.*正文.*补采/);
-  expect(actions).toMatch(/A03.*页面字段.*data.title.*契约/);
-  expect(actions).not.toContain("响应状态");
+  expect(report.detailsMarkdown).toMatch(/A02.*列表项.*req-1.*正文/);
+  expect(report.detailsMarkdown).toMatch(/A03.*页面字段.*data.title/);
+  expect(report.reportMarkdown).not.toMatch(/req-1|data.title|按角色和前后状态|待指定负责人/);
   const rejected = verify();
   expect(rejected.gates.assertions.ok).toBe(false);
   expect(rejected.gates.assertions.issues.join()).toMatch(/SC-01.*A02.*req-1/);
@@ -248,6 +247,10 @@ it("renders only unresolved assertion actions, separates contract review, and pe
 
   runRecordCaseCommand({ ...p, checks: ["@A02=pending", "@A03=pending"] });
   render();
+  expect(verify().gates.assertions.issues.join()).toContain("--reason");
+  runRecordCaseCommand({ ...p, reason: "样本尚未返回完整数据", next: "更换有列表和详情的样本核对" });
+  const updated = render();
+  expect(updated.reportMarkdown).toContain("样本尚未返回完整数据");
   const limited = verify();
   expect(limited.gates.assertions.issues).toEqual([]);
   expect(limited.ok).toBe(true);
@@ -394,6 +397,76 @@ it("accepts several pages for a bare page rule but still binds precise page and 
   expect(record("http,db:落库", ["落库=" + req]).passed).toBe(0);
   expect(record("http,db:前,db:后", [req, "前=" + db, "后=" + db]).passed).toBe(0);
   expect(record("http,db:落库", [req, "落库=" + save([], "empty.json")]).passed).toBe(1);
+});
+
+it("reserves exact pages before matching bare pages in either rule order, including file aliases", () => {
+  const before = page("before"), next = page("next");
+  const alias = "evidence/R1/alias.txt", link = "evidence/R1/link.txt", shot = "evidence/R1/shot.png";
+  symlinkSync("before.txt", join(runDir, alias));
+  linkSync(join(runDir, before), join(runDir, link));
+  writeFileSync(join(runDir, shot), Buffer.from("89504e470d0a1a0a", "hex"));
+  const exact = "before=" + before;
+  for (const rules of ["page,page:before", "page:before,page"]) {
+    const record = (...evidence: string[]) => runRecordCaseCommand({ ...p, checks: ["翻页=pass"],
+      reqs: "REQ-01", requirements: ["翻页=" + rules], evidence }).assertionCoverage!;
+    expect(record(exact).passed).toBe(0);
+    expect(record(exact, alias).passed).toBe(0);
+    expect(record(exact, link).passed).toBe(0);
+    expect(record(exact, "before=" + next, shot).passed).toBe(0);
+    for (const refs of [[exact, next, shot], [shot, next, exact]]) {
+      const result = record(...refs);
+      expect(result).toMatchObject({ passed: 1, supplements: [], reviews: [] });
+      expect(result.observations.filter(o => o.requirement === "page:before")).toMatchObject([{ target: before }]);
+      expect(result.observations.filter(o => o.requirement === "page").map(o => o.target).sort()).toEqual([next, shot]);
+    }
+  }
+});
+
+it("checks every explicit reference before matching a valid page, including blank and foreign materials", () => {
+  const valid = page("valid"), blank = page("blank"), denied = page("denied");
+  const empty = "evidence/R1/empty.json", old = "evidence/R2/old.txt";
+  writeFileSync(join(runDir, empty), "");
+  writeFileSync(join(runDir, blank), " \t\n");
+  chmodSync(join(runDir, denied), 0);
+  mkdirSync(join(runDir, "evidence/R2"));
+  writeFileSync(join(runDir, old), "上一轮");
+  const external = join(p.cwd, "outside.txt");
+  writeFileSync(external, "DO_NOT_READ");
+  const escape = "evidence/R1/outside.txt", previous = "evidence/R1/previous.txt";
+  symlinkSync(external, join(runDir, escape));
+  symlinkSync(join(runDir, old), join(runDir, previous));
+  writeFileSync(join(runDir, "details-R2.md"), "旧明细");
+  const bad = [blank, denied, empty, old, escape, previous, "evidence/R1/no.txt", "../outside.txt",
+    "evidence/R1/%2e%2e/%2e%2e/charter.md", "charter.md", "run.json", "details-R2.md",
+    save({ ...missing, round: "R2" }), save({ ...missing, runId: "other" }, "other.json")];
+  const result = runRecordCaseCommand({ ...p, checks: ["页面=pass"], requirements: ["页面=page"],
+    reqs: "REQ-01", evidence: [valid, ...bad] }).assertionCoverage!;
+  expect(result.passed).toBe(0);
+  expect(result.observations).toMatchObject(bad.map(target => ({
+    target, outcome: "missing", invalidReference: true, reason: expect.stringContaining(target),
+  })));
+  expect(JSON.stringify(result)).not.toContain("DO_NOT_READ");
+  render();
+  const strict = verify();
+  expect(strict.ok).toBe(false);
+  for (const target of bad) expect(strict.gates.assertions.issues.join()).toContain(target);
+});
+
+it.each(["pass", "pending", "blocked"])("reports invalid %s references even when they never appeared in Markdown", status => {
+  const record = runRecordCaseCommand({ ...p, checks: ["页面=" + status], requirements: ["页面=page"],
+    evidence: [page("valid")], reqs: "REQ-01", reason: "下一页尚未加载", next: "加载后核对列表" });
+  render();
+  const data = JSON.parse(readFileSync(record.filePath, "utf8"));
+  const hidden = "evidence/R1/hidden.json";
+  data.cases[0].checks[0].evidence.push({ label: "遗漏", path: hidden }, { label: "空白", path: " " }, null);
+  writeFileSync(record.filePath, JSON.stringify(data));
+  const check = verify();
+  expect(check.gates.files.ok).toBe(true);
+  expect(check.gates.assertions.ok).toBe(false);
+  expect(check.gates.assertions.issues.join()).toContain(hidden);
+  expect(check.assertionCoverage?.observations).toMatchObject([hidden, "", ""].map(target => ({
+    outcome: "missing", target, invalidReference: true, recordedStatus: status,
+  })));
 });
 
 it("ties a cross-role readback to the exact task, request and action and rejects swapped capture steps", () => {

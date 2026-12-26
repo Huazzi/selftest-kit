@@ -11,7 +11,7 @@ import type { RunFile } from "./schemas.js";
 import { readStepLog } from "./step-log-file.js";
 import { stableReportText } from "./timing-report.js";
 
-export const deliveryMarker = "<!-- selftest:delivery:v1 -->";
+export const deliveryMarker = "<!-- selftest:delivery:v2 -->";
 
 export function digest(value: unknown) {
   return createHash("sha256").update(Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest("hex");

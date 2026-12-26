@@ -1,5 +1,5 @@
 import { reviewCore, type CoreGap } from "./core-coverage.js";
-import { isActiveDefect, resolveRoundDefects, type StoredDefect } from "./defect-store.js";
+import { isActiveDefect, type StoredDefect } from "./defect-store.js";
 import type { RoundVerdict, RunRound } from "./schemas.js";
 
 export type Recommendation = RoundVerdict["recommendation"] | "pending" | "review";
@@ -19,9 +19,29 @@ export interface RoundDecision {
   headline: string;
   reason: string;
   failureCount: number;
+  failedCaseIds: string[];
   conflict?: string;
-  coreRisks?: CoreRisk[];
-  activeDefects?: ActiveDefect[];
+  coreRisks: CoreRisk[];
+  activeDefects: ActiveDefect[];
+}
+
+export function blockedRetestNote(defect: ActiveDefect): string | undefined {
+  if (!defect.blockedBranches.length) return;
+  const behaviors = [...new Set(defect.blockedBranches.map(b => b.behavior))].join("、");
+  return "修复后复测受阻分支 " + behaviors;
+}
+
+export function coreRiskTable(decision: RoundDecision) {
+  const headers = ["关联用例", "未验证行为", "原因", "下一步"];
+  const rows = decision.coreRisks.map(({ branches, reason, next }) => [
+    [...new Set(branches.map(b => b.caseId))].join("、"),
+    [...new Set(branches.map(b => b.behavior))].join("、"),
+    reason || "—", next || "—",
+  ].map(cell => cell.replace(/\r?\n/g, " ").trim()));
+  const markdownTable = [headers, headers.map(() => "---"), ...rows].map(cells =>
+    "| " + cells.map(s => s.replace(/\|/g, "\\|")).join(" | ") + " |").join("\n");
+  return { before: decision.coreRisks.reduce((n, item) => n + item.branches.length, 0),
+    after: rows.length, table: { headers, rows }, markdownTable };
 }
 
 export const DECISION_MARKER = "<!-- selftest:decision -->";
@@ -63,13 +83,8 @@ export function reportRecommendation(markdown: string): Recommendation | undefin
 }
 
 interface DecisionInput {
-  // Keep existing delivery surfaces on v1 until verification and export switch together.
-  policy?: "strict-v1" | "strict-v2";
   round: RunRound;
   review: ReturnType<typeof reviewCore>;
-  defects: StoredDefect[];
-  defectConflict?: string;
-  reportMarkdown: string | null;
 }
 
 // Group only for presentation. Recommendation and resume always use the original gaps.
@@ -103,12 +118,13 @@ function summarizeRisks(gaps: CoreGap[], active: StoredDefect[]) {
 }
 
 /** Pure projection. Only an amendment can supersede the original manual verdict. */
-export function decideRound({ round, review, defects, reportMarkdown, policy, defectConflict }: DecisionInput): RoundDecision {
-  const { matrix, coreCoverage: core, reqCoverage, assertionCoverage, evidencedCount } = review;
+export function decideRound({ round, review }: DecisionInput): RoundDecision {
+  const { matrix, coreCoverage: core, reqCoverage, evidencedCount, defects, reportMarkdown, defectConflict } = review;
   const failed = matrix.rows.filter(row => row.normalizedStatus === "fail" || row.unverifiedFailure ||
     row.failedReqs?.length || row.checks?.some(check => check.status === "fail"));
+  const failedCaseIds = failed.map(row => row.caseId.split(/\s+/)[0]!);
   const active = defects.filter(isActiveDefect);
-  const summary = policy === "strict-v2" ? summarizeRisks(review.coreGaps, active) : undefined;
+  const summary = summarizeRisks(review.coreGaps, active);
   const high = active.filter(d => d.severity === "P0" || d.severity === "P1");
   const amendment = round.amendments.at(-1);
   const legacy = matrix.source !== "case-results-json" && !amendment && !round.verdict;
@@ -118,17 +134,16 @@ export function decideRound({ round, review, defects, reportMarkdown, policy, de
     : round.verdict ? [round.verdict.headline, ...round.verdict.reasons].join("。") : "";
   const result = (recommendation: Recommendation, reason: string, conflict?: string,
     headline = labels[recommendation]): RoundDecision => ({
-    recommendation, headline, failureCount: failed.length, ...summary, ...(conflict ? { conflict } : {}),
+    recommendation, headline, failureCount: failed.length, failedCaseIds, ...summary, ...(conflict ? { conflict } : {}),
     reason: [conflict, reason, conflict ? amendment && `更正记录「${amendment.conclusion}」的理由为${explanation}` : explanation]
       .filter(Boolean).join("。"),
   });
 
   const unknown = amendment && !manual ? "更正结论无法识别，请人工复核" : undefined;
   if (failed.length || high.length) {
-    const ids = failed.map(row => row.caseId.split(/\s+/)[0]);
     const reqs = reqCoverage?.validVerified?.failedIds ?? [];
     const reason = [
-      failed.length && `失败场景 ${ids.join("、")}`,
+      failed.length && `失败场景 ${failedCaseIds.join("、")}`,
       reqs.length && `失败需求 ${reqs.join("、")}`,
       high.length && `活动缺陷 ${high.map(d => d.id + " (" + d.severity + ")").join("、")}`,
       failed.length && !defects.length && "失败场景待归并为缺陷",
@@ -150,41 +165,30 @@ export function decideRound({ round, review, defects, reportMarkdown, policy, de
       reportMarkdown?.includes(`](case-results-${round.round}.json)`)) {
     return result("review", "", "报告引用的结构化结果缺失，请复核");
   }
-  if (policy === "strict-v2") {
-    if (defectConflict) return result("review", "", defectConflict);
-    const conflicts = core ? [...core.invalid, ...core.conflicts] : [];
-    if ((review.charterPresent && !review.charterValid) || conflicts.length) {
-      return result("review", conflicts.join("、"), "核心清单或实测记录存在冲突，请复核");
-    }
-    if (!core || !review.testedCoreCount) {
-      return result("pending", core ? "尚无可核实的核心实测" : "尚无有效核心清单",
-        manual === "pass" || manual === "conditional" ? "人工建议缺少核心实测依据，请复核" : undefined);
-    }
+  if (!matrix.rows.length && !defectConflict) {
+    return result("pending", "尚无可核实的核心实测", manual ? "人工建议缺少实测依据，请复核" : undefined);
   }
-  if (!evidencedCount) {
-    if (legacy && active.length && !manual) return result("review", "历史报告有缺陷记录，缺少实测矩阵", undefined, "存在缺陷");
-    return result("pending", "尚无可核实的实测结果", manual === "pass" || manual === "conditional"
-      ? "人工建议缺少实测依据，请复核" : undefined);
+  if (defectConflict) return result("review", "", defectConflict);
+  const conflicts = core ? [...core.invalid, ...core.conflicts] : [];
+  if ((review.charterPresent && !review.charterValid) || conflicts.length) {
+    return result("review", conflicts.join("、"), "核心清单或实测记录存在冲突，请复核");
+  }
+  if (!core || !review.testedCoreCount) {
+    return result("pending", core ? "尚无可核实的核心实测" : "尚无有效核心清单",
+      manual === "pass" || manual === "conditional" ? "人工建议缺少核心实测依据，请复核" : undefined);
   }
 
   const legacyPass = legacy && manual === "pass" && matrix.counts.pass === matrix.counts.total &&
     evidencedCount === matrix.counts.total;
-  const gaps = summary ? [
+  const gaps = [
     ...summary.coreRisks.map(({ branches, reason, next }) => {
       const behavior = [...new Set(branches.map(b => b.behavior))].join("、");
       return [`${behavior} 尚未验证`, reason, next].filter(Boolean).join("，");
     }),
     ...summary.activeDefects.filter(d => d.blockedBranches.length)
       .map(d => `${d.blockedBranches.map(b => b.behavior).join("、")} 受 ${d.id} 影响，需复测`),
-  ] : [
-    core?.unfinished.length && `核心场景待补 ${core.unfinished.join("、")}`,
-    !legacyPass && (!core || !review.charterValid) && "请核对核心清单",
-    active.length && `活动缺陷 ${active.map(d => d.id).join("、")}`,
-    (assertionCoverage?.pending || assertionCoverage?.blocked) && "仍有未决断言",
-    (assertionCoverage?.missingEvidence.length || evidencedCount < matrix.counts.pass + matrix.counts.partial) && "实测证据不足",
-    (reqCoverage?.issues.length || reqCoverage?.warnings.length || reqCoverage?.validVerified?.partialIds.length) && "需求覆盖待复核",
-  ].filter(Boolean);
-  if (summary ? review.coreGaps.length : gaps.length) {
+  ];
+  if (review.coreGaps.length) {
     return manual === "pass"
       ? result("review", gaps.join("，"), "人工建议与验证缺口冲突，请复核")
       : result("conditional", gaps.join("，"));
@@ -197,12 +201,10 @@ export function decideRound({ round, review, defects, reportMarkdown, policy, de
 
 export function readRoundDecision(params: {
   runDir: string;
-  policy?: DecisionInput["policy"];
   round: RunRound;
   reportMarkdown: string | null;
 }): RoundDecision {
   const { runDir, round, reportMarkdown } = params;
   const review = reviewCore(runDir, round.round);
-  const { defects, conflict } = resolveRoundDefects({ runDir, round: round.round, reportMarkdown, policy: params.policy });
-  return decideRound({ round, review, defects, defectConflict: conflict, reportMarkdown, policy: params.policy });
+  return decideRound({ round, review: { ...review, reportMarkdown } });
 }

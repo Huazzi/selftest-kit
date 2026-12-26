@@ -7,7 +7,7 @@ import { digest, roundRevision } from "./round-revision.js";
 import { loadRunFile } from "./run-store.js";
 import type { SelftestConfig } from "./schemas.js";
 
-const policy = "strict-v1";
+const policy = "strict-v2";
 const labels = {
   draft: "草稿", verified: "已核证正式版", limited: "已核证受限版", stale: "已过期", legacy: "历史报告，未核实",
 };
@@ -57,7 +57,7 @@ function inspect(runDir: string, round: string, config?: SelftestConfig) {
   } else if (verified.policy !== policy || verified.factsRevision !== factsRevision || verified.reportRevision !== reportRevision) {
     status = "stale";
     const change = verified.policy !== policy ? "核证规则" : verified.factsRevision !== factsRevision ? "范围、结果或证据" : "报告或附件";
-    reason = change + "有变化，请复核并重新执行严格核证";
+    reason = change + "有变化，请刷新主报告，重新严格核证并审阅";
   } else if (!verified.ok) {
     reason = "最近一次严格核证未通过";
   } else if (verified.limits.length) {

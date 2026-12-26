@@ -107,7 +107,7 @@ describe("Batches 1-4: reliability fixes, assertion-driven coverage, act/API pri
     expect(parsed.allowHttpError).toBe(true);
   });
 
-  it("Batch 1 (real-run fixture regression): backfills dimensions, preserves failed-case followUps & narratives, blocks placeholders/missing defects, and scans jsonl/mobile/binary counts", () => {
+  it("Batch 1 (real-run fixture regression): backfills dimensions, retains failures without duplicate actions and preserves narratives, blocks placeholders/missing defects, and scans jsonl/mobile/binary counts", () => {
     const cwd = createTempProject();
     const started = runStartCommand({
       cwd,
@@ -130,7 +130,7 @@ describe("Batches 1-4: reliability fixes, assertion-driven coverage, act/API pri
     writeFileSync(join(evDir, "sc02-portrait.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     writeFileSync(join(evDir, "sc15-menu.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
 
-    // 1. Report render should auto-backfill dimensions from charter.md and include failed cases with followUp in pending table
+    // 1. Report render should auto-backfill dimensions from charter.md and keep failed cases in the decision
     const rendered = reportRenderCommand({
       cwd,
       runId: started.runId,
@@ -141,7 +141,11 @@ describe("Batches 1-4: reliability fixes, assertion-driven coverage, act/API pri
     expect(rendered.detailsMarkdown).toContain("| FUNC, RULE, CONS |");
     expect(rendered.reportMarkdown).toContain("SC-02");
     expect(rendered.reportMarkdown).toContain("SC-15");
-    expect(rendered.reportMarkdown).toContain("BUG-02使特定在班学生画像主链路失败");
+    expect(rendered.reportMarkdown).toContain("不建议提测");
+    const risks = rendered.reportMarkdown.split("## 3. 核心验证受阻")[1]!.split("## 4.")[0]!;
+    expect(risks).toContain("SC-06");
+    expect(risks).toContain("SC-10");
+    expect(risks).not.toMatch(/SC-02|SC-15/);
     expect(rendered.reportMarkdown).toContain("目标版本 `feature/study-permission@69d58e2`");
     expect(rendered.reportMarkdown).toContain("测试服部署版本 `未知`");
 

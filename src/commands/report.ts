@@ -20,11 +20,10 @@ import { reportAssets } from "../core/assets.js";
 import { coverageText, reviewCore } from "../core/core-coverage.js";
 import { renderStatusBlock, syncReportStatusBlock } from "../core/report-status.js";
 import { deliveryMarker } from "../core/round-revision.js";
-import { decideRound, renderDecision, reportRecommendation } from "../core/round-decision.js";
+import { blockedRetestNote, coreRiskTable, decideRound, renderDecision, reportRecommendation } from "../core/round-decision.js";
 import {
   isActiveDefect,
   loadDefectsFile,
-  resolveRoundDefects,
   renderDefectsForReport,
 } from "../core/defect-store.js";
 import { findRunDir, loadRunFile } from "../core/run-store.js";
@@ -35,7 +34,6 @@ import {
 } from "../core/step-log.js";
 import {
   computeCoverageCounts,
-  groupPending,
 } from "../ui-server/report-parser.js";
 import { detailedTiming } from "../core/timing.js";
 import { replaceTimingBlock, timingBlock } from "../core/timing-report.js";
@@ -599,6 +597,7 @@ export function reportRenderCommand(params: {
   const preservedDetails = extractNarrativeBlocks(existingDetailsMd);
   const preservedReport = extractNarrativeBlocks(existingReportMd);
   const review = reviewCore(runDir, params.round, reportPath);
+  const decision = decideRound({ round: roundObj, review });
   const resolved = review.matrix;
   const counts = resolved.counts;
   const reqCov = review.reqCoverage;
@@ -703,11 +702,7 @@ export function reportRenderCommand(params: {
     "",
     "## 1. 完整覆盖矩阵（按业务场景与需求点）",
     "",
-    "> 本表由 `selftest report render` 基于 `case-results-" +
-      params.round +
-      ".json` 与 `charter.md` 确定性生成；处理动作见主报告 [待补验证](report-" +
-      params.round +
-      ".md#3-待补验证)。",
+    `> 本表由本轮场景结果和清单生成。${decision.coreRisks.length ? `受阻原因见[主报告](report-${params.round}.md#3-核心验证受阻)。` : ""}`,
     "",
     "| 场景 / 用例 | 对应需求点 | 维度标签 | 预期来源（PRD / EXP） | 结果 | 已验证断言与剩余缺口 | 完整通过REQ | 失败REQ | 部分验证REQ | 证据 |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -784,78 +779,13 @@ export function reportRenderCommand(params: {
     ? `核心场景 ${review.coreCoverage.total} 项（通过 ${review.coreCoverage.passed} / 失败 ${review.coreCoverage.failed} / 部分覆盖 ${review.coreCoverage.partial} / 未闭环 ${review.coreCoverage.unfinished.length}）`
     : "未定义核心执行组";
 
-  // Build grouped pending actions table from stored followUp objects
-  // Include failed cases that carry explicit followUp OR still have pending/blocked assertions
-  const rawFollowUpRows: string[][] = [];
-  const evidenceActions = review.assertionCoverage
-    ? [...review.assertionCoverage.supplements, ...review.assertionCoverage.reviews] : [];
-  for (const c of stored.cases) {
-    const row = resolved.rows.find(r => r.caseId === c.id);
-    const actions = evidenceActions.filter(a => a.caseId === c.id);
-    for (const action of actions) {
-      rawFollowUpRows.push([
-        c.id, [action.assertionId, action.text, action.reason].filter(Boolean).join(" · "),
-        c.followUp?.owner ?? "测试", action.next, "材料可核对并已按业务预期判定该断言",
-      ]);
-    }
-    const openChecks = (row?.checks ?? []).filter(
-      (chk) => (chk.status === "pending" || chk.status === "blocked") && !actions.some(a => a.text === chk.text),
-    );
-    const status = row?.result ?? c.status;
-    const requiresFollowUp = ["部分覆盖", "阻塞", "未执行", "待确认"].includes(status);
-    if (status === "通过" && !openChecks.length) continue;
-    if (!requiresFollowUp && !c.followUp && openChecks.length === 0) continue;
-    if (c.followUp) {
-      rawFollowUpRows.push([
-        c.id,
-        c.followUp.reason,
-        c.followUp.owner ?? "—",
-        c.followUp.next,
-        c.followUp.done ?? "—",
-      ]);
-    } else if (openChecks.length > 0) {
-      const names = openChecks.map((x) => x.text).join("、");
-      rawFollowUpRows.push([
-        c.id,
-        `尚有 ${openChecks.length} 条独立断言未闭环：${names}`,
-        "测试",
-        `续测并补齐断言：${names}`,
-        `全部剩余断言均获本地证据并确认通过或提交缺陷`,
-      ]);
-    } else if (requiresFollowUp && !actions.length) {
-      rawFollowUpRows.push([
-        c.id,
-        "<待补充缺口原因>",
-        "<待指定负责人>",
-        "<待补充下一步操作>",
-        "<待补充验收标准>",
-      ]);
-    }
-  }
-  const pendingHeaders = ["关联用例", "原因", "建议负责人", "下一步", "验收标准"];
-  const groupedPending =
-    rawFollowUpRows.length > 0
-      ? groupPending({ headers: pendingHeaders, rows: rawFollowUpRows })
-      : { headers: pendingHeaders, rows: [] };
-
-  const pendingTableMd =
-    groupedPending.rows.length > 0
-      ? [
-          `| ${groupedPending.headers.join(" | ")} |`,
-          `| ${groupedPending.headers.map(() => "---").join(" | ")} |`,
-          ...groupedPending.rows.map(
-            (r) => `| ${r.map((cell) => escapeCell(cell)).join(" | ")} |`,
-          ),
-        ]
-      : ["暂无待补验证项。"];
-
   const cleanup = readCleanupScript(runDir, runFile, roundObj, loaded.config.database.cleanup_table_order);
   const cleanupFile = cleanup.fileName;
-  const resolvedDefects = resolveRoundDefects({ runDir, round: params.round, reportMarkdown: existingReportMd });
-  const structuredDefects = resolvedDefects.source === "defects-json" ? resolvedDefects.defects : [];
-  const decision = decideRound({
-    round: roundObj, review, defects: resolvedDefects.defects, reportMarkdown: existingReportMd,
-  });
+  const structuredDefects = review.defectSource === "defects-json" ? review.defects.map(defect => {
+    const active = decision.activeDefects.find(card => card.id === defect.id);
+    const note = active && blockedRetestNote(active);
+    return note ? { ...defect, acceptance: [...defect.acceptance, note] } : defect;
+  }) : [];
   // Older anchored narratives included the generated label. Only the explanation is editable.
   const narrative = preservedReport.verdict?.replace(/^-\s*\*\*提测建议\*\*[：:].*$/gm, "").trim();
   const previous = existingReportMd && reportRecommendation(existingReportMd);
@@ -909,13 +839,12 @@ export function reportRenderCommand(params: {
           defectsDefault,
           "<!-- selftest:narrative:defects:end -->",
         ]
-      : wrapNarrative("defects", {}, resolvedDefects.defects.length && riskNotes
+      : wrapNarrative("defects", {}, review.defects.length && riskNotes
           ? riskNotes : [defectsDefault, riskNotes].filter(Boolean).join("\n\n"))),
     "",
-    "## 3. 待补验证",
-    "",
-    ...pendingTableMd,
-    "",
+    ...(decision.coreRisks.length ? [
+      "## 3. 核心验证受阻", "", coreRiskTable(decision).markdownTable, "",
+    ] : []),
     "## 4. 产品维度覆盖摘要",
     "",
     charterLint

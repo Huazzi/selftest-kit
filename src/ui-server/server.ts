@@ -40,7 +40,7 @@ import {
   findRunDir,
   loadRunFile,
 } from "../core/run-store.js";
-import { decideRound, readRoundDecision } from "../core/round-decision.js";
+import { coreRiskTable, decideRound, readRoundDecision } from "../core/round-decision.js";
 import { ConfigSchema, type RunFile, type SelftestConfig } from "../core/schemas.js";
 import { readDelivery } from "../core/delivery.js";
 import { reviewRoundCommand } from "../commands/review.js";
@@ -1045,11 +1045,11 @@ export function createUiServer(options: UiServerOptions): {
           detailsMarkdown,
           roundName,
         });
-        const resolvedDefects = resolveRoundDefects({
-          runDir,
-          round: roundName,
-          reportMarkdown,
-        });
+        const decision = decideRound({ round: roundObj, review });
+        if (coverageResolved.source === "case-results-json") {
+          structuredReport.pendingTable = decision.coreRisks.length ? coreRiskTable(decision).table : null;
+          structuredReport.pendingProseMarkdown = null;
+        }
         const detailsSections = parseDetailsSections(detailsMarkdown);
         const visualComparisons = parseVisualComparisons(
           detailsMarkdown,
@@ -1083,9 +1083,7 @@ export function createUiServer(options: UiServerOptions): {
           roundName,
           referencedSet,
         );
-        const summary = roundSummary(runDir, runFile, roundObj, reportMarkdown, ws.config, decideRound({
-          round: roundObj, review, defects: resolvedDefects.defects, reportMarkdown,
-        }));
+        const summary = roundSummary(runDir, runFile, roundObj, reportMarkdown, ws.config, decision);
         const stepLog = summary.delivery.invalidLog ? [] : readStepLog(runDir, roundName);
         const compare =
           runFile.rounds.length >= 2 ? compareRounds(runFile) : null;
@@ -1110,8 +1108,8 @@ export function createUiServer(options: UiServerOptions): {
           detailsMarkdown,
           detailsSections,
           structuredReport,
-          structuredDefects: resolvedDefects.defects,
-          defectSource: resolvedDefects.source,
+          structuredDefects: review.defects,
+          defectSource: review.defectSource,
           addendums,
           coverageSource: coverageResolved.source,
           reqCoverageText: coverageText(review.reqCoverage),

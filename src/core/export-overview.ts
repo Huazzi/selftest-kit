@@ -3,7 +3,6 @@ import { basename, extname, join, resolve } from "node:path";
 import { lintCharterMarkdown } from "./charter-linter.js";
 import { reviewCore } from "./core-coverage.js";
 import {
-  resolveRoundDefects,
   type DefectSeverity,
   type StoredDefect,
 } from "./defect-store.js";
@@ -21,11 +20,10 @@ import {
   scanTextForSecrets,
   type SanitizeFinding,
 } from "./sanitizer.js";
-import { decideRound, type Recommendation } from "./round-decision.js";
+import { coreRiskTable, decideRound, type Recommendation } from "./round-decision.js";
 import {
   parseStructuredReport,
   type CoverageMatrixRow,
-  type ParsedTable,
 } from "../ui-server/report-parser.js";
 import { CliError } from "../utils/output.js";
 
@@ -204,16 +202,11 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
   const counts = resolvedMatrix.counts;
   const charterLint = charterMd ? lintCharterMarkdown(charterMd) : null;
 
-  const resolvedDefects = resolveRoundDefects({
-    runDir: params.runDir,
-    round: params.round,
-    reportMarkdown: reportMd,
-  });
-  const defects = [...resolvedDefects.defects].sort(
+  const defects = [...review.defects].sort(
     (a, b) => severityOrder(a.severity) - severityOrder(b.severity),
   );
 
-  const verdict = decideRound({ round: roundObj, review, defects: resolvedDefects.defects, reportMarkdown: reportMd });
+  const verdict = decideRound({ round: roundObj, review });
 
   // Compute key metrics
   const reqActive = review.reqCoverage?.verified ?? review.reqCoverage?.validVerified;
@@ -237,17 +230,8 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
     p3Count > 0 ? `P3:${p3Count}` : "",
   ].filter(Boolean);
 
-  // Pending count & table
-  const pendingCount =
-    counts.partial + counts.blocked + counts.untested + counts.pending + counts.mixed;
-  const pendingBreakdown = [
-    counts.partial > 0 ? `部分覆盖 ${counts.partial}` : "",
-    counts.blocked > 0 ? `阻塞 ${counts.blocked}` : "",
-    counts.untested > 0 ? `未执行 ${counts.untested}` : "",
-    counts.pending > 0 ? `待确认 ${counts.pending}` : "",
-    counts.mixed > 0 ? `阻塞或未覆盖 ${counts.mixed}` : "",
-  ].filter(Boolean);
-  const pendingTable: ParsedTable | null = structured?.pendingTable ?? null;
+  const pendingCount = verdict.coreRisks.length;
+  const pendingTable = pendingCount ? coreRiskTable(verdict).table : null;
 
   // Prepare inline screenshots (defects only)
   const embeddedShots: Array<{
@@ -417,12 +401,11 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
 
   // Pending table HTML inside default-collapsed disclosure
   const pendingSectionHtml =
-    pendingCount > 0 || (pendingTable && pendingTable.rows.length > 0)
+    pendingTable
       ? `<details class="disclosure-bar" id="pendingDisclosure">
           <summary>
             <span class="disclosure-summary-main">
-              <span class="disclosure-title">另有 ${pendingCount} 项待补验证与未覆盖</span>
-              ${pendingBreakdown.length > 0 ? `<span class="disclosure-sub">${escapeHtml(pendingBreakdown.join(" · "))}</span>` : ""}
+              <span class="disclosure-title">${pendingCount} 项核心验证受阻</span>
             </span>
             <span class="disclosure-cue">
               <span class="disclosure-cue-closed">点击展开</span>
@@ -430,9 +413,7 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
             </span>
           </summary>
           <div class="disclosure-content">
-            ${
-              pendingTable && pendingTable.rows.length > 0
-                ? `<div class="table-wrap"><table class="data-table">
+            <div class="table-wrap"><table class="data-table">
                     <thead><tr>${pendingTable.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead>
                     <tbody>${pendingTable.rows
                       .map(
@@ -444,9 +425,7 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
                             .join("")}</tr>`,
                       )
                       .join("")}</tbody>
-                  </table></div>`
-                : `<p class="empty-note">共 ${pendingCount} 项尚未完全闭环，详细处理建议见本轮归档清单。</p>`
-            }
+            </table></div>
           </div>
         </details>`
       : "";
@@ -923,9 +902,7 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
     textLines.push(`缺陷：${noCards}`);
   }
   if (pendingCount > 0) {
-    textLines.push(
-      `待补：另有 ${pendingCount} 项待补验证与未覆盖（${pendingBreakdown.join("、")}，详见附件折叠区）`,
-    );
+    textLines.push(`${pendingCount} 项核心验证受阻，详见报告。`);
   }
 
   return {

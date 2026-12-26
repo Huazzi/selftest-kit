@@ -33,6 +33,13 @@ afterEach(() => {
   }
 });
 
+const apiCharter = [
+  "## 需求点", "- REQ-01", "## 场景清单",
+  "| 用例 | 对应需求点 | 预期来源 | 执行组 | 安排 | 前提或暂缓原因 |",
+  "| --- | --- | --- | --- | --- | --- |",
+  "| API-01 | REQ-01 | PRD §1 | G1 | 核心 | 有两条样本 |",
+].join("\n");
+
 describe("selftest ui local HTTP server", () => {
   it("serves config/runs APIs, validates PUT /api/config, blocks path/symlink escape, and never exposes DSN or cookies", async () => {
     const repo = makeTempDir();
@@ -94,6 +101,7 @@ args = ["-y", "@bytebase/dbhub", "--transport", "stdio", "--config", "${dbhubTom
       JSON.stringify({ code: 200, ok: true }),
       "utf8",
     );
+    writeFileSync(join(started.runDir, "charter.md"), apiCharter);
     cleanupGenCommand({ cwd: repo, runId: started.runId, round: "R1" });
     writeFileSync(
       join(started.runDir, "report-R1.md"),
@@ -233,7 +241,7 @@ args = ["-y", "@bytebase/dbhub", "--transport", "stdio", "--config", "${dbhubTom
 
 环境与执行可信度问题：此前页面意外离开测试域名。
 
-## 3. 待补验证
+## 3. 核心验证受阻
 
 | 缺什么 | 影响什么判断 | 补测条件 |
 | --- | --- | --- |
@@ -550,6 +558,7 @@ process.stdin.on("data", (d) => {
     const { runId, runDir } = startRun({
       runsDir, slug: "retake", branch: "main", commit: "aaa1111", env: "test",
     });
+    writeFileSync(join(runDir, "charter.md"), apiCharter);
     writeFileSync(join(runDir, "evidence", "R1", "list.json"), '{"total":2}');
     writeFileSync(join(runDir, "report-R1.md"), [
       "# R1", "- 结论：可提测", "", "## 1. 覆盖矩阵",
@@ -653,7 +662,7 @@ process.stdin.on("data", (d) => {
       };
       expect(afterR2.runs[0]?.latestConclusion).toBe("不建议提测");
 
-      // Fallback test: report has no verdict phrase at all, but has a defect card -> must NOT be "已完成"
+      // A card with no clear severity, result or manual verdict cannot determine readiness.
       writeFileSync(
         join(r1.runDir, "report-R2.md"),
         "# 自测报告 · R2\n\n## 1. 结论摘要\n\n执行了 10 项测试。\n\n## 2. 待处理问题\n\n### BUG-01：长 ID 丢精度\n- **状态/影响**：复现\n",
@@ -661,7 +670,7 @@ process.stdin.on("data", (d) => {
       const fallbackRes = (await (await fetch(`${url}/api/runs`)).json()) as {
         runs: Array<{ latestConclusion: string }>;
       };
-      expect(fallbackRes.runs[0]?.latestConclusion).toBe("存在缺陷");
+      expect(fallbackRes.runs[0]?.latestConclusion).toBe("待判定");
     } finally {
       await srv.close();
     }

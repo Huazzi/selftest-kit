@@ -1,8 +1,9 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { computeCoverageCounts, normalizeCaseStatus, type CoverageMatrixRow, resolveCoverageMatrix } from "../ui-server/report-parser.js";
+import { resolveRoundDefects } from "./defect-store.js";
 import { type CharterLintResult, lintCharterMarkdown } from "./charter-linter.js";
-import { checkEvidence, type EvidenceAction, type EvidenceObservation, evidenceSteps, localEvidenceFile } from "./assertion-evidence.js";
+import { checkEvidence, type EvidenceAction, type EvidenceObservation, evidenceSteps, invalidEvidenceReference, localEvidenceFile } from "./assertion-evidence.js";
 
 export interface AssertionCoverageSummary {
   total: number;
@@ -108,7 +109,8 @@ function auditAssertions(
 }
 
 // A case may cover just one assertion of a mapped requirement, even on pass.
-export function requirementCoverage(runDir: string, charter: CharterLintResult, rows: CoverageMatrixRow[] = []) {
+export function requirementCoverage(runDir: string, charter: CharterLintResult, rows: CoverageMatrixRow[] = [],
+  evidenced?: Set<CoverageMatrixRow>) {
   const total = charter.totalReqs;
   if (!total) return;
   const rate = (count: number) => ({ count, percent: Math.round(1000 * count / total) / 10 });
@@ -153,7 +155,8 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
       bad.some(req => complete.includes(req));
     const conflicting = claims.some(req => !mapped.includes(req)) || overlap;
     if (conflicting) conflictingCases.push(id);
-    if (!tested || !row.evidenceLinks.some(link => localEvidenceFile(realpathSync(runDir), link.target))) {
+    const backed = evidenced?.has(row) ?? row.evidenceLinks.some(link => localEvidenceFile(realpathSync(runDir), link.target));
+    if (!tested || !backed) {
       issues.push(id + " 的 REQ 标注缺少有效结果或本地证据");
     } else if (row.normalizedStatus === "pass" && bad.length > 0) {
       issues.push(id + " 标为通过但存在失败 REQ 标注");
@@ -228,6 +231,7 @@ export function coverageText(c: ReturnType<typeof requirementCoverage>) {
 
 export interface CoreGap {
   caseId: string;
+  status: "blocked" | "pending";
   assertionId?: string;
   behavior: string;
   reason?: string;
@@ -237,25 +241,30 @@ export interface CoreGap {
 
 // A failed case is closed in the coverage statistics but may still have other open branches.
 function unresolvedBranches(id: string, title: string, row: CoverageMatrixRow | undefined,
-  evidenced: boolean): CoreGap[] {
+  evidenced: boolean, structured: boolean): CoreGap[] {
+  const common = row?.followUp ?? (!structured ? row?.followUps?.[0] : undefined);
   const open = row?.checks?.filter(c => (c.status === "blocked" || c.status === "pending")
     && c.recordedStatus !== "fail") ?? [];
   if (open.length) return open.map(check => {
     const blockedBy = check.status === "blocked" ? check.blockedBy : undefined;
-    const followUp = blockedBy ? undefined : check.followUp ?? row?.followUp;
+    const followUp = blockedBy ? undefined : check.followUp ?? common;
     return { caseId: id, assertionId: check.id, behavior: check.text, blockedBy,
+      status: check.status === "blocked" ? "blocked" : "pending",
       reason: followUp?.reason, next: followUp?.next };
   });
   if (row?.normalizedStatus === "fail" || row?.unverifiedFailure || row?.failedReqs?.length ||
       (row?.normalizedStatus === "pass" && evidenced)) return [];
-  return [{ caseId: id, behavior: title, reason: row?.followUp?.reason, next: row?.followUp?.next }];
+  return [{ caseId: id, behavior: title, status: row?.normalizedStatus === "blocked" ? "blocked" : "pending",
+    reason: common?.reason, next: common?.next }];
 }
 
 // Compare the plan against reported results, never against command exit codes.
 export function reviewCore(runDir: string, round: string, reportPath = join(runDir, `report-${round}.md`)) {
   const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : null;
+  const reportMarkdown = read(reportPath);
+  const { defects, source: defectSource, conflict: defectConflict } = resolveRoundDefects({ runDir, round, reportMarkdown });
   const matrix = resolveCoverageMatrix({
-    runDir, roundName: round, reportMarkdown: read(reportPath),
+    runDir, roundName: round, reportMarkdown,
     detailsMarkdown: read(join(runDir, `details-${round}.md`)),
   });
   const charter = read(join(runDir, "charter.md"));
@@ -263,13 +272,23 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
   const plan = lint?.plan;
   const assertionCoverage = auditAssertions(runDir, round, matrix.rows);
   matrix.counts = computeCoverageCounts(matrix.rows);
-  const reqCoverage = lint && requirementCoverage(runDir, lint, matrix.rows);
   const root = realpathSync(runDir);
-  const evidenced = new Set(matrix.rows.filter(row =>
-    ["pass", "fail", "partial"].includes(row.normalizedStatus) &&
-    row.evidenceLinks.some(link => localEvidenceFile(root, link.target))));
+  // Reuse the same validated scenario references for coverage, readiness and strict verification.
+  const references = new Map<string, string | undefined>();
+  const invalidReferences: string[] = [];
+  const evidenced = new Set<CoverageMatrixRow>();
+  for (const row of matrix.rows) {
+    for (const { target } of row.evidenceLinks) {
+      if (!references.has(target)) references.set(target, invalidEvidenceReference(root, round, target));
+      const error = references.get(target);
+      if (error) invalidReferences.push(`${row.caseId} 证据引用无效：${error}`);
+      else if (["pass", "fail", "partial"].includes(row.normalizedStatus)) evidenced.add(row);
+    }
+  }
+  const reqCoverage = lint && requirementCoverage(runDir, lint, matrix.rows, evidenced);
   const coreGaps: CoreGap[] = [];
   const summary = { matrix, reqCoverage, assertionCoverage, coreGaps, evidencedCount: evidenced.size,
+    plan, reportMarkdown, defects, defectSource, defectConflict, invalidReferences,
     charterPresent: charter !== null, charterValid: lint?.ok ?? false, testedCoreCount: 0 };
   if (!plan?.coreCases.length) return { ...summary, coreCoverage: undefined };
 
@@ -284,12 +303,9 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
     const rows = matrix.rows.filter(r => r.caseId.split(/\s+/)[0] === id);
     const row = rows[0];
     if (reqCoverage?.conflictingCases.includes(id)) conflicts.push(id);
-    // The original coverage counters also accept historical files. For the new
-    // decision, only actual comparisons supported by this round can count.
     const tested = !!row && evidenced.has(row) &&
-      (!row.checks?.length || row.checks.some(c => c.status === "pass" || c.status === "fail")) &&
-      row.evidenceLinks.some(link => localEvidenceFile(root, link.target, round));
-    coreGaps.push(...unresolvedBranches(id, lint?.caseMeta?.[id]?.title || id, row, tested));
+      (!row.checks?.length || row.checks.some(c => c.status === "pass" || c.status === "fail"));
+    coreGaps.push(...unresolvedBranches(id, lint?.caseMeta?.[id]?.title || id, row, tested, matrix.source === "case-results-json"));
     if (!row) missing.push(id);
     else if (rows.length !== 1 || row.normalizedStatus === "other") invalid.push(id);
     else if (["pass", "fail", "partial"].includes(row.normalizedStatus)) {

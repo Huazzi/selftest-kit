@@ -291,7 +291,8 @@ describe("export and handoff (X01-X08)", () => {
     expect(html).toContain("学生端背单词 V2.0");
     expect(html).toContain("不建议提测");
     expect(html).toContain("data:image/png;base64,");
-    expect(html).toContain("另有 1 项待补验证与未覆盖");
+    expect(ov.pendingCount).toBe(0);
+    expect(html).not.toMatch(/待补验证与未覆盖|项核心验证受阻/);
     expect(html).not.toContain("汇报人");
     expect(html).not.toContain(runId);
 

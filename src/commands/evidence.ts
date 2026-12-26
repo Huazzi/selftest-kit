@@ -1,10 +1,11 @@
+import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { existsSync, readFileSync } from "node:fs";
-import { pendingPreview } from "../ui-server/report-parser.js";
+import { isDeepStrictEqual } from "node:util";
+import { parseStructuredReport } from "../ui-server/report-parser.js";
+import { deliveryMarker } from "../core/round-revision.js";
 import { reviewCore } from "../core/core-coverage.js";
-import { describeEvidenceAction } from "../core/assertion-evidence.js";
-import { resolveRoundDefects } from "../core/defect-store.js";
-import { decideRound } from "../core/round-decision.js";
+import { describeEvidenceAction, invalidEvidenceReference } from "../core/assertion-evidence.js";
+import { blockedRetestNote, coreRiskTable, decideRound } from "../core/round-decision.js";
 import { reportDecisionIssues } from "../core/report-status.js";
 import { loadConfig } from "../core/config.js";
 import { readDelivery, recordVerification } from "../core/delivery.js";
@@ -21,25 +22,6 @@ export function evidenceSanitizeCommand(params: {
 }): SanitizeReport {
   const abs = resolve(params.cwd, params.targetPath);
   return sanitizeScan(abs);
-}
-
-function hasDefectCardsInReport(reportMarkdown: string): boolean {
-  const lines = reportMarkdown.split(/\r?\n/);
-  const startIdx = lines.findIndex((l) => /^##\s*2\.\s*待处理问题/.test(l.trim()));
-  if (startIdx < 0) return false;
-  let endIdx = lines.length;
-  for (let i = startIdx + 1; i < lines.length; i += 1) {
-    if (/^##\s+/.test(lines[i]!.trim())) {
-      endIdx = i;
-      break;
-    }
-  }
-  const sectionLines = lines
-    .slice(startIdx + 1, endIdx)
-    .filter((l) => !/<存在失败场景|<请用|<待补充/.test(l));
-  return sectionLines.some((l) =>
-    /^(?:###\s+|-\s+\*?\*?\[BUG-\d+\]|\*?\*?\[BUG-\d+\])/.test(l.trim()),
-  );
 }
 
 export interface EvidenceVerifyGates {
@@ -99,9 +81,7 @@ export function evidenceVerifyCommand(params: {
   });
   const review = reviewCore(runDir, params.round, report.reportPath);
   const { matrix, coreCoverage, reqCoverage, assertionCoverage } = review;
-  const reportText = existsSync(report.reportPath)
-    ? readFileSync(report.reportPath, "utf8")
-    : "";
+  const reportText = review.reportMarkdown ?? "";
 
   const reportIssues: string[] = [];
   if (report.placeholders.length > 0) {
@@ -110,45 +90,83 @@ export function evidenceVerifyCommand(params: {
     );
   }
   const round = loadRunFile(runDir).rounds.find(r => r.round === params.round);
-  const decision = round && decideRound({
-    round, review, reportMarkdown: reportText,
-    defects: resolveRoundDefects({ runDir, round: params.round, reportMarkdown: reportText }).defects,
-  });
+  const decision = round && decideRound({ round, review });
+  let missingDefectCards = false;
   if (params.requireActions && round && decision) {
     const issues = reportDecisionIssues(reportText, round, decision);
+    if ((matrix.source === "case-results-json" || reportText.includes("<!-- selftest:delivery:")) &&
+        !reportText.includes(deliveryMarker)) {
+      issues.push("请用当前版本重新渲染主报告，再严格核证和审阅");
+    }
+    if (!review.testedCoreCount) {
+      issues.push("尚无可核实的核心实测，当前仅能保留草稿");
+    }
+    if (review.defectConflict && !issues.includes(review.defectConflict)) issues.push(review.defectConflict);
+    const parsed = parseStructuredReport({ reportMarkdown: reportText, detailsMarkdown: null, roundName: params.round });
+    const cards = new Map(parsed.defects.filter(d => d.id !== "ISSUE").map(d => [d.id, d.rawMarkdown]));
+    // A card can cover multiple failures. Never count an unrelated card or an environment heading.
+    const documented = review.defects.filter(d => cards.has(d.id));
+    const missing = decision.failedCaseIds.filter(id =>
+      !documented.some(d => !d.cases.length || d.cases.includes(id)));
+    if (missing.length) {
+      missingDefectCards = true;
+      issues.push(`主报告「## 2. 待处理问题」缺少对应失败场景的缺陷短卡片：${missing.join("、")}`);
+    }
+    if (review.defectSource === "defects-json") {
+      for (const defect of decision.activeDefects) {
+        const card = cards.get(defect.id);
+        const note = blockedRetestNote(defect);
+        if (!card) {
+          missingDefectCards = true;
+          issues.push(`主报告缺少活动缺陷 ${defect.id}`);
+        } else if (note ? !card.includes(note) : card.includes("修复后复测受阻分支 ")) {
+          issues.push(`请在 ${defect.id} 卡片更新受阻分支的复测条件`);
+        }
+      }
+    }
+    if (matrix.source === "case-results-json") {
+      const expected = decision.coreRisks.length ? coreRiskTable(decision).table : null;
+      if (!isDeepStrictEqual(parsed.pendingTable, expected)) {
+        issues.push("主报告与当前核心风险或解除条件不一致，请刷新报告");
+      }
+    }
     if (delivery.charter.status === "stale" || delivery.invalidLog) issues.push(delivery.reason);
     reportIssues.push(...issues);
     report.warnings.push(...issues);
-  }
-  const hasFailedCases = decision ? decision.failureCount > 0 : matrix.counts.fail > 0;
-  const missingDefectCards =
-    Boolean(params.requireActions) &&
-    hasFailedCases &&
-    !hasDefectCardsInReport(reportText);
-  if (missingDefectCards) {
-    reportIssues.push(
-      "存在失败场景但主报告「## 2. 待处理问题」未写出缺陷短卡片（至少包含 ### 或 [BUG-xx]）",
-    );
-    report.warnings.push(reportIssues[reportIssues.length - 1]!);
   }
 
   const assertionIssues: string[] = [];
   if (reqCoverage) report.warnings.push(...reqCoverage.warnings);
   if (reqCoverage?.issues.length) {
     assertionIssues.push(...reqCoverage.issues);
-    report.warnings.push(...reqCoverage.issues);
   }
   if (assertionCoverage) {
     for (const action of [...assertionCoverage.supplements, ...assertionCoverage.reviews]) {
-      const msg = describeEvidenceAction(action);
       if (action.recordedStatus === "pass" || action.recordedStatus === "fail") {
-        assertionIssues.push("已判定断言缺少有效本地证据 " + msg);
+        assertionIssues.push("已判定断言缺少有效本地证据 " + describeEvidenceAction(action));
       }
-      report.warnings.push(msg);
     }
   }
   if (coreCoverage?.warning) report.warnings.push(coreCoverage.warning);
   if (params.requireActions) {
+    const root = realpathSync(runDir);
+    assertionIssues.push(...review.invalidReferences);
+    for (const obs of assertionCoverage?.observations ?? []) {
+      if (obs.invalidReference && obs.recordedStatus !== "pass" && obs.recordedStatus !== "fail") {
+        assertionIssues.push([obs.caseId, obs.assertionId, obs.reason].filter(Boolean).join(" · "));
+      }
+    }
+    for (const row of matrix.rows) {
+      if (!row.evidenceLinks.length && ["pass", "fail"].includes(row.normalizedStatus)) {
+        assertionIssues.push(`${row.caseId} 已判定但未关联本轮证据`);
+      }
+    }
+    for (const defect of review.defects) {
+      for (const link of defect.evidence) {
+        const error = invalidEvidenceReference(root, params.round, link.path);
+        if (error) assertionIssues.push(`${defect.id} 证据引用无效：${error}`);
+      }
+    }
     if (coreCoverage) {
       for (const [reason, ids] of [
         ["矩阵缺少核心用例", coreCoverage.missing],
@@ -158,23 +176,19 @@ export function evidenceVerifyCommand(params: {
         if (ids.length) {
           const msg = reason + "：" + ids.join("、");
           assertionIssues.push(msg);
-          report.warnings.push(msg);
         }
       }
     }
-    const missing = matrix.rows.filter(row =>
-      ["partial", "blocked", "untested", "pending", "mixed"].includes(row.normalizedStatus) &&
-      !row.followUps?.some(item => Object.values(item).every(v => v && !/^[-—]+$/.test(v))),
-    );
-    if (!matrix.rows.length || missing.length) {
-      const msg = !matrix.rows.length
-        ? "未找到覆盖矩阵"
-        : "缺少完整补测建议：" + missing.map(row => row.caseId.split(/\s+/)[0]).join("、");
+    if (!matrix.rows.length) assertionIssues.push("未找到覆盖矩阵");
+    for (const risk of decision?.coreRisks ?? []) {
+      if ([risk.reason, risk.next].every(text => text?.trim() && !/^[-—]+$/.test(text.trim()))) continue;
+      const ids = risk.branches.map(b => [b.caseId, b.assertionId].filter(Boolean).join(" ")).join("、");
+      const msg = `核心验证受阻，请说明原因和解除条件（--reason 与 --next） ${ids}`;
       assertionIssues.push(msg);
-      report.warnings.push(msg);
     }
   }
 
+  for (const issue of assertionIssues) if (!report.warnings.includes(issue)) report.warnings.push(issue);
   const filesOk =
     report.missingLinks.length === 0 &&
     report.emptyFiles.length === 0 &&
@@ -219,18 +233,11 @@ export function evidenceVerifyCommand(params: {
     },
   };
 
-  const preview = reportText ? pendingPreview(reportText) : undefined;
-  if (preview) report.warnings.push("待补验证可从 " + preview.before + " 行合并到 " + preview.after + " 行，使用 --group-actions 预览。");
   const strict = params.requireActions && params.reportFile === undefined && !params.groupActions;
   if (strict && !delivery.invalidLog) {
     const limits: string[] = [];
     if (delivery.charter.status !== "current") limits.push("缺少有效的清单确认");
-    if (!review.charterValid || !coreCoverage?.total || coreCoverage.unfinished.length) limits.push("核心验证不完整");
-    if (!reqCoverage?.verified || reqCoverage.verified.ids.length < reqCoverage.total) limits.push("需求验证不完整");
-    if (reqCoverage?.warnings.length) limits.push("需求归属待复核");
-    if (review.evidencedCount < matrix.counts.pass + matrix.counts.fail + matrix.counts.partial) limits.push("实测证据不完整");
-    if (matrix.rows.some(r => !["pass", "fail"].includes(r.normalizedStatus)) ||
-        (assertionCoverage && assertionCoverage.completed < assertionCoverage.total)) limits.push("仍有未闭环场景或断言");
+    if (!review.charterValid || !coreCoverage?.total || review.coreGaps.length) limits.push("核心验证不完整");
     if (decision?.recommendation === "pending" || decision?.recommendation === "review") limits.push("提测建议待复核");
     delivery = recordVerification(runDir, params.round, loaded.config, delivery.revision, { ok: report.ok, limits });
   }
@@ -254,5 +261,5 @@ export function evidenceVerifyCommand(params: {
       report.warnings.push("未能记录本次核证耗时，请检查轮次与日志写入权限。");
     }
   }
-  return { ...report, gates, decision, delivery, coreCoverage, reqCoverage, assertionCoverage, groupedActions: params.groupActions ? preview : undefined };
+  return { ...report, gates, decision, delivery, coreCoverage, reqCoverage, assertionCoverage, groupedActions: params.groupActions && decision?.coreRisks.length ? coreRiskTable(decision) : undefined };
 }

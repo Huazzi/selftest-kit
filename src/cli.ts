@@ -723,7 +723,7 @@ export function buildProgram(): Command {
     .description("Record a same-round addendum/correction and auto-refresh report-R<n>.md top status block")
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
-    .requiredOption("--conclusion <text>", "Updated conclusion (e.g. 可提测 | 有风险提测 | 不建议提测)")
+    .requiredOption("--conclusion <text>", "Updated conclusion (e.g. 建议提测 | 有条件提测 | 不建议提测)")
     .requiredOption("--note <text>", "Summary of the correction or re-verification")
     .option("--resolve <ids>", "Comma-separated resolved blocker/defect IDs (e.g. ENV-01)")
     .option("--remaining-risk <list>", "Comma-separated remaining risks")
@@ -981,7 +981,7 @@ export function buildProgram(): Command {
 
   reportCmd
     .command("render")
-    .description("Render deterministic coverage matrix, REQ stats, grouped pending actions, DB ledger, and timing sections")
+    .description("Render the decision, defect cards, grouped core risks, coverage, DB ledger and timing")
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--write", "Write generated report-R<n>.md and details-R<n>.md (skips existing files unless --force)")
@@ -1320,7 +1320,7 @@ export function buildProgram(): Command {
                       : ""
                   }): ${r.plan.coreGroups.length} groups, ${r.plan.coreCasesCount} cases, ${r.plan.coreReqs.length}/${r.totalReqs} REQs in core budget`,
                   ...r.plan.groupEstimates.map(e => "    " + e.group + " " + e.minutes + "m (" + e.source + " L" + e.line + ")"),
-                  `  Outside Core (${r.plan.outsideCoreReqs.length} REQs): conditional-only=${r.plan.conditionalOnlyReqs.length} (${r.plan.conditionalCasesCount} cases, requires remaining budget/resume), deferred/pending=${r.plan.deferredOnlyReqs.length} (${r.plan.deferredCasesCount + r.plan.pendingCasesCount} cases)`,
+                  `  Outside Core (${r.plan.outsideCoreReqs.length} REQs): conditional-only=${r.plan.conditionalOnlyReqs.length} (${r.plan.conditionalCasesCount} cases, optional when time permits), deferred/pending=${r.plan.deferredOnlyReqs.length} (${r.plan.deferredCasesCount + r.plan.pendingCasesCount} cases)`,
                 ]
               : []),
             `  Dimensions: FUNC=${r.dimensionCounts.FUNC}, RULE=${r.dimensionCounts.RULE}, ERR=${r.dimensionCounts.ERR}, VIEW=${r.dimensionCounts.VIEW}, CONS=${r.dimensionCounts.CONS}`,
@@ -1818,8 +1818,8 @@ export function buildProgram(): Command {
     .requiredOption("--run <runId>", "Target runId")
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--report <file>", "Optional report filename inside runDir (default: report-<round>.md)")
-    .option("--require-actions", "Check release advice, coverage matrix and actionable follow-ups for every unfinished case")
-    .option("--group-actions", "Preview a compact follow-up table without modifying the report")
+    .option("--require-actions", "Verify the report, evidence and recovery conditions for unresolved core branches")
+    .option("--group-actions", "Preview core risks grouped by exact cause and next step without saving verification")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = evidenceVerifyCommand({

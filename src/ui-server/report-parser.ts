@@ -168,8 +168,8 @@ function splitMarkdownRow(row: string): string[] {
   return row
     .replace(/^\|/, "")
     .replace(/\|$/, "")
-    .split("|")
-    .map((c) => c.trim());
+    .split(/(?<!\\)\|/)
+    .map((c) => c.trim().replace(/\\\|/g, "|"));
 }
 
 function extractLinksFromCell(cell: string, roundName?: string): EvidenceLinkRef[] {
@@ -474,183 +474,9 @@ export function parseCoverageFromCaseResultsJson(
   }
 }
 
-function normalizePrepText(raw: string): string {
-  return raw.trim().replace(/^先(?=[\u4e00-\u9fa5A-Za-z0-9]{4,})/, "").replace(/[，,；;。]+$/, "").trim();
-}
-
-export function splitPrepAndAction(nextText: string): { prep: string; action: string } | null {
-  const s = nextText.trim();
-  if (!s) return null;
-
-  // 1. Explicit legacy separator: "<prep>；执行：<action>" or "<prep>后执行：<action>"
-  let m = /^(.+?)(?:[；;]|后)执行[：:]\s*(.+)$/.exec(s);
-  if (m?.[1] && m[2]) {
-    const prep = normalizePrepText(m[1]);
-    const action = m[2].trim();
-    if (prep && action) return { prep, action };
-  }
-
-  // 2. Explicit "前置：...；验证/执行/再：..."
-  m = /^前置[：:]\s*(.+?)[；;，,]\s*(?:验证|执行|再|然后|分别)?[：:]?\s*(.+)$/.exec(s);
-  if (m?.[1] && m[2]) {
-    const prep = normalizePrepText(m[1]);
-    const action = m[2].trim();
-    if (prep && action) return { prep, action };
-  }
-
-  // 3. Natural Chinese prerequisite phrasing: "先<prep>，再<action>" / "<prep>后，分别<action>" / "<prep>；再<action>"
-  m = /^(?:先)?(.+?)(?:后[，,]?\s*(?:再|分别|然后|随后)?|[；;]\s*(?:再|然后|分别|随后)|[，,]\s*(?:再|然后|随后|接着|分别))(.+)$/.exec(s);
-  if (m?.[1] && m[2]) {
-    const prep = normalizePrepText(m[1]);
-    const action = m[2].trim();
-    if (prep.length >= 4 && action) return { prep, action };
-  }
-
-  return null;
-}
-
-function extractLeadClause(text: string): { lead: string; rest: string } | null {
-  const m = /^([^；;。，,]+)[；;。，,]\s*(.+)$/.exec(text.trim());
-  if (!m?.[1] || !m[2]) return null;
-  const lead = normalizePrepText(m[1]);
-  if (lead.length < 4) return null;
-  return { lead, rest: m[2].trim() };
-}
-
-function prefixCaseText(caseIdCell: string, text: string): string {
-  const clean = text.trim();
-  if (!clean) return "";
-  const firstId = caseIdCell.split(/[、,，\s]+/)[0] ?? "";
-  if (firstId && clean.startsWith(firstId)) return clean;
-  return `${caseIdCell} ${clean}`;
-}
-
-// Collapse shared preparation only. Keep distinct gaps, operations and acceptance criteria keyed by case.
-export function groupPending(table: ParsedTable): ParsedTable {
-  const { headers, rows } = table;
-  const id = headers.findIndex((h) => /关联用例|用例/i.test(h));
-  const reason = headers.findIndex((h) => /^(?:缺口)?原因$/.test(h));
-  const owner = headers.findIndex((h) => /负责人|负责方/.test(h));
-  const next = headers.findIndex((h) => /下一步|建议动作/.test(h));
-  const done = headers.findIndex((h) => /验收标准/.test(h));
-  if ([id, reason, owner, next, done].includes(-1)) return table;
-
-  type RowMeta = {
-    row: string[];
-    valid: boolean;
-    bucketKey: string;
-    prep: string | null;
-    action: string;
-  };
-
-  const metas: RowMeta[] = rows.map((row, idx) => {
-    const valid =
-      row.length === headers.length &&
-      [id, reason, owner, next, done].every((i) => row[i] && !/^[-—]+$/.test(row[i]!));
-    if (!valid) {
-      return { row, valid: false, bucketKey: `skip:${idx}`, prep: null, action: "" };
-    }
-    const split = splitPrepAndAction(row[next]!);
-    return {
-      row,
-      valid: true,
-      bucketKey: JSON.stringify([row[reason]!.trim(), row[owner]!.trim()]),
-      prep: split?.prep ?? null,
-      action: split ? split.action : "",
-    };
-  });
-
-  // Level 2 fallback: inside the same (reason, owner) bucket, detect shared full text or shared lead clause (>=4 chars)
-  const bucketMap = new Map<string, RowMeta[]>();
-  for (const m of metas) {
-    if (!m.valid) continue;
-    const list = bucketMap.get(m.bucketKey) ?? [];
-    list.push(m);
-    bucketMap.set(m.bucketKey, list);
-  }
-  for (const items of bucketMap.values()) {
-    if (items.length < 2) continue;
-    // Count existing Level-1 preps + exact full texts + lead clauses inside this bucket
-    const leadCounts = new Map<string, number>();
-    for (const m of items) {
-      if (m.prep) {
-        leadCounts.set(m.prep, (leadCounts.get(m.prep) ?? 0) + 1);
-      } else {
-        const full = normalizePrepText(m.row[next]!);
-        if (full) leadCounts.set(full, (leadCounts.get(full) ?? 0) + 1);
-        const lead = extractLeadClause(m.row[next]!);
-        if (lead) leadCounts.set(lead.lead, (leadCounts.get(lead.lead) ?? 0) + 1);
-      }
-    }
-    for (const m of items) {
-      if (m.prep) continue;
-      const full = normalizePrepText(m.row[next]!);
-      if (full && (leadCounts.get(full) ?? 0) >= 2) {
-        m.prep = full;
-        m.action = "";
-        continue;
-      }
-      const lead = extractLeadClause(m.row[next]!);
-      if (lead && (leadCounts.get(lead.lead) ?? 0) >= 2) {
-        m.prep = lead.lead;
-        m.action = lead.rest;
-      }
-    }
-  }
-
-  // Group preserving original row order
-  const groups = new Map<string, RowMeta[]>();
-  for (let idx = 0; idx < metas.length; idx += 1) {
-    const m = metas[idx]!;
-    const key = m.valid && m.prep
-      ? `${m.bucketKey}::${m.prep}`
-      : `single:${idx}`;
-    const list = groups.get(key) ?? [];
-    list.push(m);
-    groups.set(key, list);
-  }
-
-  return {
-    headers,
-    rows: [...groups.values()].map((group) => {
-      if (group.length === 1) return group[0]!.row;
-      return headers.map((_, i) => {
-        const cells = group.map((g) => g.row[i]!);
-        if (i === id) {
-          return [...new Set(cells.flatMap((s) => s.split(/[、,，\s]+/)).filter(Boolean))].join("、");
-        }
-        if (new Set(cells).size === 1) return cells[0]!;
-        if (i === next) {
-          const sharedPrep = group[0]!.prep ?? "";
-          const parts = group
-            .map((g) => (g.action ? prefixCaseText(g.row[id]!, g.action) : ""))
-            .filter(Boolean);
-          return [sharedPrep, ...parts].filter(Boolean).join("；");
-        }
-        const parts = group
-          .map((g) => prefixCaseText(g.row[id]!, g.row[i]!))
-          .filter(Boolean);
-        return parts.join("；");
-      });
-    }),
-  };
-}
-
-export function pendingPreview(markdown: string) {
-  const section = splitTopLevelSections(markdown).sections.find(s => /^(?:3\.\s*)?待补验证/.test(s.heading));
-  if (!section) return;
-  const { table } = parseFirstMarkdownTable(section.body);
-  if (!table) return;
-  const { headers, rows } = groupPending(table);
-  if (rows.length === table.rows.length) return;
-  const markdownTable = [headers, headers.map(() => "---"), ...rows]
-    .map(cells => "| " + cells.join(" | ") + " |").join("\n");
-  return { before: table.rows.length, after: rows.length, markdownTable };
-}
-
 // A single prerequisite can unblock several rows. Never infer status from prose.
 function attachFollowUps(rows: CoverageMatrixRow[], markdown: string) {
-  const section = splitTopLevelSections(markdown).sections.find(s => /^(?:3\.\s*)?待补验证/.test(s.heading));
+  const section = splitTopLevelSections(markdown).sections.find(s => /^(?:3\.\s*)?核心验证受阻/.test(s.heading));
   if (!section) return;
   const { table } = parseFirstMarkdownTable(section.body);
   if (!table) return;
@@ -695,11 +521,8 @@ export function resolveCoverageMatrix(params: {
     params.roundName,
   );
 
-  const actionsPath = join(params.runDir, `report-${params.roundName}-actions.md`);
-  const followUp = existsSync(actionsPath) ? readFileSync(actionsPath, "utf8") : "";
   function result(source: "case-results-json" | "details-md" | "report-md", rows: CoverageMatrixRow[]) {
-    attachFollowUps(rows, params.reportMarkdown ?? "");
-    attachFollowUps(rows, followUp);
+    if (source !== "case-results-json") attachFollowUps(rows, params.reportMarkdown ?? "");
     return { source, rows, counts: computeCoverageCounts(rows) };
   }
 
@@ -872,7 +695,7 @@ function parseIssuesSection(body: string, roundName?: string): {
       continue;
     }
 
-    if (/环境|执行可信度/.test(b.heading)) {
+    if (!b.heading.startsWith("[") && /环境|执行可信度/.test(b.heading)) {
       const text = b.lines.join("\n").trim();
       if (text) envChunks.push(`### ${b.heading}\n\n${text}`);
       continue;
@@ -1011,7 +834,7 @@ export function parseStructuredReport(params: {
 
   const secSummary = findSection(/^(?:1\.\s*)?结论摘要/);
   const secIssues = findSection(/^(?:2\.\s*)?待处理问题/);
-  const secPending = findSection(/^(?:3\.\s*)?待补验证/);
+  const secPending = findSection(/^(?:3\.\s*)?核心验证受阻/);
   const secValidation = findSection(/^(?:4\.\s*)?验证摘要/);
   const secCleanup = findSection(/^(?:5\.\s*)?数据清理/);
 
@@ -1041,7 +864,7 @@ export function parseStructuredReport(params: {
   let pendingProseMarkdown: string | null = null;
   if (secPending) {
     const parsed = parseFirstMarkdownTable(secPending.body);
-    pendingTable = parsed.table && groupPending(parsed.table);
+    pendingTable = parsed.table;
     pendingProseMarkdown = parsed.proseWithoutTable || null;
   }
 

@@ -201,13 +201,12 @@
 
       <!-- Default-Collapsed Pending Verification Disclosure -->
       <details
-        v-if="pendingCount > 0 || sr.pendingTable || sr.pendingProseMarkdown"
+        v-if="sr.pendingTable || sr.pendingProseMarkdown"
         class="folded-block"
       >
         <summary>
           <div class="folded-summary-main">
-            <span class="folded-title">另有 {{ pendingCount }} 项待补验证与未覆盖</span>
-            <span v-if="pendingBreakdown" class="folded-sub">{{ pendingBreakdown }}</span>
+            <span class="folded-title"><template v-if="sr.pendingTable">{{ sr.pendingTable.rows.length }} 项</template>核心验证受阻</span>
           </div>
           <span class="folded-cue">
             <span class="cue-closed">点击展开</span>
@@ -408,23 +407,6 @@ const filteredDefects = computed(() => {
     return defects.value.filter((d) => d.severity === "P0" || d.severity === "P1");
   }
   return defects.value.filter((d) => d.severity === sevFilter.value);
-});
-
-const pendingCount = computed(() => {
-  const c = props.detail.coverageCounts;
-  return c.partial + c.blocked + c.untested + c.pending + c.mixed;
-});
-
-const pendingBreakdown = computed(() => {
-  const c = props.detail.coverageCounts;
-  return [
-    c.partial > 0 ? `部分覆盖 ${c.partial}` : "",
-    c.blocked > 0 ? `阻塞 ${c.blocked}` : "",
-    c.untested > 0 ? `未执行 ${c.untested}` : "",
-    c.pending > 0 ? `待确认 ${c.pending}` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
 });
 
 watch(
