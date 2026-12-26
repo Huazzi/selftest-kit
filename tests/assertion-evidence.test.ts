@@ -317,3 +317,17 @@ it("does not allow a forced pass to hide an unbound evidence gap or an open chec
     expect(result.reqCoverage?.validVerified?.passedIds).toEqual([]);
   }
 });
+
+it("requires an explicit proof when reversing a verdict while keeping the old evidence for review", () => {
+  const first = save({ ...missing, bodyStatus: "available", response: [] });
+  runRecordCaseCommand({ ...p, checks: ["列表有数据=fail"], requirements: ["列表有数据=array:$"],
+    reqs: "REQ-01", evidence: [first] });
+  const reversed = runRecordCaseCommand({ ...p, checks: ["@A01=pass"] });
+  expect(reversed.assertionCoverage?.passed).toBe(0);
+  expect(reversed.item.evidence.map(e => e.path)).toContain(first);
+  const second = save({ ...missing, bodyStatus: "available", response: [1] }, "again.json");
+  const corrected = runRecordCaseCommand({ ...p, checks: ["@A01=pass"], evidence: [second] });
+  expect(corrected.assertionCoverage?.passed).toBe(1);
+  expect(corrected.item.evidence.map(e => e.path)).toEqual([first, second]);
+  expect(runRecordCaseCommand({ ...p, checks: ["@A01=pass"] }).assertionCoverage?.passed).toBe(1);
+});

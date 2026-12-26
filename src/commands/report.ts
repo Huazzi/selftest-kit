@@ -235,11 +235,12 @@ export function runRecordCaseCommand(params: {
       const found = findCheck(parsed.text);
       if (found) {
         found.id ??= newAssertionId();
+        const newDecision = found.status !== parsed.status && (parsed.status === "pass" || parsed.status === "fail");
         found.status = parsed.status;
         if (boundReqs && boundReqs.length > 0) {
           found.reqs = [...new Set([...(found.reqs ?? []), ...boundReqs])];
         }
-        if (newEvidence.length > 0) {
+        if (newDecision || newEvidence.length > 0) {
           // The scenario keeps history. Only this observation can prove the new result.
           found.evidence = newEvidence;
         }
