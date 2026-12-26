@@ -136,7 +136,7 @@ it("captures the exact successful input and runs it in a fresh round context",as
 it("archives the exact completed request before navigation, without query or headers",async()=>{
   const {runId,runDir,configPath}=setup([]);
   let reads=0;
-  const match={id:"1.2",url:"https://demo.test/tasks?secret=foo",status:200,resourceType:"xhr"};
+  const match={id:"1.2",url:"https://demo.test/tasks?secret=foo",status:200,resourceType:"xhr",timestamp:123456};
   browser.mockImplementation((cmd,op,verb)=>{
     if(cmd==="get")return "https://demo.test/";
     if(cmd==="--json")return JSON.stringify({success:true,data:verb==="requests"?{requests:[match]}:
@@ -148,7 +148,30 @@ it("archives the exact completed request before navigation, without query or hea
   expect(res.network?.[0]?.bodyStatus).toBe("available");
   const raw=readFileSync(join(runDir,"evidence/R1",res.network![0]!.file!),"utf8");
   expect(raw).not.toContain("secret");
-  expect(JSON.parse(raw).response.list).toEqual([]);
+  const saved = JSON.parse(raw);
+  expect(saved.response.list).toEqual([]);
+  expect(saved).toMatchObject({
+    id: "1.2", role: "student", round: "R1", timestamp: 123456, capturedAt: expect.any(String),
+  });
+  expect(new Date(saved.capturedAt).toISOString()).toBe(saved.capturedAt);
+});
+
+it("keeps capture metadata on individual requests in both brief archive formats", async () => {
+  const { runId, runDir, configPath } = setup([]);
+  const first = { requestId: "1.2", url: "https://demo.test/tasks", status: 204, timestamp: 123456 };
+  const second = { id: "1.3", url: "https://demo.test/tasks", status: 200, responseBody: '{"list":[]}' };
+  const save = async (label: string, data: unknown, ...args: string[]) => {
+    browser.mockReturnValueOnce(JSON.stringify({ success: true, data }));
+    await runExecCommand({ cwd, configPath, runId, round: "R1", role: "student", brief: true, label,
+      commandArgs: ["agent-browser", "network", ...args] });
+    return JSON.parse(readFileSync(join(runDir, "evidence/R1", label + ".json"), "utf8"));
+  };
+  const context = { round: "R1", role: "student", capturedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/) };
+  const noBody = { ...context, id: "1.2", status: 204, bodyStatus: "unavailable", timestamp: 123456 };
+  expect(await save("one", first, "request", "1.2")).toMatchObject(noBody);
+  expect(await save("all", { requests: [first, second] }, "requests")).toMatchObject([
+    noBody, { ...context, id: "1.3", bodyStatus: "available", response: { list: [] } },
+  ]);
 });
 
 it("keeps a timed-out sequence distinct from a later same-route request", async () => {

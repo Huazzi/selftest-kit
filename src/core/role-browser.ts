@@ -443,6 +443,12 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
     if (child.status !== 0) throw new Error("agent-browser " + command[0] + " failed or timed out");
     return child.stdout.trim();
   };
+  function saveNetworkEvidence(file: string, evidence: ReturnType<typeof networkReceipt>["evidence"]) {
+    const capturedAt = new Date().toISOString();
+    const stamp = (item: ReturnType<typeof networkEvidence>) => ({ ...item, round, role, capturedAt });
+    const record = Array.isArray(evidence) ? evidence.map(stamp) : stamp(evidence);
+    atomicWriteFile(file, JSON.stringify(record, null, 2) + "\n", 0o600);
+  }
   // Save completed matches before another navigation can evict their bodies.
   // Never turn a capture error into a retry of a dispatched write.
   function archiveMatches(result: WaitApiEvaluation) {
@@ -472,7 +478,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
         }
         if (!evidence) continue;
         const file = "network/"+randomUUID()+".json";
-        atomicWriteFile(join(archive.dir,file),JSON.stringify(evidence,null,2)+"\n",0o600);
+        saveNetworkEvidence(join(archive.dir, file), evidence);
         proof.file=file;
         proof.bodyStatus=evidence.bodyStatus;
       } catch { /* preserve capture-failed in the receipt */ }
@@ -524,7 +530,7 @@ export async function runRoleBrowser(loaded: LoadedConfig, cwd: string, runId: s
     const result = JSON.parse(capture("--json", ...command));
     if (!result.success) throw new CliError("Network capture failed.", 1);
     const { evidence, summary } = networkReceipt(result.data, brief);
-    atomicWriteFile(brief.file, JSON.stringify(evidence, null, 2) + "\n", 0o600);
+    saveNetworkEvidence(brief.file, evidence);
     return { exitCode: 0, output: JSON.stringify({ ...summary, evidencePath: brief.file }) };
   }
   if (args[0] === "verify") {
