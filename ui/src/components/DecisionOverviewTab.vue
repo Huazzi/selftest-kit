@@ -112,7 +112,10 @@
         </div>
 
         <div v-if="defects.length === 0" class="zero-defects">
-          本轮未确认违反 PRD 或已确认预期的独立产品缺陷。
+          <span v-if="detail.failureCount" class="st-warn">
+            本轮有 {{ detail.failureCount }} 个场景包含失败结果，待归并并登记缺陷。
+          </span>
+          <span v-else>本轮尚未登记独立缺陷。</span>
         </div>
 
         <div v-else class="defect-list">
@@ -301,6 +304,9 @@
     <!-- Full Markdown Raw View -->
     <template v-else>
       <section class="ov-sec">
+        <p v-if="detail.reportMarkdown" class="field-hint">
+          以下为已保存的报告原文。最新提测建议见页面顶部。
+        </p>
         <div
           v-if="detail.reportMarkdown"
           class="md-body"
@@ -587,10 +593,9 @@ async function copyLocalPrompt(d: StructuredDefectItem) {
 
 .zero-defects {
   padding: 16px 18px;
-  background: var(--pass-bg);
-  border-left: 3px solid var(--pass);
-  color: var(--pass);
-  font-weight: 600;
+  background: var(--bg);
+  border-left: 3px solid var(--line-strong);
+  color: var(--ink-2);
 }
 
 .defect-list {

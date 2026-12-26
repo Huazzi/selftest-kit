@@ -43,8 +43,11 @@
                 <code class="mono">{{ preview.overview.fileName }}</code>（单文件离线可用，支持打印 PDF）
               </div>
               <div>
-                <strong>内容范围：</strong>
-                {{ preview.overview.verdictHeadline }}，独立缺陷 {{ preview.overview.defectCount }} 个；{{ preview.overview.pendingCount }} 项待补验证默认收起仅显汇总数；不含本机路径与内部编号。
+                <strong>{{ preview.overview.verdictHeadline }}</strong>
+                {{ preview.overview.verdictReason }}
+              </div>
+              <div>
+                已登记 {{ preview.overview.defectCount }} 个独立缺陷，另有 {{ preview.overview.pendingCount }} 项待补验证，默认收起明细。
               </div>
               <div class="num">
                 <strong>预计体积：</strong>
@@ -97,7 +100,7 @@
           <!-- Mode 2: Bug Handoff Zip -->
           <div v-else class="export-pane">
             <div v-if="preview.bugs.allDefects.length === 0" class="preview-strip">
-              当前轮次无独立产品缺陷，无需导出缺陷交接包。
+              本轮尚未登记缺陷，暂无可导出的缺陷交接包。
             </div>
 
             <template v-else>
@@ -177,8 +180,13 @@
 
         <footer class="export-foot">
           <template v-if="mode === 'overview'">
-            <button type="button" class="btn btn-ghost" @click="copyGroupSummary">
-              复制群简报
+            <button
+              type="button"
+              class="btn btn-ghost"
+              :disabled="copying || !preview.overview.safety.ok"
+              @click="copyGroupSummary"
+            >
+              {{ copying ? "复制中..." : "复制群简报" }}
             </button>
             <button
               type="button"
@@ -219,13 +227,14 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  close: [];
+  close: [refresh?: boolean];
   notify: [msg: string];
 }>();
 
 const loading = ref(true);
 const loadError = ref("");
 const downloading = ref(false);
+const copying = ref(false);
 const mode = ref<"overview" | "bugs">("overview");
 const imageMode = ref<"defects" | "none">("defects");
 const quickPick = ref<"all" | "frontend" | "backend" | "p1" | "custom">("all");
@@ -323,12 +332,21 @@ function applyQuickPick(kind: "all" | "frontend" | "backend" | "p1") {
 }
 
 async function copyGroupSummary() {
-  if (!preview.value) return;
+  if (!preview.value?.overview.safety.ok || copying.value) return;
+  copying.value = true;
   try {
-    await navigator.clipboard.writeText(preview.value.overview.textSummary);
-    emit("notify", "已复制飞书群简报文本到剪贴板");
-  } catch {
-    emit("notify", "复制失败，请检查浏览器剪贴板权限");
+    const { textSummary } = await api.getOverviewText(props.runId, props.round);
+    await navigator.clipboard.writeText(textSummary);
+    if (preview.value.overview.textSummary !== textSummary) {
+      emit("notify", "预览后简报已更新，已复制最新内容，请在发送前核对。");
+      emit("close", true);
+    } else {
+      emit("notify", "已复制飞书群简报文本到剪贴板");
+    }
+  } catch (err) {
+    emit("notify", `复制失败：${err instanceof Error ? err.message : String(err)}`);
+  } finally {
+    copying.value = false;
   }
 }
 
@@ -449,6 +467,7 @@ onMounted(async () => {
 }
 
 .preview-strip {
+  overflow-wrap: anywhere;
   padding: 14px 16px;
   background: var(--bg);
   border-radius: var(--radius-md);

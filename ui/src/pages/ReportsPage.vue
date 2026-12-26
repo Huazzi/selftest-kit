@@ -62,13 +62,13 @@
             <span class="rail-item-meta">
               <span
                 class="rail-status"
-                :class="conclusionTone(item.latestConclusion)"
+                :class="conclusionTone[item.recommendation]"
                 :title="item.latestConclusionDetail || item.latestConclusion"
               >
-                {{ shortConclusion(item.latestConclusion) }}
+                {{ item.latestConclusion }}
               </span>
               <span class="rail-time num">
-                {{ item.latestRound }} · {{ formatShortDate(item.latestStartedAt) }}
+                {{ item.executionStatus || item.latestRound }} · {{ formatShortDate(item.latestStartedAt) }}
               </span>
             </span>
           </button>
@@ -174,9 +174,13 @@
           </header>
 
           <!-- Verdict Summary Strip -->
-          <section class="verdict-strip" :class="`tone-${conclusionTone(detail.latestConclusion)}`">
+          <section class="verdict-strip" :class="`tone-${conclusionTone[detail.recommendation]}`">
             <div class="verdict-strip-copy">
               <h2 class="verdict-strip-title">{{ detail.latestConclusion }}</h2>
+              <p v-if="detail.executionStatus" class="execution-status">
+                {{ detail.executionStatus }}
+                <span v-if="detail.previousConclusion"> · {{ detail.previousConclusion }}</span>
+              </p>
               <p>
                 {{
                   detail.latestConclusionDetail && detail.latestConclusionDetail !== detail.latestConclusion
@@ -207,7 +211,7 @@
                 <div class="stat-lbl">失败场景</div>
               </div>
               <div class="stat-col">
-                <div class="stat-val" :class="defectsCount > 0 ? 'st-fail' : 'st-pass'">
+                <div class="stat-val" :class="{ 'st-fail': defectsCount > 0 }">
                   {{ defectsCount }}
                 </div>
                 <div class="stat-lbl">独立缺陷</div>
@@ -359,26 +363,27 @@
       v-if="exportModalOpen && detail"
       :run-id="detail.runFile.runId"
       :round="detail.activeRound.round"
-      @close="exportModalOpen = false"
+      @close="closeExport"
       @notify="(m) => emit('notify', m)"
     />
 
     <LaunchTestModal
-      v-if="launchModalOpen"
+      :open="launchModalOpen"
       :runs="runs"
       @close="launchModalOpen = false"
+      @go-config="emit('go-config')"
       @launched="onSessionLaunched"
       @notify="(m) => emit('notify', m)"
     />
 
     <EvidenceDrawer
       v-if="drawerOpen && detail"
+      :open="drawerOpen"
       :run-id="detail.runFile.runId"
       :rel-path="drawerRelPath"
       :all-json-files="allJsonFiles"
       @close="drawerOpen = false"
-      @select-file="(p) => (drawerRelPath = p)"
-      @notify="(m) => emit('notify', m)"
+      @lightbox="openLightbox"
     />
 
     <!-- Single Image Lightbox -->
@@ -557,17 +562,13 @@ const lightboxIndex = computed(() =>
   allImages.value.findIndex((i) => i.relPath === lightboxPath.value),
 );
 
-function shortConclusion(c: string): string {
-  const idx = c.indexOf("（");
-  return idx > 0 ? c.slice(0, idx) : c;
-}
-
-function conclusionTone(c: string): string {
-  if (c.includes("不建议") || c.includes("缺陷") || c.includes("失败")) return "fail";
-  if (c.includes("风险") || c.includes("条件") || c.includes("阻塞") || c.includes("缺口")) return "warn";
-  if (c.includes("可提测") || c.includes("建议提测") || c.includes("已完成")) return "pass";
-  return "info";
-}
+const conclusionTone: Record<RunListItem["recommendation"], string> = {
+  block: "fail",
+  conditional: "warn",
+  review: "warn",
+  pass: "pass",
+  pending: "info",
+};
 
 function roundStatusLabel(s: string): string {
   if (s === "cleaned") return "已清理";
@@ -741,6 +742,17 @@ async function reloadCurrentRun() {
   await selectRun(detail.value.runFile.runId, detail.value.activeRound.round);
 }
 
+async function closeExport(refresh = false) {
+  exportModalOpen.value = false;
+  if (!refresh) return;
+  try {
+    await reloadCurrentRun();
+    await loadRuns(true);
+  } catch (err) {
+    emit("notify", `简报已复制，工作台刷新失败，请重新加载页面。 ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 async function copyCleanupSql() {
   if (!detail.value?.cleanupSql) return;
   await navigator.clipboard.writeText(detail.value.cleanupSql);
@@ -872,6 +884,7 @@ onUnmounted(() => {
 
 .rail-item-meta {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -1025,6 +1038,13 @@ onUnmounted(() => {
   margin: 0;
   font-size: var(--text-body);
   color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.verdict-strip-copy .execution-status {
+  margin-bottom: 4px;
+  font-size: var(--text-sm);
+  color: var(--ink-2);
 }
 
 .verdict-strip-nums {

@@ -112,7 +112,18 @@ export interface PreflightResponse {
   checks: CheckItem[];
 }
 
-export interface RunListItem {
+type RoundRecommendation = "pass" | "conditional" | "block" | "pending" | "review";
+
+interface RoundSummary {
+  recommendation: RoundRecommendation;
+  failureCount: number;
+  latestConclusion: string;
+  latestConclusionDetail: string;
+  executionStatus: string | null;
+  previousConclusion: string | null;
+}
+
+export interface RunListItem extends RoundSummary {
   runId: string;
   slug: string;
   title: string;
@@ -121,8 +132,6 @@ export interface RunListItem {
   env: string;
   latestRound: string;
   latestStartedAt: string;
-  latestConclusion: string;
-  latestConclusionDetail: string;
   roundsCount: number;
   recordsCount: number;
   unregisteredCount: number;
@@ -355,7 +364,7 @@ export interface ExportPreviewResponse {
   overview: {
     fileName: string;
     title: string;
-    recommendation: "pass" | "conditional" | "block";
+    recommendation: RoundRecommendation;
     verdictHeadline: string;
     verdictReason: string;
     defectCount: number;
@@ -387,7 +396,7 @@ export interface ExportPreviewResponse {
   };
 }
 
-export interface RunDetailResponse {
+export interface RunDetailResponse extends RoundSummary {
   title: string;
   runDir: string;
   runFile: {
@@ -401,8 +410,6 @@ export interface RunDetailResponse {
     unregistered: UnregisteredRecord[];
   };
   activeRound: RunRound;
-  latestConclusion: string;
-  latestConclusionDetail: string;
   charterMarkdown: string | null;
   reportFileName: string;
   reportMarkdown: string | null;
@@ -703,6 +710,15 @@ export const api = {
   getExportPreview: (runId: string, round: string) =>
     apiFetch<ExportPreviewResponse>(
       `/api/runs/${encodeURIComponent(runId)}/rounds/${encodeURIComponent(round)}/export/preview`,
+    ),
+  getOverviewText: (runId: string, round: string) =>
+    apiFetch<{ ok: true; textSummary: string }>(
+      `/api/runs/${encodeURIComponent(runId)}/rounds/${encodeURIComponent(round)}/export/overview`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ format: "text" }),
+      },
     ),
   previewBugsExport: (
     runId: string,
