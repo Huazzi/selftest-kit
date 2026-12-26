@@ -117,6 +117,7 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
   const sources = new Map<string, { complete: string[]; partial: string[] }>();
   const reqHasOpenChecks = new Set<string>();
   const issues: string[] = [];
+  const conflictingCases: string[] = [];
   const annotated = rows.some(
     r =>
       r.verifiedReqs ||
@@ -150,11 +151,13 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
     const overlap =
       some.some(req => complete.includes(req) || bad.includes(req)) ||
       bad.some(req => complete.includes(req));
+    const conflicting = claims.some(req => !mapped.includes(req)) || overlap;
+    if (conflicting) conflictingCases.push(id);
     if (!tested || !row.evidenceLinks.some(link => localEvidenceFile(realpathSync(runDir), link.target))) {
       issues.push(id + " 的 REQ 标注缺少有效结果或本地证据");
     } else if (row.normalizedStatus === "pass" && bad.length > 0) {
       issues.push(id + " 标为通过但存在失败 REQ 标注");
-    } else if (claims.some(req => !mapped.includes(req)) || overlap) {
+    } else if (conflicting) {
       issues.push(id + " 的 REQ 标注与清单不符或完整/失败/部分重复");
     } else {
       for (const req of [...complete, ...some]) {
@@ -203,8 +206,7 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
     corePlanned: charter.plan ? rate(charter.plan.coreReqs.length) : null,
     verified: annotated && !issues.length ? validVerified : null,
     validVerified,
-    warnings,
-    issues,
+    warnings, issues, conflictingCases,
   };
 }
 
@@ -224,6 +226,31 @@ export function coverageText(c: ReturnType<typeof requirementCoverage>) {
     (summary ? " · 部分验证 " + summary.partialIds.length : "");
 }
 
+export interface CoreGap {
+  caseId: string;
+  assertionId?: string;
+  behavior: string;
+  reason?: string;
+  next?: string;
+  blockedBy?: string;
+}
+
+// A failed case is closed in the coverage statistics but may still have other open branches.
+function unresolvedBranches(id: string, title: string, row: CoverageMatrixRow | undefined,
+  evidenced: boolean): CoreGap[] {
+  const open = row?.checks?.filter(c => (c.status === "blocked" || c.status === "pending")
+    && c.recordedStatus !== "fail") ?? [];
+  if (open.length) return open.map(check => {
+    const blockedBy = check.status === "blocked" ? check.blockedBy : undefined;
+    const followUp = blockedBy ? undefined : check.followUp ?? row?.followUp;
+    return { caseId: id, assertionId: check.id, behavior: check.text, blockedBy,
+      reason: followUp?.reason, next: followUp?.next };
+  });
+  if (row?.normalizedStatus === "fail" || row?.unverifiedFailure || row?.failedReqs?.length ||
+      (row?.normalizedStatus === "pass" && evidenced)) return [];
+  return [{ caseId: id, behavior: title, reason: row?.followUp?.reason, next: row?.followUp?.next }];
+}
+
 // Compare the plan against reported results, never against command exit codes.
 export function reviewCore(runDir: string, round: string, reportPath = join(runDir, `report-${round}.md`)) {
   const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : null;
@@ -241,12 +268,14 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
   const evidenced = new Set(matrix.rows.filter(row =>
     ["pass", "fail", "partial"].includes(row.normalizedStatus) &&
     row.evidenceLinks.some(link => localEvidenceFile(root, link.target))));
-  const summary = { matrix, reqCoverage, assertionCoverage, evidencedCount: evidenced.size,
-    charterValid: lint?.ok ?? false };
+  const coreGaps: CoreGap[] = [];
+  const summary = { matrix, reqCoverage, assertionCoverage, coreGaps, evidencedCount: evidenced.size,
+    charterPresent: charter !== null, charterValid: lint?.ok ?? false, testedCoreCount: 0 };
   if (!plan?.coreCases.length) return { ...summary, coreCoverage: undefined };
 
   const missing: string[] = [];
   const invalid: string[] = [];
+  const conflicts: string[] = [];
   const unfinished: string[] = [];
   const withoutEvidence: string[] = [];
   const groupsWithResults = new Set<string>();
@@ -254,11 +283,19 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
   for (const { id, group } of plan.coreCases) {
     const rows = matrix.rows.filter(r => r.caseId.split(/\s+/)[0] === id);
     const row = rows[0];
+    if (reqCoverage?.conflictingCases.includes(id)) conflicts.push(id);
+    // The original coverage counters also accept historical files. For the new
+    // decision, only actual comparisons supported by this round can count.
+    const tested = !!row && evidenced.has(row) &&
+      (!row.checks?.length || row.checks.some(c => c.status === "pass" || c.status === "fail")) &&
+      row.evidenceLinks.some(link => localEvidenceFile(root, link.target, round));
+    coreGaps.push(...unresolvedBranches(id, lint?.caseMeta?.[id]?.title || id, row, tested));
     if (!row) missing.push(id);
     else if (rows.length !== 1 || row.normalizedStatus === "other") invalid.push(id);
     else if (["pass", "fail", "partial"].includes(row.normalizedStatus)) {
       if (!evidenced.has(row)) withoutEvidence.push(id);
       else {
+        if (tested) summary.testedCoreCount++;
         groupsWithResults.add(group);
         if (row.normalizedStatus === "pass") passed++;
         else if (row.normalizedStatus === "fail") failed++;
@@ -277,7 +314,7 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
     ? `核心验证不足，${total} 项中通过 ${passed}、失败 ${failed}、部分覆盖 ${partial}。请核对 ${unfinished.join("、")}，优先补测可执行断言，仍有缺口时报告受限结论。`
     : undefined;
   return { ...summary, coreCoverage: {
-    total, passed, failed, partial, unfinished, missing, invalid, withoutEvidence, untouchedGroups,
+    total, passed, failed, partial, unfinished, missing, invalid, conflicts, withoutEvidence, untouchedGroups,
     independentChecks, warning,
   } };
 }

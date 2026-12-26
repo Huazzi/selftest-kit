@@ -10,6 +10,9 @@ import { runInit } from "../src/commands/init.js";
 import { reportRenderCommand, runRecordCaseCommand } from "../src/commands/report.js";
 import { runAmendCommand, runStartCommand } from "../src/commands/run.js";
 import { createUiServer } from "../src/ui-server/server.js";
+import { reviewCore } from "../src/core/core-coverage.js";
+import { readRoundDecision } from "../src/core/round-decision.js";
+import { loadRunFile } from "../src/core/run-store.js";
 
 let cwd: string;
 let runDir: string;
@@ -90,6 +93,177 @@ async function expectDecision(headline: string, recommendation: string) {
   expect.soft(report).toContain(reason);
   return { text, html, reason };
 }
+
+function plannedDecision() {
+  const round = loadRunFile(runDir).rounds[0]!;
+  return readRoundDecision({ runDir, round, reportMarkdown: null, policy: "strict-v2" });
+}
+
+it("keeps optional gaps out of the recommendation without losing their shared REQ", () => {
+  planList();
+  const path = join(runDir, "charter.md");
+  writeFileSync(path, readFileSync(path, "utf8") + [
+    "", "| SC-02 | REQ-01 | FUNC | PRD §1 | G2 | 条件 | 有旧任务时测 |",
+    "| SC-03 | REQ-01 | FUNC | PRD §1 | G3 | 暂缓 | 本轮不测 |",
+    "| SC-04 | REQ-01 | FUNC | 待确认 | G4 | 待确认 | 不影响本轮目标 |",
+  ].join("\n"));
+  recordList(2);
+  runRecordCaseCommand({ ...params, id: "SC-02", plan: "历史任务可见", reqs: "REQ-01" });
+  expect(reviewCore(runDir, "R1").reqCoverage?.verified?.partialIds).toEqual(["REQ-01"]);
+  expect(plannedDecision().recommendation).toBe("pass");
+  runRecordCaseCommand({ ...params, id: "SC-02", checks: ["@A01=fail"], evidence: ["evidence/R1/list-2.json"] });
+  expect(plannedDecision().recommendation).toBe("block");
+});
+
+it("requires at least one real core result even when optional tests succeeded", () => {
+  planList(true);
+  const path = join(runDir, "charter.md");
+  const original = readFileSync(path, "utf8");
+  writeFileSync(path, original.replace("核心", "条件"));
+  recordList(2);
+  runRecordCaseCommand({ ...params, id: "SC-02", status: "阻塞", summary: "缺权限",
+    evidence: ["evidence/R1/list-2.json"] });
+  expect(plannedDecision().recommendation).toBe("pending");
+  writeFileSync(path, original.replaceAll("核心", "条件"));
+  expect(plannedDecision().recommendation).toBe("pending");
+  writeFileSync(path, original.replace("SC-02", "SC-01"));
+  expect(plannedDecision().recommendation).toBe("review");
+  rmSync(path);
+  expect(plannedDecision().recommendation).toBe("pending");
+  recordList(1);
+  expect(plannedDecision().recommendation).toBe("block");
+});
+
+it("keeps the independent gaps of a failed case and each missing core case", () => {
+  planList(true);
+  recordList(1);
+  runBugCommand({ ...params, id: "BUG-01", title: "列表漏项", severity: "P3" });
+  const step = { ...params, id: "SC-01" };
+  runRecordCaseCommand({ ...step, checks: ["列表完整=fail", "点进任务=blocked", "教师筛选=pending"],
+    reqs: "REQ-01", evidence: ["evidence/R1/list-1.json"] });
+  runRecordCaseCommand({ ...step, forCheck: "@A02", blockedBy: "BUG-01" });
+  runRecordCaseCommand({ ...step, forCheck: "@A03", reason: "缺账号", next: "换教师账号复测" });
+  const review = reviewCore(runDir, "R1");
+  expect(review.coreGaps).toMatchObject([
+    { caseId: "SC-01", assertionId: "A02", behavior: "点进任务", blockedBy: "BUG-01" },
+    { caseId: "SC-01", assertionId: "A03", behavior: "教师筛选", reason: "缺账号", next: "换教师账号复测" },
+    { caseId: "SC-02" },
+  ]);
+  expect(plannedDecision().recommendation).toBe("block");
+});
+
+it("folds explicitly blocked branches into the active defect only until it closes", () => {
+  planList();
+  recordList(2);
+  const step = { ...params, id: "SC-01" };
+  runBugCommand({ ...params, id: "BUG-01", title: "无法打开任务", severity: "P2" });
+  runRecordCaseCommand({ ...step, checks: ["列表=pass", "详情=blocked", "筛选=blocked"], reqs: "REQ-01",
+    reason: "缺账号", next: "换教师账号复测", evidence: ["evidence/R1/list-2.json"] });
+  runRecordCaseCommand({ ...step, forCheck: "@A02", blockedBy: "BUG-01" });
+  expect(plannedDecision()).toMatchObject({
+    recommendation: "conditional",
+    activeDefects: [{ id: "BUG-01", blockedBranches: [{ assertionId: "A02" }] }],
+    coreRisks: [{ reason: "缺账号", branches: [{ assertionId: "A03" }] }],
+  });
+  runRecordCaseCommand({ ...step, checks: ["@A03=pass"], evidence: ["evidence/R1/list-2.json"] });
+  const folded = plannedDecision();
+  expect(folded).toMatchObject({ recommendation: "conditional", coreRisks: [] });
+  expect(folded.reason).toContain("BUG-01");
+  runBugCommand({ ...params, id: "BUG-01", status: "fixed" });
+  expect(plannedDecision()).toMatchObject({
+    activeDefects: [], recommendation: "conditional",
+    coreRisks: [{ reason: expect.stringContaining("BUG-01"), next: expect.stringContaining("详情"),
+      branches: [{ assertionId: "A02" }] }],
+  });
+  runRecordCaseCommand({ ...step, checks: ["@A02=pass"], evidence: ["evidence/R1/list-2.json"] });
+  expect(plannedDecision()).toMatchObject({ coreRisks: [], recommendation: "pass" });
+});
+
+it("groups only identical prerequisites and next steps and drops only the recovered branch", () => {
+  planList(true);
+  const path = join(runDir, "charter.md");
+  writeFileSync(path, readFileSync(path, "utf8") +
+    "\n| SC-03 | REQ-02 | FUNC | PRD §2 | G1 | 核心 | 旧页可用 |\n" +
+    "| SC-04 | REQ-02 | FUNC | PRD §2 | G1 | 核心 | 详情可见 |");
+  recordList(2);
+  for (const id of ["SC-02", "SC-03", "SC-04"]) {
+    runRecordCaseCommand({ ...params, id, status: "阻塞",
+      reason: id === "SC-02" ? " 缺账号。" : "缺账号",
+      next: id === "SC-04" ? "启用账号 1.2" : "启用账号 1.1" });
+  }
+  expect(plannedDecision()).toMatchObject({
+    recommendation: "conditional", coreRisks: [
+      { branches: [{ caseId: "SC-02" }, { caseId: "SC-03" }] },
+      { branches: [{ caseId: "SC-04" }] },
+    ],
+  });
+  expect(plannedDecision().reason.match(/启用账号 1\.1/g)).toHaveLength(1);
+  runRecordCaseCommand({ ...params, id: "SC-02", status: "通过", passedReqs: "REQ-02",
+    evidence: ["evidence/R1/list-2.json"] });
+  expect(plannedDecision().coreRisks?.map(r => r.branches.map(b => b.caseId))).toEqual([["SC-03"], ["SC-04"]]);
+});
+
+it("distinguishes independent P2/P3 cards from actual failures without changing v1", () => {
+  planList();
+  runBugCommand({ ...params, id: "BUG-02", title: "间距", severity: "P2" });
+  runBugCommand({ ...params, id: "BUG-03", title: "颜色", severity: "P3" });
+  expect(plannedDecision().recommendation).toBe("pending");
+  recordList(2);
+  runVerdictCommand({ ...params, recommendation: "pass", headline: "列表已核对" });
+  const decision = plannedDecision();
+  expect(decision.recommendation).toBe("pass");
+  expect(decision.conflict).toBeUndefined();
+  expect(decision.activeDefects?.map(d => d.id)).toEqual(["BUG-02", "BUG-03"]);
+  expect(readRoundDecision({ runDir, round: loadRunFile(runDir).rounds[0]!,
+    reportMarkdown: null }).recommendation).toBe("review");
+  runBugCommand({ ...params, id: "BUG-02", severity: "P1" });
+  expect(plannedDecision().recommendation).toBe("block");
+  runBugCommand({ ...params, id: "BUG-02", status: "fixed" });
+  recordList(1);
+  expect(plannedDecision().recommendation).toBe("block");
+});
+
+it("rejects contradictory core REQ results even if an unrelated branch was verified", () => {
+  planList(true);
+  recordList(2);
+  runRecordCaseCommand({ ...params, id: "SC-02", status: "通过", passedReqs: "REQ-01",
+    evidence: ["evidence/R1/list-2.json"] });
+  expect(plannedDecision().recommendation).toBe("review");
+  runRecordCaseCommand({ ...params, id: "SC-02", evidence: ["evidence/R1/missing.json"] });
+  expect(plannedDecision().recommendation).toBe("review");
+});
+
+it("does not revive a deleted blocker from the last rendered report", () => {
+  planList();
+  recordList(2);
+  runBugCommand({ ...params, id: "BUG-01", title: "无法打开任务", severity: "P1" });
+  const step = { ...params, id: "SC-01" };
+  runRecordCaseCommand({ ...step, checks: ["列表=pass", "详情=blocked"], reqs: "REQ-01",
+    evidence: ["evidence/R1/list-2.json"] });
+  runRecordCaseCommand({ ...step, forCheck: "@A02", blockedBy: "BUG-01" });
+  const reportMarkdown = reportRenderCommand(params).reportMarkdown;
+  const round = loadRunFile(runDir).rounds[0]!;
+  const decide = () => readRoundDecision({ runDir, round, reportMarkdown, policy: "strict-v2" });
+  const file = join(runDir, "defects-R1.json");
+  const original = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...original, defects: [] }));
+  expect(decide()).toMatchObject({ recommendation: "conditional", activeDefects: [],
+    coreRisks: [{ reason: expect.stringContaining("BUG-01") }] });
+  writeFileSync(file, JSON.stringify({ ...original, round: "R2" }));
+  expect(decide().recommendation).toBe("review");
+});
+
+it("does not count another round's proof as a simple core observation", () => {
+  planList(true);
+  mkdirSync(join(runDir, "evidence/R2"));
+  writeFileSync(join(runDir, "evidence/R2/old.txt"), "上一轮列表");
+  runRecordCaseCommand({ ...params, id: "SC-02", status: "通过", passedReqs: "REQ-02",
+    evidence: ["evidence/R2/old.txt"] });
+  expect(plannedDecision().recommendation).toBe("pending");
+  recordList(2);
+  expect(plannedDecision()).toMatchObject({ recommendation: "conditional",
+    coreRisks: [{ branches: [{ caseId: "SC-02" }] }] });
+});
 
 it("keeps a new round undecided on every surface, including a direct export", async () => {
   const { text, html } = await expectDecision("待判定", "pending");
