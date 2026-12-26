@@ -495,7 +495,11 @@ function parseExpectedLiteral(raw: string): unknown {
   return raw;
 }
 
-function formatVal(v: unknown): string {
+function formatAssertionValue(path: string, value: unknown): string {
+  // A projection beneath a secret object must stay masked just like the entire object.
+  const keys = path.split(".").map(key => key.trim()).filter(Boolean);
+  const key = keys.find(k => SENSITIVE_KEY_RE.test(k)) ?? keys.at(-1);
+  const v = redactSensitiveData(value, key);
   if (v === undefined) return "undefined";
   if (typeof v === "string") return v;
   return JSON.stringify(v);
@@ -549,7 +553,7 @@ export function evaluateAssertions(params: {
         expression: expr,
         passed,
         expected: `#${pred}`,
-        actual: formatVal(actualVal),
+        actual: formatAssertionValue(pathStr, actualVal),
       });
       continue;
     }
@@ -584,7 +588,7 @@ export function evaluateAssertions(params: {
         expression: expr,
         passed,
         expected: `len ${cmp} ${expectedLen}`,
-        actual: actualLen >= 0 ? String(actualLen) : formatVal(actualVal),
+        actual: formatAssertionValue(pathStr, actualLen >= 0 ? actualLen : actualVal),
       });
       continue;
     }
@@ -630,12 +634,13 @@ export function evaluateAssertions(params: {
       passed = op === "=" ? isEqual : !isEqual;
     }
 
+    const expected = formatAssertionValue(pathStr, expectedRaw);
     results.push({
       kind: "json",
-      expression: expr,
+      expression: expected === expectedRaw ? expr : `${pathStr}${op}${expected}`,
       passed,
-      expected: `${op === "=" ? "" : op}${expectedRaw}`,
-      actual: formatVal(actualVal),
+      expected: `${op === "=" ? "" : op}${expected}`,
+      actual: formatAssertionValue(pathStr, actualVal),
     });
   }
 

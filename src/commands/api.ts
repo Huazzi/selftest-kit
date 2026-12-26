@@ -135,6 +135,14 @@ export interface ApiRequestCommandResult {
   pace?: PaceHint;
 }
 
+// A successful #exists check can otherwise echo the entire array despite --rows.
+// The complete redacted assertion stays in the evidence file.
+function briefAssertion(assertion: AssertionResult): AssertionResult {
+  if (!assertion.passed || assertion.kind !== "json" || !assertion.actual) return assertion;
+  const bytes = Buffer.byteLength(assertion.actual);
+  return bytes <= 256 ? assertion : { ...assertion, actual: `[omitted ${bytes} bytes, see evidence]` };
+}
+
 export function formatApiResult(r: ApiRequestCommandResult) {
   return [
     `API ${r.ok ? "PASS" : "FAIL"}: HTTP ${r.httpStatus} (${r.durationMs}ms)${
@@ -668,7 +676,7 @@ export async function apiRequestCommand(
     durationMs,
     sessionExpired,
     evidencePath,
-    assertions,
+    assertions: params.brief ? assertions.map(briefAssertion) : assertions,
     ...(ledger ? { ledger } : {}),
     capturedKeys,
     ...(params.brief ? { brief: true } : {}),
