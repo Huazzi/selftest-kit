@@ -1,0 +1,226 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { apiRequestCommand } from "../src/commands/api.js";
+import { cleanupGenCommand } from "../src/commands/cleanup.js";
+import { evidenceVerifyCommand } from "../src/commands/evidence.js";
+import { runVerdictCommand } from "../src/commands/export.js";
+import { runInit } from "../src/commands/init.js";
+import { reportRenderCommand, runRecordCaseCommand } from "../src/commands/report.js";
+import { runStartCommand } from "../src/commands/run.js";
+
+let runDir: string;
+let p: { cwd: string; runId: string; round: string; id: string };
+const missing = { id: "req-1", method: "GET", path: "/list", status: 200, bodyStatus: "unavailable" };
+
+beforeEach(() => {
+  const cwd = mkdtempSync(join(tmpdir(), "selftest-proof-"));
+  runInit({ cwd, blackbox: true });
+  const started = runStartCommand({ cwd, slug: "tasks" });
+  runDir = started.runDir;
+  p = { cwd, runId: started.runId, round: "R1", id: "SC-01" };
+  mkdirSync(join(runDir, "evidence/R1"), { recursive: true });
+  writeFileSync(join(runDir, "charter.md"), [
+    "# 产品验收自测清单：任务列表", "## 需求点", "| 编号 | 需求要点 |", "| --- | --- |",
+    "| REQ-01 | 两项均可见 |", "## 场景清单",
+    "| 用例 | 对应需求点 | 维度标签 | 预期来源 | 执行组 | 安排 | 前提或暂缓原因 |",
+    "| --- | --- | --- | --- | --- | --- | --- |",
+    "| SC-01 | REQ-01 | FUNC | PRD §1 | G1 | 核心 | 学生已有两项 |",
+  ].join("\n"));
+});
+
+afterEach(() => rmSync(p.cwd, { recursive: true, force: true }));
+
+function save(body: unknown, name = "response.json") {
+  const path = "evidence/R1/" + name;
+  writeFileSync(join(runDir, path), JSON.stringify(body));
+  return path;
+}
+
+function render() {
+  cleanupGenCommand(p);
+  const r = reportRenderCommand({ ...p, write: true, force: true });
+  writeFileSync(r.detailsPath, r.detailsMarkdown.replace(/<按需补充[^>]+>/g, "合成数据"));
+  writeFileSync(r.reportPath, r.reportMarkdown.replace(/<请用[^>]+>/g, "已对照合成样例"));
+  return r;
+}
+
+const verify = () => evidenceVerifyCommand({ ...p, requireActions: true });
+
+it("rejects an unavailable response even when its file, scenario and manual verdict all look complete", () => {
+  const record = runRecordCaseCommand({ ...p, checks: ["响应列表包含两项=pass"], reqs: "REQ-01",
+    source: "PRD §1", summary: "列表两项均可见", evidence: [save(missing)] });
+  runVerdictCommand({ ...p, recommendation: "pass", headline: "列表两项均可见" });
+  render();
+  const original = readFileSync(record.filePath, "utf8");
+  const check = verify();
+  expect(check.gates.files.ok).toBe(true);
+  expect(check.ok).toBe(false);
+  expect(check.gates.assertions.ok).toBe(false);
+  expect(check.decision?.recommendation).toBe("pending");
+  expect(check.gates.coverage).toMatchObject({ coreClosed: 0, reqVerifiedPercent: 0 });
+  expect(check.assertionCoverage).toMatchObject({ passed: 0, pending: 1, completed: 0,
+    supplements: [{ caseId: "SC-01", assertionId: "A01", reason: expect.stringMatching(/req-1.*正文/) }] });
+  expect(readFileSync(record.filePath, "utf8")).toBe(original);
+});
+
+it("keeps stable IDs and requirements across preview, text edits, binding corrections and a status-only 204", () => {
+  const plan = { ...p, plan: "删除成功;页面不可见", reqs: "REQ-01", requirements: ["删除成功=http", "页面不可见=page"] };
+  const preview = runRecordCaseCommand({ ...plan, dryRun: true });
+  expect(preview.totalRecordedCases).toBe(0);
+  expect(preview.item.checks).toMatchObject([{ id: "A01", requirements: ["http"] }, { id: "A02", requirements: ["page"] }]);
+  const first = runRecordCaseCommand(plan);
+  expect(first.item.checks).toEqual(preview.item.checks);
+  runRecordCaseCommand({ ...p, renameCheck: "@A01=请求返回 204" });
+  runRecordCaseCommand({ ...p, bindings: ["@A01=REQ-02"], bindingReason: "修正归属" });
+  const updated = runRecordCaseCommand({ ...p, checks: ["@A01=pass"], evidence: [save({ ...missing, status: 204 })] });
+  expect(updated.item.checks).toMatchObject([
+    { id: "A01", text: "请求返回 204", reqs: ["REQ-02"], requirements: ["http"], status: "pass",
+      bindingHistory: [{ before: ["REQ-01"], after: ["REQ-02"] }] },
+    { id: "A02", status: "pending" },
+  ]);
+  expect(updated.assertionCoverage?.passed).toBe(1);
+  const before = readFileSync(updated.filePath, "utf8");
+  for (const bad of [
+    { checks: ["@A99=pass"] }, { renameCheck: "@A01=页面不可见" }, { bindings: ["@A99=REQ-01"] },
+    { requirements: ["@A01=array:data..list"] }, { requirements: ["@A01=httpp"] },
+    { requirements: ["unknown=http"] }, { requirements: ["@A01=http", "请求返回 204=page"] },
+  ]) expect(() => runRecordCaseCommand({ ...p, ...bad })).toThrow();
+  expect(readFileSync(updated.filePath, "utf8")).toBe(before);
+});
+
+it("distinguishes a real empty array, missing body, wrong path, normal list and HTTP 204 without inventing a business verdict", () => {
+  runRecordCaseCommand({ ...p, plan: "列表可读", reqs: "REQ-01", requirements: ["列表可读=array:data.tasks"] });
+  const record = (data: unknown, result = "pass") => runRecordCaseCommand({ ...p, checks: ["@A01=" + result],
+    evidence: [save({ ...missing, bodyStatus: "available", response: { data } })] });
+  const empty = record({ tasks: [] }, "fail");
+  expect(empty.assertionCoverage).toMatchObject({ failed: 1, completed: 1, supplements: [], reviews: [],
+    observations: [{ assertionId: "A01", outcome: "empty", requestId: "req-1", requirement: "array:data.tasks" }] });
+  expect(empty.reqCoverage?.verified?.failedIds).toEqual(["REQ-01"]);
+  expect(record({ tasks: [] }).assertionCoverage?.passed).toBe(1);
+  const gap = runRecordCaseCommand({ ...p, checks: ["@A01=pass"], evidence: [save(missing, "missing.json")] });
+  expect(gap.assertionCoverage).toMatchObject({ completed: 0, supplements: [{ assertionId: "A01" }], reviews: [] });
+  expect(gap.reqCoverage?.verified?.count).toBe(0);
+  for (const data of [{ items: [] }, { tasks: null }, { tasks: "[]" }]) {
+    const wrong = record(data);
+    expect(wrong.assertionCoverage).toMatchObject({ passed: 0, failed: 0, supplements: [],
+      reviews: [{ reason: expect.stringContaining("data.tasks"), next: expect.stringContaining("契约") }] });
+    expect(wrong.coreCoverage?.unfinished).toEqual(["SC-01"]);
+  }
+  const full = record({ tasks: [{ name: "PRIVATE_VALUE" }] });
+  expect(full.assertionCoverage).toMatchObject({ passed: 1, supplements: [], reviews: [],
+    observations: [{ outcome: "ok", requestId: "req-1", target: "evidence/R1/response.json" }] });
+  expect(JSON.stringify(full.assertionCoverage)).not.toContain("PRIVATE_VALUE");
+  expect(full.coreCoverage?.passed).toBe(1);
+  render();
+  expect(verify().ok).toBe(true);
+  save({ ...missing, status: 204 });
+  expect(verify().gates.assertions.ok).toBe(false);
+  const http = runRecordCaseCommand({ ...p, requirements: ["@A01=http"] });
+  expect(http.assertionCoverage).toMatchObject({ passed: 1, observations: [{ requirement: "http", reason: expect.stringContaining("204") }] });
+  expect(verify().ok).toBe(true);
+});
+
+it("requires both response and page for one assertion without borrowing its sibling's evidence", () => {
+  const req = save({ ...missing, bodyStatus: "available", response: { data: { list: [] } } });
+  const page = "evidence/R1/page.txt";
+  writeFileSync(join(runDir, page), "列表为空");
+  runRecordCaseCommand({ ...p, plan: "响应可读;展示一致", reqs: "REQ-01",
+    requirements: ["响应可读=array:data.list", "展示一致=array:data.list,page"] });
+  runRecordCaseCommand({ ...p, checks: ["响应可读=pass"], evidence: [req, page] });
+  for (const evidence of [[], [req], [page]]) {
+    const partial = runRecordCaseCommand({ ...p, checks: ["展示一致=pass"], evidence });
+    expect(partial.assertionCoverage).toMatchObject({ passed: 1, pending: 1, supplements: [{ assertionId: "A02" }] });
+    expect(partial.reqCoverage?.verified?.partialIds).toEqual(["REQ-01"]);
+    expect(partial.coreCoverage?.partial).toBe(1);
+  }
+  const done = runRecordCaseCommand({ ...p, checks: ["展示一致=pass"], evidence: [req, page] });
+  expect(done.assertionCoverage).toMatchObject({ passed: 2, pending: 0, supplements: [], reviews: [] });
+  expect(done.reqCoverage?.verified?.passedIds).toEqual(["REQ-01"]);
+  expect(done.coreCoverage?.passed).toBe(1);
+  const later = runRecordCaseCommand({ ...p, checks: ["@A02=pass"], evidence: [save(missing, "new.json"), page] });
+  expect(later.assertionCoverage).toMatchObject({ passed: 1, pending: 1, supplements: [{ assertionId: "A02" }] });
+  expect(later.item.evidence.map(e => e.path)).toContain(req);
+});
+
+it("accepts the API command's archived JSON and status while refusing a filtered list as the original", async () => {
+  const call = async (label: string, status = 200, filtered = false) => {
+    const response = status === 204 ? null : JSON.stringify({ data: { list: [{ id: 1, enabled: false }] } });
+    const result = await apiRequestCommand({ ...p, label, testCase: p.id, method: "GET",
+      pathOrUrl: "http://localhost:8080/list", expectHttp: status, noDefaultAssertions: true,
+      ...(filtered ? { pick: ["data.list"], where: ["enabled=true"] } : { brief: true }),
+      fetchImpl: async () => new Response(response, { status }) });
+    expect(result.evidencePath).toBe(join(runDir, "evidence/R1", label + ".json"));
+    return label + ".json";
+  };
+  const normal = runRecordCaseCommand({ ...p, checks: ["接口列表=pass"], reqs: "REQ-01",
+    requirements: ["接口列表=array:data.list,json:data.list.0.enabled"], evidence: [await call("normal")] });
+  expect(normal.assertionCoverage).toMatchObject({ passed: 1, observations: [{ outcome: "ok" }, { outcome: "ok" }] });
+  const projected = runRecordCaseCommand({ ...p, checks: ["@A01=pass"], evidence: [await call("filtered", 200, true)] });
+  expect(projected.assertionCoverage?.passed).toBe(0);
+  const noBody = runRecordCaseCommand({ ...p, checks: ["@A01=pass"], requirements: ["@A01=http"],
+    evidence: [await call("no-body", 204)] });
+  expect(noBody.assertionCoverage).toMatchObject({ passed: 1, observations: [{ reason: expect.stringContaining("204") }] });
+});
+
+it("fails closed on ambiguous, unreadable, cross-round or untrusted proof without disclosing payloads", () => {
+  const proof = { ...missing, bodyStatus: "available", response: [{ enabled: false }] };
+  const inspect = (path: string, rule = "array:$") => runRecordCaseCommand({ ...p,
+    checks: ["列表=pass"], reqs: "REQ-01", requirements: ["列表=" + rule], evidence: [path] }).assertionCoverage!;
+  expect(inspect(save(proof)).passed).toBe(1);
+  expect(inspect(save([proof, missing])).reviews).toHaveLength(1);
+  expect(inspect(save(proof), "json:0.enabled").passed).toBe(1);
+  for (const path of ["0x.enabled", "0.toString", "length"]) {
+    expect(inspect(save(proof), "json:" + path).reviews).toHaveLength(1);
+  }
+  for (const bodyStatus of [undefined, "unavailable", "capture-failed", "non-json"]) {
+    expect(inspect(save({ ...proof, bodyStatus })).supplements).toHaveLength(1);
+  }
+  expect(inspect(save({ ...proof, status: 0 }), "http").passed).toBe(0);
+  expect(inspect(save({ ...proof, round: "R2" })).passed).toBe(0);
+  writeFileSync(join(runDir, "evidence/R1/broken.json"), "{");
+  expect(inspect("broken.json").passed).toBe(0);
+  mkdirSync(join(runDir, "evidence/R2"));
+  const other = "evidence/R2/other.json";
+  writeFileSync(join(runDir, other), JSON.stringify(proof));
+  expect(inspect(other).passed).toBe(0);
+  const outside = join(p.cwd, "outside.json");
+  writeFileSync(outside, JSON.stringify({ ...proof, id: "DO_NOT_READ" }));
+  for (const [name, target] of [["foreign", outside], ["previous", join(runDir, other)]] as const) {
+    symlinkSync(target, join(runDir, "evidence/R1", name + ".json"));
+    const result = inspect(name + ".json");
+    expect(result.passed).toBe(0);
+    expect(JSON.stringify(result)).not.toContain("DO_NOT_READ");
+  }
+});
+
+it("keeps old scenario-only evidence visibly unbound and never lets a new assertion borrow it", () => {
+  const file = join(runDir, "case-results-R1.json");
+  const legacy = JSON.stringify({ round: "R1", cases: [{ id: p.id, status: "通过", verifiedReqs: ["REQ-01"],
+    checks: [{ text: "旧断言", reqs: ["REQ-01"], status: "pass" }], evidence: [save({ ok: true })] }] });
+  writeFileSync(file, legacy);
+  render();
+  const old = verify();
+  expect(old.assertionCoverage).toMatchObject({ passed: 1, observations: [{ outcome: "legacy" }] });
+  expect(readFileSync(file, "utf8")).toEqual(legacy);
+  const added = runRecordCaseCommand({ ...p, checks: ["新断言=pass"], reqs: "REQ-01" });
+  expect(added.assertionCoverage).toMatchObject({ passed: 1, pending: 1, supplements: [{ assertionId: "A01" }] });
+  expect(added.reqCoverage?.verified?.passedIds).toEqual([]);
+  expect(added.item.checks?.[0]?.id).toBeUndefined();
+  expect(reportRenderCommand(p).detailsMarkdown).toContain("未精确绑定");
+});
+
+it("never interprets malformed requirement metadata as satisfied", () => {
+  const record = runRecordCaseCommand({ ...p, checks: ["列表=pass"], reqs: "REQ-01", requirements: ["列表=array:$"],
+    evidence: [save({ ...missing, bodyStatus: "available", response: [] })] });
+  render();
+  expect(verify().ok).toBe(true);
+  const file = JSON.parse(readFileSync(record.filePath, "utf8"));
+  for (const invalid of [[], "array:$", ["typo:$"], [null]]) {
+    file.cases[0].checks[0].requirements = invalid;
+    writeFileSync(record.filePath, JSON.stringify(file));
+    expect(verify().ok).toBe(false);
+    expect(verify().decision?.recommendation).not.toBe("pass");
+  }
+});

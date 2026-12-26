@@ -65,7 +65,12 @@ export const CASE_ASSERTION_STATUSES = [
 
 export type CaseAssertionStatus = (typeof CASE_ASSERTION_STATUSES)[number];
 
+// A response path is relative to the archived JSON body. "$" means the body itself.
+export const evidenceRequirement = /^(?:http|page|(?:json|array):(?:\$|[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*))$/u;
+
 export const CaseAssertionSchema = z.object({
+  id: z.string().regex(/^A\d+$/).optional(),
+  requirements: z.array(z.string().regex(evidenceRequirement)).min(1).optional(),
   text: z.string().min(1),
   status: z.enum(CASE_ASSERTION_STATUSES).default("pending"),
   reqs: z.array(z.string()).optional(),
@@ -337,6 +342,8 @@ export function loadCaseResultsFile(
               checks: (item.checks as Array<Record<string, unknown>>)
                 .filter((c) => c && typeof c === "object" && typeof c.text === "string" && c.text.trim())
                 .map((c) => ({
+                  id: c.id,
+                  requirements: c.requirements,
                   text: String(c.text).trim(),
                   status: normalizeAssertionStatus(String(c.status ?? "pending")),
                   ...(Array.isArray(c.reqs) ? { reqs: c.reqs.map(String) } : {}),

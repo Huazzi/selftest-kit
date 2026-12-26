@@ -5,6 +5,7 @@ import {
   type CaseAssertion,
   deriveCaseReqsFromChecks,
   deriveCaseStatusFromChecks,
+  evidenceRequirement,
   loadCaseResultsFile,
   normalizeCanonicalCaseStatus,
   parseCheckSpec,
@@ -60,6 +61,8 @@ export function runRecordCaseCommand(params: {
   source?: string;
   plan?: string;
   checks?: string[];
+  requirements?: string[];
+  renameCheck?: string;
   reqs?: string;
   bindings?: string[];
   dryRun?: boolean;
@@ -126,6 +129,37 @@ export function runRecordCaseCommand(params: {
     ? existing.checks.map((c) => ({ ...c }))
     : undefined;
 
+  const used = new Set<string>();
+  for (const c of mergedChecks ?? []) {
+    if (!c.id) continue;
+    if (used.has(c.id)) throw new CliError("Duplicate assertion ID " + c.id, 2);
+    used.add(c.id);
+  }
+  let sequence = 0;
+  function newAssertionId() {
+    let id: string;
+    do { id = "A" + String(++sequence).padStart(2, "0"); } while (used.has(id));
+    used.add(id);
+    return id;
+  }
+  function findCheck(selector: string) {
+    if (!/^@A\d+$/i.test(selector)) return mergedChecks?.find(c => c.text === selector);
+    const check = mergedChecks?.find(c => c.id === selector.slice(1).toUpperCase());
+    if (!check) throw new CliError("Unknown assertion ID " + selector, 2);
+    return check;
+  }
+  function original(check: CaseAssertion) {
+    return existing?.checks?.find(c => c.id ? c.id === check.id : c.text === check.text);
+  }
+  if (params.renameCheck !== undefined) {
+    const match = /^(@A\d+)=(.+)$/i.exec(params.renameCheck.trim());
+    const text = match?.[2]?.trim();
+    if (!match || !text || /^@A\d+$/i.test(text)) throw new CliError("Expected --rename-check '@A01=text'", 2);
+    const check = findCheck(match[1]!)!;
+    if (mergedChecks?.some(c => c !== check && c.text === text)) throw new CliError("Duplicate assertion text", 2);
+    check.text = text;
+  }
+
   let addedBinding = false;
   if (params.bindings?.length) {
     if (hasPlanOrChecks || params.rebind || params.reqs || params.status || params.verifiedReqs ||
@@ -139,14 +173,15 @@ export function runRecordCaseCommand(params: {
       const text = raw.slice(0,split).trim();
       const ids = raw.slice(split+1).trim();
       const after = [...new Set(splitCsvIds(ids))];
-      if (split<1 || !text || seen.has(text) || !/^(?:-|REQ-\d+(?:\s*[,，、]\s*REQ-\d+)*)$/i.test(ids)) {
+      const check = findCheck(text);
+      const key = check?.text ?? text;
+      if (split<1 || !text || seen.has(key) || !/^(?:-|REQ-\d+(?:\s*[,，、]\s*REQ-\d+)*)$/i.test(ids)) {
         throw new CliError("Expected unique --bind 'assertion=REQ-01,REQ-02' or 'assertion=-'",2);
       }
-      seen.add(text);
-      const check = mergedChecks.find(c=>c.text===text);
+      seen.add(key);
       if (!check) {
         if (!after.length || params.bindingReason!==undefined) throw new CliError("Unknown assertion for correction",2);
-        mergedChecks.push({text,status:"pending",reqs:after});
+        mergedChecks.push({id:newAssertionId(),text,status:"pending",reqs:after});
         addedBinding = true;
         continue;
       }
@@ -158,7 +193,7 @@ export function runRecordCaseCommand(params: {
       check.reqs=after;
     }
   } else if (params.rebind !== undefined || params.bindingReason !== undefined) {
-    const check = mergedChecks?.find(c => c.text === params.rebind?.trim());
+    const check = findCheck(params.rebind?.trim() ?? "");
     const reason = params.bindingReason?.trim();
     if (hasPlanOrChecks || !check || !reason || !params.reqs?.trim() ||
         (!boundReqs?.length && params.reqs.trim() !== "-")) {
@@ -179,9 +214,10 @@ export function runRecordCaseCommand(params: {
       .map((s) => s.trim())
       .filter(Boolean);
     for (const text of plannedTexts) {
-      const found = mergedChecks.find((c) => c.text === text);
+      const found = findCheck(text);
       if (!found) {
         mergedChecks.push({
+          id: newAssertionId(),
           text,
           status: "pending",
           ...(boundReqs && boundReqs.length > 0 ? { reqs: boundReqs } : {}),
@@ -196,19 +232,20 @@ export function runRecordCaseCommand(params: {
     mergedChecks = mergedChecks ?? [];
     for (const rawCheck of params.checks) {
       const parsed = parseCheckSpec(rawCheck);
-      const found = mergedChecks.find((c) => c.text === parsed.text);
+      const found = findCheck(parsed.text);
       if (found) {
+        found.id ??= newAssertionId();
         found.status = parsed.status;
         if (boundReqs && boundReqs.length > 0) {
           found.reqs = [...new Set([...(found.reqs ?? []), ...boundReqs])];
         }
         if (newEvidence.length > 0) {
-          const evMap = new Map((found.evidence ?? []).map((e) => [e.path, e]));
-          for (const ev of newEvidence) evMap.set(ev.path, ev);
-          found.evidence = [...evMap.values()];
+          // The scenario keeps history. Only this observation can prove the new result.
+          found.evidence = newEvidence;
         }
       } else {
         mergedChecks.push({
+          id: newAssertionId(),
           text: parsed.text,
           status: parsed.status,
           ...(boundReqs && boundReqs.length > 0 ? { reqs: boundReqs } : {}),
@@ -216,6 +253,19 @@ export function runRecordCaseCommand(params: {
         });
       }
     }
+  }
+
+  const configured = new Set<CaseAssertion>();
+  for (const spec of params.requirements ?? []) {
+    const split = spec.lastIndexOf("=");
+    const check = split > 0 && findCheck(spec.slice(0, split).trim());
+    const rules = spec.slice(split + 1).split(",").map(s => s.trim());
+    if (!check || configured.has(check) || rules.some(rule => !evidenceRequirement.test(rule))) {
+      throw new CliError("Expected one --require-evidence 'assertion=http|page|json:path|array:path' per existing assertion. Combine requirements with commas.", 2);
+    }
+    configured.add(check);
+    check.id ??= newAssertionId();
+    check.requirements = [...new Set(rules)];
   }
 
   // Merge scenario-level evidence incrementally when using --plan/--check
@@ -239,7 +289,7 @@ export function runRecordCaseCommand(params: {
   // Evidence, notes and repeated identical checks preserve adjudicated results.
   const affected = new Set<string>();
   for (const check of mergedChecks ?? []) {
-    const previous = existing?.checks?.find(c => c.text === check.text);
+    const previous = original(check);
     const before = previous?.reqs ?? [];
     const after = check.reqs ?? [];
     for (const id of [...before, ...after]) {
@@ -334,10 +384,12 @@ export function runRecordCaseCommand(params: {
   };
 
   const changes = (mergedChecks??[]).flatMap(c=>{
-    const old = existing?.checks?.find(o=>o.text===c.text);
+    const old = original(c);
     const before = old?.reqs??[], after = c.reqs??[];
-    return old?.status===c.status && JSON.stringify(before)===JSON.stringify(after) ? [] :
-      [{text:c.text,before,after,from:old?.status,to:c.status}];
+    return old?.status===c.status && old.text === c.text && old.id === c.id &&
+      JSON.stringify(old.requirements) === JSON.stringify(c.requirements) &&
+      JSON.stringify(before)===JSON.stringify(after) ? [] :
+      [{id:c.id,text:c.text,requirements:c.requirements,before,after,from:old?.status,to:c.status}];
   });
   StoredCaseResultSchema.parse({...item,updatedAt:new Date().toISOString()});
   const saved = params.dryRun ? {filePath:caseResultsFilePath(runDir,params.round),replaced:!!existing,file:existingFile}
@@ -540,7 +592,7 @@ export function reportRenderCommand(params: {
           const verified = row.verifiedReqs ?? sc?.verifiedReqs ?? [];
           const failed = row.failedReqs ?? sc?.failedReqs ?? [];
           const partial = row.partialReqs ?? sc?.partialReqs ?? [];
-          const checks = sc?.checks ?? row.checks ?? [];
+          const checks = row.checks ?? [];
           const checkSummary =
             checks.length > 0
               ? (() => {
@@ -599,6 +651,14 @@ export function reportRenderCommand(params: {
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ...matrixRowsMd,
     "",
+    ...(review.assertionCoverage ? [
+      "### 1.1 断言证据核查",
+      "",
+      ...review.assertionCoverage.observations.map(o =>
+        `- ${o.caseId} ${o.assertionId ?? "旧断言"} ${escapeCell(o.text)} · ${o.requirement} · ${o.reason}` +
+        (o.target ? ` [证据](${o.target})` : "")),
+      "",
+    ] : []),
     "## 2. 接口与数据对账明细",
     "",
     ...wrapNarrative(

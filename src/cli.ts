@@ -851,6 +851,8 @@ export function buildProgram(): Command {
     .option("--source <source>", "Independent expectation source (e.g. PRD §2.1 | EXP-xxx | 待确认)")
     .option("--plan <assertions>", "Semicolon-separated assertion checklist to initialize/append as pending (e.g. '来源范围;去重;再次发布')")
     .option("--check <expr>", "Update/add an assertion result ('断言=pass|fail|pending|blocked' or 'pass:断言'; repeatable)", collectOption, [])
+    .option("--require-evidence <selector=list>", "Set assertion requirements, e.g. '@A01=array:data.list,page' or '删除=http' (http, json:path, array:path, page)", collectOption, [])
+    .option("--rename-check <@id=text>", "Reword an assertion without changing its ID, requirements or bindings")
     .option("--bind <text=REQs>", "Bind exact assertions (repeatable). Preview with --dry-run, save, then run --check separately", collectOption, [])
     .option("--dry-run", "Preview case changes without saving. Aggregate coverage remains current.")
     .option("--rebind <text>", "Replace one existing assertion’s REQs using --req (use - to clear)")
@@ -882,6 +884,8 @@ export function buildProgram(): Command {
         source: opts.source,
         plan: opts.plan,
         checks: opts.check,
+        requirements: opts.requireEvidence,
+        renameCheck: opts.renameCheck,
         reqs: opts.req,
         bindings: opts.bind, dryRun: opts.dryRun,
         rebind: opts.rebind,
@@ -902,7 +906,8 @@ export function buildProgram(): Command {
         (r) =>
           [
             `${r.dryRun ? "Preview (not saved)" : r.replaced ? "Updated" : "Recorded"} ${r.item.id} (${r.item.status}) -> ${r.filePath} (${r.totalRecordedCases} case(s) total)`,
-            ...r.changes.map(c=>"  "+c.text+": "+c.before.join(",")+" -> "+c.after.join(",")+" ("+c.to+")"),
+            ...r.changes.map(c=>"  "+(c.id ? "@"+c.id+" " : "")+c.text+": "+c.before.join(",")+" -> "+c.after.join(",")+" ("+c.to+")"+
+              (c.requirements ? " ["+c.requirements.join(", ")+"]" : "")),
             ...(r.rederivedReqs.length ? ["  Recalculated: " + r.rederivedReqs.join(", ")] : []),
             ...(r.assertionCoverage
               ? [

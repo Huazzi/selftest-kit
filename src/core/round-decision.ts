@@ -61,7 +61,7 @@ interface DecisionInput {
 export function decideRound({ round, review, defects, reportMarkdown }: DecisionInput): RoundDecision {
   const { matrix, coreCoverage: core, reqCoverage, assertionCoverage, evidencedCount } = review;
   const failed = matrix.rows.filter(row => row.normalizedStatus === "fail" ||
-    row.failedReqs?.length || row.checks?.some(check => check.status === "fail"));
+    row.failedReqs?.length || row.checks?.some(check => check.status === "fail" || check.recordedStatus === "fail"));
   const active = defects.filter(d => d.status !== "fixed" && d.status !== "wontfix");
   const high = active.filter(d => d.severity === "P0" || d.severity === "P1");
   const amendment = round.amendments.at(-1);
@@ -87,10 +87,11 @@ export function decideRound({ round, review, defects, reportMarkdown }: Decision
       high.length && `活动缺陷 ${high.map(d => d.id + " (" + d.severity + ")").join("、")}`,
       failed.length && !defects.length && "失败场景待归并为缺陷",
     ].filter(Boolean).join("，");
-    const inconsistent = failed.filter(row => row.normalizedStatus === "pass");
+    const inconsistent = failed.filter(row => row.normalizedStatus === "pass" ||
+      row.checks?.some(check => check.recordedStatus === "fail"));
     const conflicts = [
       unknown,
-      inconsistent.length && `${inconsistent.map(r => r.caseId).join("、")} 的通过状态与失败断言或需求冲突，请复核`,
+      inconsistent.length && `${inconsistent.map(r => r.caseId).join("、")} 的失败记录与场景结论或证据冲突，请复核`,
       (manual === "pass" || manual === "conditional") && "人工建议与失败或高优先级缺陷冲突，请复核",
     ].filter(Boolean);
     return result("block", reason, conflicts.join("。") || undefined);

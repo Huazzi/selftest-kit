@@ -1,22 +1,8 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
-import { type CoverageMatrixRow, resolveCoverageMatrix } from "../ui-server/report-parser.js";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { computeCoverageCounts, normalizeCaseStatus, type CoverageMatrixRow, resolveCoverageMatrix } from "../ui-server/report-parser.js";
 import { type CharterLintResult, lintCharterMarkdown } from "./charter-linter.js";
-
-// The matrix may come from JSON even before the report exists.
-function hasLocalEvidence(root: string, target: string): boolean {
-  try {
-    const path = decodeURIComponent(target.split(/[?#]/)[0]!);
-    if (isAbsolute(path)) return false;
-    const file = realpathSync(join(root, path));
-    const rel = relative(root, file);
-    if (isAbsolute(rel) || rel === ".." || rel.startsWith(".." + sep)) return false;
-    const info = statSync(file);
-    return info.isFile() && info.size > 0;
-  } catch {
-    return false;
-  }
-}
+import { checkEvidence, type EvidenceAction, type EvidenceObservation, localEvidenceFile } from "./assertion-evidence.js";
 
 export interface AssertionCoverageSummary {
   total: number;
@@ -27,10 +13,15 @@ export interface AssertionCoverageSummary {
   completed: number;
   percent: number;
   missingEvidence: string[];
+  supplements: EvidenceAction[];
+  reviews: EvidenceAction[];
+  observations: EvidenceObservation[];
 }
 
-export function summarizeAssertions(
+// Apply evidence limits only to the freshly parsed matrix. Keep the ledger intact.
+function auditAssertions(
   runDir: string,
+  round: string,
   rows: CoverageMatrixRow[],
 ): AssertionCoverageSummary | undefined {
   let total = 0;
@@ -39,28 +30,54 @@ export function summarizeAssertions(
   let pending = 0;
   let blocked = 0;
   const missingEvidence: string[] = [];
+  const supplements: EvidenceAction[] = [];
+  const reviews: EvidenceAction[] = [];
+  const observations: EvidenceObservation[] = [];
   const root = existsSync(runDir) ? realpathSync(runDir) : runDir;
 
   for (const row of rows) {
     if (!row.checks || row.checks.length === 0) continue;
     const id = row.caseId.split(/\s+/)[0]!;
-    const rowHasEvidence = row.evidenceLinks.some((link) =>
-      hasLocalEvidence(root, link.target),
-    );
+    const affected = new Set<string>();
     for (const chk of row.checks) {
+      const evidence = checkEvidence(root, round, row, chk);
+      observations.push(...evidence);
+      const missing = evidence.filter(e => e.outcome === "missing");
+      const review = evidence.filter(e => e.outcome === "review");
+      const action = (items: EvidenceObservation[], next: string): EvidenceAction => ({
+        caseId: id, assertionId: chk.id, text: chk.text, next,
+        reason: items.map(item => item.requirement + " " + item.reason).join("，"),
+      });
+      if (missing.length) supplements.push(action(missing, "补采并绑定断言证据，写入操作不得自动重放"));
+      if (review.length) reviews.push(action(review, "核对接口契约、请求编号和提取路径"));
+      if (missing.length || review.length) {
+        if (chk.status === "pass" || chk.status === "fail") {
+          missingEvidence.push(`${id}:${chk.text}`);
+          chk.recordedStatus = chk.status;
+          chk.status = "pending";
+          for (const req of chk.reqs ?? []) affected.add(req);
+        }
+      }
       total += 1;
       if (chk.status === "pass") passed += 1;
       else if (chk.status === "fail") failed += 1;
       else if (chk.status === "blocked") blocked += 1;
       else pending += 1;
-
-      if (chk.status === "pass" || chk.status === "fail") {
-        const chkHasEvidence =
-          (chk.evidence?.some((link) => hasLocalEvidence(root, link.target)) ?? false) ||
-          rowHasEvidence;
-        if (!chkHasEvidence) {
-          missingEvidence.push(`${id}:${chk.text}`);
-        }
+    }
+    if (row.checks.some(c => c.recordedStatus)) {
+      const valid = row.checks.filter(c => c.status === "pass" || c.status === "fail");
+      const stillFailed = (req: string) => valid.some(c => c.status === "fail" && c.reqs?.includes(req));
+      const partial = new Set(row.partialReqs);
+      for (const req of affected) {
+        if (valid.some(c => c.reqs?.includes(req)) && !stillFailed(req)) partial.add(req);
+        else partial.delete(req);
+      }
+      row.verifiedReqs = (row.verifiedReqs ?? []).filter(req => !affected.has(req));
+      row.failedReqs = (row.failedReqs ?? []).filter(req => !affected.has(req) || stillFailed(req));
+      row.partialReqs = [...partial];
+      if (["pass", "fail", "partial"].includes(row.normalizedStatus)) {
+        row.result = valid.some(c => c.status === "fail") ? "失败" : valid.length ? "部分覆盖" : "未执行";
+        row.normalizedStatus = normalizeCaseStatus(row.result);
       }
     }
   }
@@ -75,6 +92,9 @@ export function summarizeAssertions(
     completed,
     percent: Math.round((1000 * completed) / total) / 10,
     missingEvidence,
+    supplements,
+    reviews,
+    observations,
   };
 }
 
@@ -121,7 +141,7 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
     const overlap =
       some.some(req => complete.includes(req) || bad.includes(req)) ||
       bad.some(req => complete.includes(req));
-    if (!tested || !row.evidenceLinks.some(link => hasLocalEvidence(realpathSync(runDir), link.target))) {
+    if (!tested || !row.evidenceLinks.some(link => localEvidenceFile(realpathSync(runDir), link.target))) {
       issues.push(id + " 的 REQ 标注缺少有效结果或本地证据");
     } else if (row.normalizedStatus === "pass" && bad.length > 0) {
       issues.push(id + " 标为通过但存在失败 REQ 标注");
@@ -205,12 +225,13 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
   const charter = read(join(runDir, "charter.md"));
   const lint = charter ? lintCharterMarkdown(charter) : undefined;
   const plan = lint?.plan;
+  const assertionCoverage = auditAssertions(runDir, round, matrix.rows);
+  matrix.counts = computeCoverageCounts(matrix.rows);
   const reqCoverage = lint && requirementCoverage(runDir, lint, matrix.rows);
-  const assertionCoverage = summarizeAssertions(runDir, matrix.rows);
   const root = realpathSync(runDir);
   const evidenced = new Set(matrix.rows.filter(row =>
     ["pass", "fail", "partial"].includes(row.normalizedStatus) &&
-    row.evidenceLinks.some(link => hasLocalEvidence(root, link.target))));
+    row.evidenceLinks.some(link => localEvidenceFile(root, link.target))));
   const summary = { matrix, reqCoverage, assertionCoverage, evidencedCount: evidenced.size,
     charterValid: lint?.ok ?? false };
   if (!plan?.coreCases.length) return { ...summary, coreCoverage: undefined };

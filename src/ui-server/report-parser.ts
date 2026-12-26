@@ -19,6 +19,9 @@ export interface EvidenceLinkRef {
 }
 
 export interface CoverageAssertionItem {
+  id?: string;
+  requirements?: string[];
+  recordedStatus?: "pass" | "fail";
   text: string;
   status: "pass" | "fail" | "pending" | "blocked";
   reqs?: string[];
@@ -352,6 +355,8 @@ export function parseCoverageFromCaseResultsJson(
         failedReqs?: string[];
         partialReqs?: string[];
         checks?: Array<{
+          id?: string;
+          requirements?: string[];
           text?: string;
           status?: string;
           reqs?: string[];
@@ -435,6 +440,8 @@ export function parseCoverageFromCaseResultsJson(
                     .filter((x): x is EvidenceLinkRef => x !== null)
                 : undefined;
               return {
+                id: chk.id,
+                requirements: chk.requirements,
                 text: chk.text!.trim(),
                 status,
                 ...(Array.isArray(chk.reqs) ? { reqs: chk.reqs.map(String) } : {}),

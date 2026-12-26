@@ -98,6 +98,7 @@ export interface ApiEvidenceFile {
   };
   response: {
     status: number;
+    bodyStatus: "available" | "unavailable" | "non-json";
     sessionExpired?: boolean;
     headers?: Record<string, string>;
     body: unknown;
@@ -594,6 +595,7 @@ export async function apiRequestCommand(
     },
     response: {
       status: res.status,
+      bodyStatus: isJson ? "available" : rawResponseText.trim() ? "non-json" : "unavailable",
       ...(sessionExpired ? { sessionExpired: true } : {}),
       ...(diagnosticResHeaders ? { headers: diagnosticResHeaders } : {}),
       body: evidenceBody,
