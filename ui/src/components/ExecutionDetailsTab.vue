@@ -25,6 +25,11 @@
         </div>
       </div>
 
+      <div class="field-hint">
+        <span>分支 <code class="mono">{{ detail.runFile.branch }}</code></span>
+        <span v-if="detail.activeRound.metrics?.durationSec != null"> · 耗时 {{ detail.activeRound.metrics.durationSec }}s</span>
+        <p v-if="detail.reqCoverageText">{{ detail.reqCoverageText }}</p>
+      </div>
       <div v-if="detail.coverageRows.length === 0" class="field-hint">
         本轮未解析到覆盖矩阵记录。
       </div>

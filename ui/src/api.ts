@@ -135,6 +135,11 @@ interface RoundSummary {
   delivery: Delivery;
   recommendation: RoundRecommendation;
   failureCount: number;
+  uncardedFailures: { caseId: string; observation: string }[];
+  reviewNote?: string;
+  defectCount: number;
+  coreRiskCount: number;
+  verifiedScope?: string;
   latestConclusion: string;
   latestConclusionDetail: string;
   executionStatus: string | null;
@@ -379,15 +384,19 @@ export interface StructuredDefectItem {
 
 export interface ExportSafetyInfo {
   ok: boolean;
-  scannedTextFiles?: number;
-  imageFiles: string[];
-  cleanedLocalPaths: number;
-  findings: Array<{ file: string; line: number; rule: string; snippet: string }>;
-  blockedReasons: string[];
+  issueCount: number;
+  imageCount: number;
+}
+
+type DeliveryVersion = Pick<Delivery, "status" | "label" | "reportReview" | "revision">;
+
+export function previewOnly(delivery: DeliveryVersion) {
+  return delivery.reportReview !== "current" ||
+    (delivery.status !== "verified" && delivery.status !== "limited");
 }
 
 export interface ExportPreviewResponse {
-  delivery: Delivery;
+  delivery: DeliveryVersion;
   overview: {
     fileName: string;
     title: string;
@@ -395,27 +404,22 @@ export interface ExportPreviewResponse {
     verdictHeadline: string;
     verdictReason: string;
     defectCount: number;
+    coreRiskCount: number;
     pendingCount: number;
+    verifiedScope?: string;
     imageCount: number;
     estimatedHtmlBytesDefects: number;
     estimatedHtmlBytesNone: number;
     textSummary: string;
     safety: ExportSafetyInfo;
+    textSafety: ExportSafetyInfo;
   };
   bugs: {
     fileName: string;
     defectSource: "defects-json" | "report-md-legacy" | "none";
-    allDefects: StructuredDefectItem[];
+    allDefects: Array<Pick<StructuredDefectItem, "id" | "title" | "severity" | "side" | "status" | "cases"> & { evidenceCount: number }>;
     includedIds: string[];
-    evidenceFiles: Array<{
-      bugIds: string[];
-      sourceRelPath: string;
-      archivePath: string;
-      label: string;
-      kind: string;
-      size: number;
-      origin: string;
-    }>;
+    evidenceCount: number;
     totalEvidenceInRound: number;
     filteredOutCount: number;
     estimatedZipBytes: number;
@@ -444,7 +448,7 @@ export interface RunDetailResponse extends RoundSummary {
   detailsMarkdown: string | null;
   detailsSections: DetailsSection[];
   structuredReport: StructuredReport;
-  structuredDefects?: StructuredDefectItem[];
+  structuredDefects: StructuredDefectItem[];
   defectSource?: "defects-json" | "report-md-legacy" | "none";
   addendums: Array<{ fileName: string; content: string }>;
   coverageSource: "case-results-json" | "details-md" | "report-md" | "none";
@@ -462,6 +466,7 @@ export interface RunDetailResponse extends RoundSummary {
   evidenceFiles: EvidenceFileItem[];
   cleanupFileName: string;
   cleanupSql: string | null;
+  cleanupWarning?: string;
   roundRecords: RunRecord[];
   roundUnregistered: UnregisteredRecord[];
   compare: {
@@ -784,7 +789,7 @@ export const api = {
       ok: true;
       fileName: string;
       includedCount: number;
-      evidenceFiles: ExportPreviewResponse["bugs"]["evidenceFiles"];
+      evidenceCount: number;
       totalEvidenceInRound: number;
       filteredOutCount: number;
       estimatedZipBytes: number;

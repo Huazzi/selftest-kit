@@ -70,7 +70,7 @@ async function expectDecision(headline: string, recommendation: string) {
     expect(response.status).toBe(200);
     return response.json();
   };
-  type Summary = { latestConclusion: string; latestConclusionDetail: string };
+  type Summary = { uncardedFailures: { caseId: string; observation: string }[]; reviewNote?: string; latestConclusion: string; latestConclusionDetail: string };
   const { runs } = await get("") as { runs: Summary[] };
   const detail = await get(`/${params.runId}?round=R1`) as Summary;
   const { overview } = await get(`/${params.runId}/rounds/R1/export/preview`) as {
@@ -91,7 +91,7 @@ async function expectDecision(headline: string, recommendation: string) {
   expect.soft(html.match(/class="verdict-reason">([^<]*)</)?.[1]).toBe(reason);
   expect.soft(report).toContain(`**提测建议**：**${headline}**`);
   expect.soft(report).toContain(reason);
-  return { text, html, reason };
+  return { text, html, reason, detail, report };
 }
 
 function currentDecision() {
@@ -264,6 +264,42 @@ it("does not count another round's proof as a simple core observation", () => {
     coreRisks: [{ branches: [{ caseId: "SC-02" }] }] });
 });
 
+it("names only evidenced core behavior and caps the scope at three examples", () => {
+  planList(true);
+  const charter = join(runDir, "charter.md");
+  writeFileSync(charter, readFileSync(charter, "utf8")
+    .replace("用例 | 对应", "用例 | 业务场景 | 对应")
+    .replace("| --- | --- | --- | --- | --- | --- | --- |", "| --- | --- | --- | --- | --- | --- | --- | --- |")
+    .replace("SC-01 | REQ", "SC-01 | 学生任务列表 | REQ")
+    .replace("SC-02 | REQ", "SC-02 | 打开并提交任务详情 | REQ"));
+  expect(currentDecision().verifiedScope).toBeUndefined();
+  recordList(2);
+  const proof = ["evidence/R1/list-2.json"];
+  runRecordCaseCommand({ ...params, id: "SC-02", reqs: "REQ-02", evidence: proof,
+    checks: ["切换、刷新、回读=pass", "详情标题可见=pass", "提交=blocked", "返回键=pass", "按钮可用=pass"] });
+  runRecordCaseCommand({ ...params, id: "SC-03", evidence: proof, checks: ["未计划探索=pass"] });
+  const scope = currentDecision().verifiedScope!;
+  expect(scope).toContain("学生任务列表");
+  expect(scope).toContain("详情标题可见");
+  expect(scope).not.toMatch(/提交|未计划探索|按钮可用/);
+  expect(scope.split("、").length).toBeLessThanOrEqual(3);
+  writeFileSync(join(runDir, proof[0]!), "");
+  expect(currentDecision().verifiedScope).toBeUndefined();
+});
+
+it("separates a business reason from private verdict notes and retains a failed observation", () => {
+  planList();
+  recordList(1);
+  runVerdictCommand({ ...params, recommendation: "block", headline: "仅内部可见的解释" });
+  expect(currentDecision().businessReason).toMatch(/失败.*归并/);
+  expect(currentDecision().verifiedScope).toBeUndefined();
+  runBugCommand({ ...params, id: "BUG-01", severity: "P1", cases: "SC-01", title: "任务遗漏", impact: "学生会错过新任务" });
+  const result = currentDecision();
+  expect(result.businessReason).toMatch(/P1.*学生会错过新任务/);
+  expect(result.businessReason).not.toMatch(/内部|REQ-/);
+  expect(result.reason).toContain("仅内部可见的解释");
+});
+
 it("keeps a new round undecided on every surface, including a direct export", async () => {
   const { text, html } = await expectDecision("待判定", "pending");
   expect(text + html).not.toContain("核心业务场景均已验证通过");
@@ -272,9 +308,23 @@ it("keeps a new round undecided on every surface, including a direct export", as
 it("blocks a failed core case before a defect card or report exists", async () => {
   planList();
   recordList(1);
-  const { text, html } = await expectDecision("不建议提测", "block");
-  expect(text).toContain("通过 0 / 失败 1");
+  const { text, html, detail, report } = await expectDecision("不建议提测", "block");
+  expect(detail.uncardedFailures).toMatchObject([{ caseId: "SC-01", observation: "只返回一项" }]);
+  expect(report).toContain("只返回一项");
+  expect(text + html).not.toContain("只返回一项");
+  expect(text).toMatch(/失败.*归并/);
+  expect(reviewCore(runDir, "R1").matrix.counts.fail).toBe(1);
   expect(text + html).not.toMatch(/未发现(?:已证实.*的)?产品缺陷|核心业务场景均已验证通过/);
+});
+
+it("shows extra review conditions internally without forwarding private notes", async () => {
+  planList();
+  recordList(2);
+  runVerdictCommand({ ...params, recommendation: "conditional", headline: "仅限第一批班级", reasons: ["班级范围经值班人确认"] });
+  const { report, detail, html, text } = await expectDecision("有条件提测", "conditional");
+  expect(detail.reviewNote).toContain("仅限第一批班级");
+  expect(report).toContain("仅限第一批班级");
+  expect(html + text).not.toMatch(/仅限第一批班级|值班人/);
 });
 
 it("recomputes after a pass turns into a failure without rewriting the old report", async () => {
@@ -282,7 +332,7 @@ it("recomputes after a pass turns into a failure without rewriting the old repor
   recordList(2);
   reportRenderCommand({ ...params, write: true });
   const pass = await expectDecision("建议提测", "pass");
-  expect(pass.html).toContain("本轮未发现");
+  expect(pass.html).toContain("未发现阻断性问题");
   recordList(1);
   const { text } = await expectDecision("不建议提测", "block");
   expect(text).not.toContain("<请用");
@@ -296,7 +346,8 @@ it("keeps a blocked core item visible alongside a valid pass", async () => {
     reason: "缺少权限", owner: "测试", next: "获取权限后查看详情", done: "详情可见",
   });
   const { text } = await expectDecision("有条件提测", "conditional");
-  expect(text).toContain("核心场景闭环 1/2");
+  expect(text).not.toContain("核心场景闭环");
+  expect(reviewCore(runDir, "R1").coreCoverage).toMatchObject({ passed: 1, total: 2 });
   expect(text).toContain("1 项核心验证受阻");
   expect(text).toContain("获取权限后查看详情");
 });
@@ -311,7 +362,8 @@ it("blocks an active P1 despite a stale pass and retains an amendment through fo
     reqs: "REQ-01", title: "列表漏项", expected: "两项", actual: "一项",
   });
   const conflict = await expectDecision("不建议提测", "block");
-  expect.soft(conflict.reason).toContain("复核");
+  expect.soft(conflict.reason).toContain("列表漏项");
+  expect.soft(currentDecision().conflict).toContain("复核");
 
   recordList(1);
   const note = "复查列表发现漏项";
@@ -320,15 +372,16 @@ it("blocks an active P1 despite a stale pass and retains an amendment through fo
   expect(amendedReport).toContain(note);
   expect(amendedReport).toContain("初测列表两项均可见");
   const amended = await expectDecision("不建议提测", "block");
-  expect.soft(amended.reason).toContain(note);
+  expect.soft(amended.reason).not.toContain(note);
+  expect.soft(currentDecision().reason).toContain(note);
   reportRenderCommand({ ...params, write: true, force: true });
   const report = readFileSync(initial.reportPath, "utf8");
   expect.soft(report).toContain("AMD-01");
   expect.soft(report).toContain(note);
   expect.soft(report).not.toContain("暂无后续更正");
   const { text, html } = await expectDecision("不建议提测", "block");
-  expect(text).toContain(note);
-  expect(html).toContain(note);
+  expect(text + html).not.toContain(note);
+  expect(text + html).toContain("列表漏项");
 });
 
 it("rejects conflicting release advice at strict verification, not an accurately reported failure", () => {
@@ -391,7 +444,8 @@ it("keeps a new failure even if a longer legacy matrix contains only passes", as
     ...params, id: "SC-01", status: "失败", failedReqs: "REQ-01", evidence: ["复测=proof.txt"],
   });
   const { text } = await expectDecision("不建议提测", "block");
-  expect(text).toContain("通过 0 / 失败 1");
+  expect(text).toMatch(/失败.*归并/);
+  expect(reviewCore(runDir, "R1").matrix.counts.fail).toBe(1);
 });
 
 it("flags a stale generated report after a verdict change without overwriting notes", async () => {
@@ -422,8 +476,8 @@ it("keeps manually written risk notes and the historical explanation after amend
   recordList(2);
   const first = reportRenderCommand({ ...params, write: true });
   writeFileSync(first.reportPath, first.reportMarkdown
-    .replace("<请用 1–2 句写明产品级因果判断>", "初测时任务均可见")
-    .replace("本轮无已证实违反 PRD / 已确认预期的独立产品缺陷。", "### 环境与执行可信度\n切换账号耗时较长"));
+    .replace("<!-- selftest:narrative:verdict:start -->", "$&\n初测时任务均可见")
+    .replace("<!-- selftest:narrative:defects:start -->", "$&\n### 环境与执行可信度\n切换账号耗时较长"));
   runAmendCommand({ ...params, conclusion: "不建议提测", note: "需要补充测试" });
   const second = reportRenderCommand({ ...params, write: true, force: true });
   expect(second.reportMarkdown).toContain("初测时任务均可见");
@@ -458,9 +512,10 @@ it("does not lose failed requirements when another core case passes the same REQ
   runRecordCaseCommand({ ...params, id: "SC-02", checks: ["详情显示正确=pass"], reqs: "REQ-01",
     evidence: ["详情=evidence/R1/list-1.json"] });
   const { text, reason } = await expectDecision("不建议提测", "block");
-  expect(text).toContain("需求完整验证 1/1（通过 0 / 失败 1）");
-  expect(reason).toContain("SC-01");
-  expect(reason).toContain("REQ-01");
+  expect(text).not.toContain("需求完整验证");
+  expect(reason).toContain("失败");
+  expect(currentDecision().failedCaseIds).toEqual(["SC-01"]);
+  expect(reviewCore(runDir, "R1").reqCoverage?.verified?.failedIds).toEqual(["REQ-01"]);
 });
 
 it("ignores fixed and accepted defects and rechecks the on-disk proof before each decision", async () => {
@@ -472,8 +527,8 @@ it("ignores fixed and accepted defects and rechecks the on-disk proof before eac
   runBugCommand({ ...params, id: "BUG-01", status: "reopened" });
   runBugCommand({ ...params, id: "BUG-02", status: "not_retested" });
   const { reason } = await expectDecision("不建议提测", "block");
-  expect(reason).toContain("BUG-01");
   expect(reason).toContain("BUG-02");
+  expect(currentDecision().activeDefects.map(d => d.id)).toEqual(["BUG-01", "BUG-02"]);
   runBugCommand({ ...params, id: "BUG-01", status: "fixed" });
   runBugCommand({ ...params, id: "BUG-02", status: "fixed" });
   writeFileSync(join(runDir, "evidence/R1/list-2.json"), "");
@@ -485,8 +540,8 @@ it("does not treat a failed assertion on a manually passed row as clean evidence
   recordList(2);
   runRecordCaseCommand({ ...params, id: "SC-01", status: "通过", checks: ["刷新前列表完整=fail"], reqs: "REQ-01" });
   const { reason } = await expectDecision("不建议提测", "block");
-  expect(reason).toContain("SC-01");
-  expect(reason).toContain("冲突");
+  expect(reason).toContain("失败");
+  expect(currentDecision().conflict).toMatch(/SC-01.*冲突/);
 });
 
 it("does not fall back to a previous passing report when the structured results become unreadable", () => {
@@ -515,7 +570,8 @@ it("rechecks assertion material for workbench and sharing even before a report e
   await expectDecision("建议提测", "pass");
   writeFileSync(join(runDir, path), JSON.stringify({ ...archive, bodyStatus: "unavailable", response: { data: ["PRIVATE_BODY"] } }));
   const { text } = await expectDecision("待判定", "pending");
-  expect(text).toContain("核心场景闭环 0/1");
+  expect(text).not.toContain("核心场景闭环");
+  expect(reviewCore(runDir, "R1").coreCoverage).toMatchObject({ passed: 0, total: 1 });
   const detail = async () => (await fetch(api + "/" + params.runId + "?round=R1")).json();
   const missing = await detail();
   expect(missing).toMatchObject({ coverageCounts: { pass: 0, untested: 1 }, assertionCoverage: {

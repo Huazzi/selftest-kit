@@ -67,12 +67,13 @@
               >
                 {{ item.latestConclusion }}
               </span>
-              <span class="rail-time num">
-                {{ item.executionStatus || item.latestRound }} · {{ formatShortDate(item.latestStartedAt) }}
-              </span>
+              <span v-if="item.defectCount" class="rail-time num">{{ item.defectCount }} 个独立缺陷</span>
+              <span v-else-if="item.uncardedFailures.length" class="st-fail">失败待归并</span>
+              <span v-else class="rail-time">暂无缺陷卡</span>
             </span>
             <span class="rail-item-meta rail-time" :title="item.delivery.reason">
-              {{ item.delivery.label }} · 报告{{ reviewLabel[item.delivery.reportReview] }}
+              <span>{{ item.executionStatus || item.latestRound }} · {{ formatShortDate(item.latestStartedAt) }}</span>
+              <span>{{ item.delivery.label }}</span>
             </span>
           </button>
         </template>
@@ -125,10 +126,6 @@
               <p class="report-meta-line">
                 <span>测试时间：{{ formatDateOnly(detail.activeRound.startedAt) }}</span>
                 <span v-if="detail.runFile.env">环境：<code class="mono">{{ detail.runFile.env }}</code></span>
-                <span>分支：<code class="mono">{{ detail.runFile.branch }}</code></span>
-                <span v-if="detail.activeRound.metrics?.durationSec != null" class="num">
-                  耗时：{{ detail.activeRound.metrics.durationSec }}s
-                </span>
                 <span :class="detail.activeRound.status === 'cleaned' ? 'st-pass' : 'st-warn'">
                   数据：{{ roundStatusLabel(detail.activeRound.status) }}
                 </span>
@@ -184,12 +181,10 @@
                 {{ detail.executionStatus }}
                 <span v-if="detail.previousConclusion"> · {{ detail.previousConclusion }}</span>
               </p>
-              <p>
-                {{
-                  detail.latestConclusionDetail && detail.latestConclusionDetail !== detail.latestConclusion
-                    ? detail.latestConclusionDetail
-                    : detail.reqCoverageText || "点击下方标签查看详细覆盖矩阵、证据链与清理脚本。"
-                }}
+              <p>{{ detail.latestConclusionDetail }}</p>
+              <p v-if="detail.reviewNote">{{ detail.reviewNote }}</p>
+              <p v-if="detail.verifiedScope" class="verified-scope">
+                已验证{{ detail.verifiedScope }}，未发现异常。
               </p>
               <button
                 v-if="detail.activeRound.amendments?.length"
@@ -202,25 +197,24 @@
               </button>
             </div>
 
-            <div class="verdict-strip-nums">
-              <div class="stat-col">
-                <div class="stat-val">{{ detail.coverageCounts.pass }} / {{ detail.coverageCounts.total }}</div>
-                <div class="stat-lbl">场景通过</div>
-              </div>
-              <div class="stat-col">
-                <div class="stat-val" :class="detail.coverageCounts.fail > 0 ? 'st-fail' : ''">
-                  {{ detail.coverageCounts.fail }}
-                </div>
-                <div class="stat-lbl">失败场景</div>
-              </div>
-              <div class="stat-col">
-                <div class="stat-val" :class="{ 'st-fail': defectsCount > 0 }">
-                  {{ defectsCount }}
-                </div>
-                <div class="stat-lbl">独立缺陷</div>
-              </div>
+            <div v-if="detail.defectCount || detail.coreRiskCount" class="verdict-strip-nums">
+              <button v-if="detail.defectCount" type="button" class="stat-col" @click="goOverview('defects')">
+                <span class="stat-val">{{ detail.defectCount }}</span>
+                <span class="stat-lbl">独立缺陷</span>
+              </button>
+              <button v-if="detail.coreRiskCount" type="button" class="stat-col" @click="goOverview('risks')">
+                <span class="stat-val">{{ detail.coreRiskCount }}</span>
+                <span class="stat-lbl">核心验证受阻</span>
+              </button>
             </div>
           </section>
+
+          <aside v-if="detail.cleanupWarning" role="alert" class="cleanup-warning">
+            <strong>{{ detail.cleanupWarning }}</strong>
+            <button v-if="subTab !== 'cleanup'" type="button" class="btn-accent-text" @click="subTab = 'cleanup'">
+              查看清理账本
+            </button>
+          </aside>
 
           <DeliveryReview
             :key="detail.delivery.revision"
@@ -263,7 +257,7 @@
               :aria-selected="subTab === 'details'"
               @click="goDetails()"
             >
-              覆盖明细 ({{ detail.coverageCounts.total }})
+              执行明细
             </button>
             <button
               type="button"
@@ -271,7 +265,7 @@
               :aria-selected="subTab === 'evidence'"
               @click="goEvidence('files')"
             >
-              证据中心 ({{ detail.evidenceFiles.length }})
+              证据中心
             </button>
             <button
               type="button"
@@ -279,7 +273,7 @@
               :aria-selected="subTab === 'cleanup'"
               @click="subTab = 'cleanup'"
             >
-              数据与清理 ({{ detail.roundRecords.length }})
+              数据与清理
             </button>
             <button
               v-if="detail.charterMarkdown"
@@ -295,6 +289,7 @@
           <!-- Tab Content -->
           <DecisionOverviewTab
             v-if="subTab === 'overview'"
+            ref="overviewTab"
             :detail="detail"
             @open-file="openDrawer"
             @go-details="goDetails"
@@ -450,10 +445,9 @@
 
 <script setup lang="ts">
 import { marked } from "marked";
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import {
   api,
-  reviewLabel,
   type EvidenceFileItem,
   type LiveCodexSession,
   type RunDetailResponse,
@@ -493,6 +487,7 @@ const loadingDetail = ref(false);
 const subTab = ref<
   "overview" | "details" | "evidence" | "cleanup" | "charter" | "compare"
 >("overview");
+const overviewTab = ref<InstanceType<typeof DecisionOverviewTab> | null>(null);
 const detailsInitialLayer = ref("");
 const evidenceInitialView = ref<"files" | "visual">("files");
 const contentScrollEl = ref<HTMLElement | null>(null);
@@ -550,13 +545,6 @@ const filteredRuns = computed(() => {
   );
 });
 
-const defectsCount = computed(
-  () =>
-    detail.value?.structuredDefects?.length ??
-    detail.value?.structuredReport.defects.length ??
-    0,
-);
-
 const allImages = computed(() =>
   (detail.value?.evidenceFiles ?? []).filter((f) => f.category === "image"),
 );
@@ -601,6 +589,12 @@ function formatShortDate(iso: string): string {
 
 function formatDateOnly(iso: string): string {
   return iso ? iso.slice(0, 10) : "-";
+}
+
+async function goOverview(section: "defects" | "risks") {
+  subTab.value = "overview";
+  await nextTick();
+  overviewTab.value?.jumpToSection(section);
 }
 
 function goDetails(layer?: string) {
@@ -768,13 +762,13 @@ async function closeExport(refresh = false) {
 }
 
 async function copyCleanupSql() {
-  if (!detail.value?.cleanupSql) return;
+  if (!detail.value?.cleanupSql || detail.value.cleanupWarning) return;
   await navigator.clipboard.writeText(detail.value.cleanupSql);
   emit("notify", "清理 SQL 已复制到剪贴板");
 }
 
 async function handleMarkCleaned() {
-  if (!detail.value) return;
+  if (!detail.value?.cleanupSql || detail.value.cleanupWarning) return;
   markingCleaned.value = true;
   try {
     await api.markCleaned(detail.value.runFile.runId, detail.value.activeRound.round);
@@ -916,7 +910,6 @@ onUnmounted(() => {
 
 .rail-time {
   color: var(--ink-3);
-  white-space: nowrap;
 }
 
 /* Right Canvas */
@@ -1012,7 +1005,7 @@ onUnmounted(() => {
 /* Verdict Summary Strip */
 .verdict-strip {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 28px;
   padding: 20px 24px;
   margin-bottom: 24px;
@@ -1029,7 +1022,6 @@ onUnmounted(() => {
 .verdict-strip-copy {
   padding-left: 16px;
   border-left: 3px solid var(--info);
-  max-width: 60ch;
 }
 
 .verdict-strip.tone-fail .verdict-strip-copy { border-left-color: var(--fail); }
@@ -1060,16 +1052,47 @@ onUnmounted(() => {
   color: var(--ink-2);
 }
 
+.verdict-strip-copy .verified-scope {
+  margin-top: 6px;
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+}
+
+.cleanup-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin: -12px 0 22px;
+  padding: 10px 16px;
+  color: var(--fail);
+  background: var(--fail-bg);
+  border-left: 3px solid var(--fail);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
 .verdict-strip-nums {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: flex;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
 }
 
 .stat-col {
-  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
+  padding: 10px 14px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+.stat-col:is(:hover, :focus-visible) .stat-lbl {
+  color: var(--accent);
+  text-decoration: underline;
 }
 
 .stat-col + .stat-col {
@@ -1273,13 +1296,11 @@ onUnmounted(() => {
     gap: 16px;
   }
 
-  .verdict-strip-nums {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .stat-col + .stat-col {
-    border-left: none;
-    border-top: 1px solid var(--line);
+  .stat-col {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
   }
 }
 </style>

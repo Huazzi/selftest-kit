@@ -31,8 +31,8 @@ import {
 } from "../core/config.js";
 import { resolveRoundDefects } from "../core/defect-store.js";
 import { buildBugsExport, buildLocalFixPrompt, renderBugsExport } from "../core/export-bugs.js";
-import { ExportRevisionError, withExportDelivery } from "../core/export-delivery.js";
-import { buildOverviewExport, renderOverviewExport } from "../core/export-overview.js";
+import { ExportRevisionError, exportVersion, withExportDelivery } from "../core/export-delivery.js";
+import { buildOverviewExport, renderOverviewExport, type OverviewExportSafety } from "../core/export-overview.js";
 import { verifyRunEvidence } from "../core/evidence-verifier.js";
 import { ensureGitExclude, getCurrentBranch, isGitRepo } from "../core/git.js";
 import {
@@ -40,12 +40,13 @@ import {
   findRunDir,
   loadRunFile,
 } from "../core/run-store.js";
-import { coreRiskTable, decideRound, readRoundDecision } from "../core/round-decision.js";
+import { blockedRetestNote, coreRiskTable, decideRound, readRoundDecision } from "../core/round-decision.js";
 import { ConfigSchema, type RunFile, type SelftestConfig } from "../core/schemas.js";
 import { readDelivery } from "../core/delivery.js";
 import { reviewRoundCommand } from "../commands/review.js";
 import { isExecutionStep, readStepLog } from "../core/step-log.js";
 import { atomicWriteFile, ensureDir, findPackageRoot } from "../utils/fs.js";
+import { CliError } from "../utils/output.js";
 import {
   browseLocalDirectory,
   buildSelftestLaunchPrompt,
@@ -366,12 +367,22 @@ function roundSummary(
   return {
     delivery,
     latestConclusion: decision.headline,
-    latestConclusionDetail: decision.reason,
+    latestConclusionDetail: decision.businessReason,
     recommendation: decision.recommendation,
     failureCount: decision.failureCount,
+    uncardedFailures: decision.uncardedFailures,
+    reviewNote: decision.conflict || decision.reviewNote,
+    defectCount: decision.activeDefects.length,
+    coreRiskCount: decision.coreRisks.length,
+    verifiedScope: decision.verifiedScope,
     executionStatus,
     previousConclusion,
   };
+}
+
+// A failed preview must not expose source paths or excerpts of rejected evidence.
+function exportSafety({ ok, imageFiles, findings, blockedReasons }: OverviewExportSafety) {
+  return { ok, imageCount: imageFiles.length, issueCount: findings.length + blockedReasons.length };
 }
 
 function classifyEvidenceFile(
@@ -849,8 +860,14 @@ export function createUiServer(options: UiServerOptions): {
           try {
             return build();
           } catch (err) {
-            if (!(err instanceof ExportRevisionError)) throw err;
-            sendJson(res, 409, { ok: false, error: err.message });
+            if (err instanceof ExportRevisionError) {
+              sendJson(res, 409, { ok: false, error: err.message });
+            } else if (err instanceof CliError) {
+              // CLI diagnostics can identify a private source file or contain rejected text.
+              sendJson(res, 422, { ok: false, error: "外发检查未通过，请核对选中的缺陷、证据与导出范围。" });
+            } else {
+              sendJson(res, 500, { ok: false, error: "导出失败，请检查本轮归档是否完整。" });
+            }
           }
         };
 
@@ -865,7 +882,7 @@ export function createUiServer(options: UiServerOptions): {
           const { ovDefects, ovNone, bugsRes } = preview;
 
           sendJson(res, 200, {
-            delivery: ovDefects.delivery,
+            delivery: exportVersion(ovDefects.delivery),
             overview: {
               fileName: ovDefects.fileName,
               title: ovDefects.title,
@@ -873,23 +890,26 @@ export function createUiServer(options: UiServerOptions): {
               verdictHeadline: ovDefects.verdictHeadline,
               verdictReason: ovDefects.verdictReason,
               defectCount: ovDefects.defectCount,
+              coreRiskCount: ovDefects.pendingCount,
               pendingCount: ovDefects.pendingCount,
+              verifiedScope: ovDefects.verifiedScope,
               imageCount: ovDefects.imageCount,
               estimatedHtmlBytesDefects: ovDefects.estimatedHtmlBytes,
               estimatedHtmlBytesNone: ovNone.estimatedHtmlBytes,
-              textSummary: ovDefects.textSummary,
-              safety: ovDefects.safety,
+              textSummary: ovNone.safety.ok ? ovNone.textSummary : "",
+              safety: exportSafety(ovDefects.safety),
+              textSafety: exportSafety(ovNone.safety),
             },
             bugs: {
               fileName: bugsRes.fileName,
               defectSource: bugsRes.defectSource,
               allDefects: bugsRes.allDefects,
               includedIds: bugsRes.includedDefects.map((d) => d.id),
-              evidenceFiles: bugsRes.evidenceFiles,
+              evidenceCount: bugsRes.evidenceFiles.length,
               totalEvidenceInRound: bugsRes.totalEvidenceInRound,
               filteredOutCount: bugsRes.filteredOutCount,
               estimatedZipBytes: bugsRes.estimatedZipBytes,
-              safety: bugsRes.safety,
+              safety: exportSafety(bugsRes.safety),
             },
           });
           return;
@@ -906,12 +926,12 @@ export function createUiServer(options: UiServerOptions): {
             round: roundName,
             config: cfg,
             expectedRevision: body.revision,
-            images: body.images === "none" ? "none" : "defects",
+            images: body.format === "text" || body.images === "none" ? "none" : "defects",
             failOnSafetyError: true,
           }));
           if (!result) return;
           if (body.format === "text") {
-            sendJson(res, 200, { ok: true, delivery: result.delivery, textSummary: result.textSummary });
+            sendJson(res, 200, { ok: true, delivery: exportVersion(result.delivery), textSummary: result.textSummary });
             return;
           }
           const encodedName = encodeURIComponent(result.fileName);
@@ -946,14 +966,14 @@ export function createUiServer(options: UiServerOptions): {
           if (dryRun) {
             sendJson(res, 200, {
               ok: true,
-              delivery: result.delivery,
+              delivery: exportVersion(result.delivery),
               fileName: result.fileName,
               includedCount: result.includedDefects.length,
-              evidenceFiles: result.evidenceFiles,
+              evidenceCount: result.evidenceFiles.length,
               totalEvidenceInRound: result.totalEvidenceInRound,
               filteredOutCount: result.filteredOutCount,
               estimatedZipBytes: result.estimatedZipBytes,
-              safety: result.safety,
+              safety: exportSafety(result.safety),
             });
             return;
           }
@@ -1029,7 +1049,7 @@ export function createUiServer(options: UiServerOptions): {
             content: readFileSync(join(runDir, fileName), "utf8"),
           }));
 
-        const { fileName: cleanupFileName, sql: cleanupSql } = readCleanupScript(
+        const { fileName: cleanupFileName, sql: cleanupSql, warning: cleanupWarning } = readCleanupScript(
           runDir, runFile, roundObj, ws.config.database.cleanup_table_order,
         );
 
@@ -1046,10 +1066,15 @@ export function createUiServer(options: UiServerOptions): {
           roundName,
         });
         const decision = decideRound({ round: roundObj, review });
-        if (coverageResolved.source === "case-results-json") {
-          structuredReport.pendingTable = decision.coreRisks.length ? coreRiskTable(decision).table : null;
-          structuredReport.pendingProseMarkdown = null;
-        }
+        structuredReport.pendingTable = decision.coreRisks.length ? coreRiskTable(decision).table : null;
+        structuredReport.pendingProseMarkdown = null;
+        const byId = new Map(review.defects.map(d => [d.id, d]));
+        const structuredDefects = decision.activeDefects.map(card => {
+          const defect = byId.get(card.id)!;
+          const note = blockedRetestNote(card);
+          return note && !defect.acceptance.includes(note)
+            ? { ...defect, acceptance: [...defect.acceptance, note] } : defect;
+        });
         const detailsSections = parseDetailsSections(detailsMarkdown);
         const visualComparisons = parseVisualComparisons(
           detailsMarkdown,
@@ -1108,7 +1133,7 @@ export function createUiServer(options: UiServerOptions): {
           detailsMarkdown,
           detailsSections,
           structuredReport,
-          structuredDefects: review.defects,
+          structuredDefects,
           defectSource: review.defectSource,
           addendums,
           coverageSource: coverageResolved.source,
@@ -1123,6 +1148,7 @@ export function createUiServer(options: UiServerOptions): {
           evidenceFiles,
           cleanupFileName,
           cleanupSql,
+          cleanupWarning,
           roundRecords,
           roundUnregistered,
           stepLog,

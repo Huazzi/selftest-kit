@@ -34,10 +34,10 @@
         <div>
           <h2 class="sec-h2">安全清理脚本（{{ detail.cleanupFileName }}）</h2>
           <p
-            v-if="detail.roundUnregistered.length || detail.cleanupSql?.startsWith('-- BLOCKED')"
+            v-if="detail.cleanupWarning"
             class="field-hint st-fail"
           >
-            禁止执行旧脚本。请核对账本例外、父子表依赖和配置中的删除顺序后重新生成清理脚本。
+            {{ detail.cleanupWarning }}
           </p>
           <p v-else class="field-hint">
             按子表优先与精确主键生成，仅预览不自动执行；人工核对行数在测试库执行后标记已清理。
@@ -48,7 +48,7 @@
             v-if="detail.activeRound.status !== 'cleaned'"
             type="button"
             class="btn btn-primary"
-            :disabled="markingCleaned || !detail.cleanupSql || detail.cleanupSql.startsWith('-- BLOCKED')"
+            :disabled="markingCleaned || !detail.cleanupSql || !!detail.cleanupWarning"
             @click="emit('mark-cleaned')"
           >
             {{ markingCleaned ? "更新中..." : "标记本轮已清理" }}
@@ -61,7 +61,7 @@
 
       <div v-if="detail.cleanupSql" class="sql-box">
         <button
-          v-if="!detail.cleanupSql.startsWith('-- BLOCKED')"
+          v-if="!detail.cleanupWarning"
           type="button"
           class="sql-corner-btn"
           :class="{ copied: sqlCopied }"

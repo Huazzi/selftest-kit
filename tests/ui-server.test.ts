@@ -9,8 +9,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanupGenCommand } from "../src/commands/cleanup.js";
+import { runBugCommand } from "../src/commands/export.js";
 import { runInit } from "../src/commands/init.js";
-import { addRecord, addRoundAmendment, loadRunFile, nextRound, startRun } from "../src/core/run-store.js";
+import { runRecordCaseCommand } from "../src/commands/report.js";
+import { addRecord, addRoundAmendment, loadRunFile, nextRound, saveRunFile, startRun } from "../src/core/run-store.js";
 import { createUiServer } from "../src/ui-server/server.js";
 import {
   parseDetailsSections,
@@ -41,6 +43,111 @@ const apiCharter = [
 ].join("\n");
 
 describe("selftest ui local HTTP server", () => {
+  it("summarizes live case results, grouped risks and explicit defect retests without requiring a saved report", async () => {
+    const cwd = makeTempDir();
+    runInit({ cwd, blackbox: true });
+    const runsDir = join(cwd, "selftest", "runs");
+    const { runId, runDir } = startRun({ runsDir, slug: "tasks", branch: "main", commit: "aaa1111", env: "test" });
+    const p = { cwd, runId, round: "R1" };
+    writeFileSync(join(runDir, "charter.md"), [
+      apiCharter,
+      "| API-02 | REQ-01 | PRD §1 | G1 | 核心 | 有两条样本 |",
+      "| API-03 | REQ-01 | PRD §1 | G1 | 条件 | 有旧样本 |",
+    ].join("\n"));
+    const proof = "evidence/R1/list.txt";
+    writeFileSync(join(runDir, proof), "已核对两条样本");
+    runBugCommand({ ...p, id: "BUG-01", severity: "P2", title: "详情入口遮挡", cases: "API-01" });
+    runBugCommand({ ...p, id: "BUG-02", severity: "P1", title: "已修复问题", status: "fixed" });
+    runRecordCaseCommand({ ...p, id: "API-01", checks: ["核对发布顺序=pass", "打开详情=blocked", "核对批阅=blocked"],
+      reqs: "REQ-01", reason: "缺批阅权限", next: "授权后复测", evidence: [proof] });
+    runRecordCaseCommand({ ...p, id: "API-01", forCheck: "@A02", blockedBy: "BUG-01" });
+    runRecordCaseCommand({ ...p, id: "API-02", checks: ["批阅结果=blocked"], reqs: "REQ-01",
+      reason: "缺批阅权限。", next: "授权后复测" });
+    runRecordCaseCommand({ ...p, id: "API-03", status: "未执行" });
+    const server = createUiServer({ cwd });
+    const base = (await server.start(0)).url + "/api/runs";
+    const get = async <T>(path: string) => {
+      const response = await fetch(base + path);
+      expect(response.status).toBe(200);
+      return response.json() as Promise<T>;
+    };
+    const listItem = async () => (await get<{ runs: unknown[] }>("")).runs[0];
+    const getDetail = () => get<{ latestConclusionDetail: string; cleanupWarning?: string }>("/" + runId);
+    try {
+      const detail = await getDetail();
+      const summary = { recommendation: "conditional", defectCount: 1, coreRiskCount: 1,
+        verifiedScope: expect.stringContaining("发布顺序") };
+      expect(await listItem()).toMatchObject(summary);
+      expect(detail).toMatchObject({
+        ...summary,
+        structuredDefects: [{ id: "BUG-01", acceptance: [expect.stringContaining("打开详情")] }],
+        structuredReport: { pendingTable: { rows: [
+          ["API-01、API-02", "核对批阅、批阅结果", "缺批阅权限", "授权后复测"],
+        ] } },
+        coverageCounts: { total: 3 },
+      });
+      expect(detail.cleanupWarning).toBeUndefined();
+      const preview = await get("/" + runId + "/rounds/R1/export/preview");
+      expect(preview).toMatchObject({ overview: { ...summary, verdictReason: detail.latestConclusionDetail } });
+      const file = loadRunFile(runDir);
+      file.unregistered.push({ round: "R1", table: "tasks", case: "API-01", createdBy: "UI", reason: "未知写入",
+        write: { startedAt: new Date().toISOString() } });
+      saveRunFile(runDir, file);
+      expect((await getDetail()).cleanupWarning).toMatch(/禁止.*清理/);
+      runBugCommand({ ...p, id: "BUG-01", status: "fixed" });
+      const refreshed = await getDetail();
+      expect(refreshed).toMatchObject({ defectCount: 0, coreRiskCount: 2, structuredDefects: [] });
+      expect(await listItem()).toMatchObject({ defectCount: 0, coreRiskCount: 2 });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("checks only selected export attachments, without echoing rejected paths or internal content", async () => {
+    const cwd = makeTempDir();
+    runInit({ cwd, blackbox: true });
+    const runsDir = join(cwd, "selftest", "runs");
+    const { runId, runDir } = startRun({ runsDir, slug: "share", branch: "main", commit: "aaa1111", env: "test" });
+    const p = { cwd, runId, round: "R1" };
+    const path = "evidence/R1/private-path.png";
+    writeFileSync(join(runDir, path), "DELETE FROM tasks WHERE id=1;");
+    runBugCommand({ ...p, id: "BUG-01", title: "入口遮挡", severity: "P1", evidence: ["截图=" + path] });
+    runBugCommand({ ...p, id: "BUG-02", title: "文案错误", severity: "P2", codeHint: "内部排查备注" });
+    const server = createUiServer({ cwd });
+    const base = (await server.start(0)).url + `/api/runs/${runId}/rounds/R1/export`;
+    try {
+      const preview = await (await fetch(base + "/preview")).json() as { delivery: { revision: string } };
+      const post = (route: string, options: object) => fetch(base + "/" + route, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...options, revision: preview.delivery.revision }),
+      });
+      const privateData = /private-path|DELETE FROM|内部排查备注/;
+      expect(JSON.stringify(preview)).not.toMatch(privateData);
+      expect(preview).toMatchObject({
+        overview: { safety: { ok: false }, textSafety: { ok: true } },
+        bugs: { safety: { ok: false } },
+      });
+      for (const [id, ok] of [["BUG-01", false], ["BUG-02", true]] as const) {
+        const selected = await (await post("bugs", { bugIds: [id], dryRun: true })).json();
+        expect(selected).toMatchObject({ includedCount: 1, safety: { ok } });
+        expect(JSON.stringify(selected)).not.toMatch(privateData);
+        const zip = await post("bugs", { bugIds: [id] });
+        expect(zip.status).toBe(ok ? 200 : 422);
+        if (!ok) expect(await zip.text()).not.toMatch(privateData);
+      }
+      const html = await post("overview", { format: "html", images: "defects" });
+      expect(html.status).toBe(422);
+      expect(await html.text()).not.toMatch(privateData);
+      for (const format of ["html", "text"]) {
+        const plain = await post("overview", { format, images: "none" });
+        expect(plain.status).toBe(200);
+        expect(await plain.text()).not.toMatch(privateData);
+      }
+    } finally {
+      await server.close();
+    }
+  });
+
   it("serves config/runs APIs, validates PUT /api/config, blocks path/symlink escape, and never exposes DSN or cookies", async () => {
     const repo = makeTempDir();
     const userDir = makeTempDir();
@@ -608,9 +715,12 @@ process.stdin.on("data", (d) => {
         body: JSON.stringify({ format: "text" }),
       });
       expect(copy.status).toBe(200);
-      expect(await copy.json()).toMatchObject({
-        textSummary: expect.stringMatching(/结论：不建议提测.*验收入口不可用/),
-      });
+      const result = await copy.json() as { textSummary: string };
+      expect(result.textSummary).toContain("结论：不建议提测");
+      expect(result.textSummary).not.toContain("验收入口不可用");
+      const current = await (await fetch(`${base}/preview`)).json();
+      expect(current).toMatchObject({ overview: { textSummary: result.textSummary } });
+      expect(JSON.stringify(current)).not.toContain("验收入口不可用");
     } finally {
       await srv.close();
     }

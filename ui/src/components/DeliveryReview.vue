@@ -1,22 +1,28 @@
 <template>
   <section class="delivery" aria-label="交付与人工复核">
     <div class="delivery-line">
+      <strong v-if="previewOnly(delivery)" class="st-warn">仅供预览</strong>
       <strong>{{ delivery.label }}</strong>
       <code class="mono" :title="delivery.revision">{{ delivery.revision.slice(0, 12) }}</code>
-      <span>清单{{ reviewLabel[delivery.charter.status] }}</span>
-      <span>人工闸门 2 · 报告{{ reviewLabel[delivery.reportReview] }}</span>
+      <span>报告{{ reviewLabel[delivery.reportReview] }}</span>
       <button v-if="canReview" type="button" class="btn btn-sm" @click="expanded = !expanded">
         {{ expanded ? "收起" : "复核报告" }}
       </button>
+      <button class="btn-accent-text" type="button" :aria-expanded="showHistory" @click="showHistory = !showHistory">
+        {{ showHistory ? "收起核证信息" : "核证信息" }}
+      </button>
     </div>
-    <div v-if="delivery.reason">{{ delivery.reason }}</div>
-    <details v-if="delivery.lastReview">
-      <summary>
+    <div v-if="showHistory || delivery.status === 'stale' || delivery.status === 'legacy'">
+      {{ delivery.reason }}
+    </div>
+    <div v-if="showHistory">清单{{ reviewLabel[delivery.charter.status] }}</div>
+    <div v-if="showHistory && delivery.lastReview">
+      <strong>
         {{ delivery.reportReview === "current" ? "本版" : "上次" }}复核 · {{ delivery.lastReview.by }}
         · {{ new Date(delivery.lastReview.at).toLocaleString("zh-CN") }}
-      </summary>
+      </strong>
       {{ delivery.lastReview.note }}
-    </details>
+    </div>
     <template v-if="expanded && canReview">
       <div>只记录对这版报告的复核。提测建议和数据清理状态保持不变。</div>
       <form class="delivery-line" @submit.prevent="review">
@@ -30,11 +36,12 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { api, reviewLabel, type Delivery } from "../api";
+import { api, previewOnly, reviewLabel, type Delivery } from "../api";
 
 const props = defineProps<{ runId: string; round: string; delivery: Delivery }>();
 const emit = defineEmits<{ notify: [message: string]; refresh: [] }>();
 const expanded = ref(false);
+const showHistory = ref(false);
 const by = ref("");
 const note = ref("");
 const busy = ref(false);

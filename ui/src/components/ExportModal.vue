@@ -18,10 +18,13 @@
         <div class="export-body">
           <div class="preview-strip">
             <div>
+              <strong v-if="previewOnly(preview.delivery)" class="st-warn">仅供预览 · </strong>
               <strong>{{ preview.delivery.label }}</strong> · 报告{{ reviewLabel[preview.delivery.reportReview] }}
               · <code class="mono" :title="preview.delivery.revision">{{ preview.delivery.revision.slice(0, 12) }}</code>
             </div>
-            <div v-if="preview.delivery.reason">{{ preview.delivery.reason }}</div>
+            <div v-if="preview.delivery.status === 'stale' || preview.delivery.status === 'legacy'">
+              请先核对并刷新主报告，严格核证通过后重新审阅。
+            </div>
           </div>
           <div class="segmented segmented-full" role="group" aria-label="导出产物类型">
             <button
@@ -53,9 +56,11 @@
                 <strong>{{ preview.overview.verdictHeadline }}</strong>
                 {{ preview.overview.verdictReason }}
               </div>
-              <div>
-                已登记 {{ preview.overview.defectCount }} 个独立缺陷。<template v-if="preview.overview.pendingCount">{{ preview.overview.pendingCount }} 项核心验证受阻。</template>
+              <div v-if="preview.overview.defectCount || preview.overview.coreRiskCount">
+                <span v-if="preview.overview.defectCount">{{ preview.overview.defectCount }} 个独立缺陷。</span>
+                <span v-if="preview.overview.coreRiskCount">{{ preview.overview.coreRiskCount }} 项核心验证受阻。</span>
               </div>
+              <div v-if="preview.overview.verifiedScope">已验证{{ preview.overview.verifiedScope }}，未发现异常。</div>
               <div class="num">
                 <strong>预计体积：</strong>
                 {{ formatSize(imageMode === "defects" ? preview.overview.estimatedHtmlBytesDefects : preview.overview.estimatedHtmlBytesNone) }}
@@ -63,6 +68,11 @@
                 <span v-else>（纯文字无图版）</span>
               </div>
             </div>
+
+            <details v-if="preview.overview.textSummary" class="group-brief">
+              <summary>预览群简报</summary>
+              <p>{{ preview.overview.textSummary }}</p>
+            </details>
 
             <div class="opt-group">
               <span class="opt-label">截图内联策略</span>
@@ -90,16 +100,16 @@
 
             <div
               class="safety-banner"
-              :class="preview.overview.safety.ok ? 'is-pass' : 'is-fail'"
+              :class="htmlSafety?.ok ? 'is-pass' : 'is-fail'"
             >
-              <template v-if="preview.overview.safety.ok">
-                文本脱敏检查通过，已自动清除本机绝对路径与内部工具死链。
+              <template v-if="htmlSafety?.ok">
+                总览文本检查通过。
                 <template v-if="imageMode === 'defects' && preview.overview.imageCount > 0">
                   包含 {{ preview.overview.imageCount }} 张截图，外发前建议快速目检确认无敏感账号信息。
                 </template>
               </template>
               <template v-else>
-                外发安全门禁拦截：发现 {{ preview.overview.safety.findings.length + preview.overview.safety.blockedReasons.length }} 项未脱敏或受限引用，请先处理后再导出。
+                外发安全门禁拦截：发现 {{ htmlSafety?.issueCount }} 项未脱敏或受限引用，请先处理后再导出。
               </template>
             </div>
           </div>
@@ -142,20 +152,20 @@
                       <span>{{ d.title }}</span>
                     </div>
                     <div class="bug-check-meta">
-                      {{ sideText(d.side) }} · 关联 {{ d.evidence.length }} 份显式证据
+                      {{ sideText(d.side) }} · 关联 {{ d.evidenceCount }} 份证据
                       <span v-if="d.cases.length > 0">· 场景 {{ d.cases.join("、") }}</span>
                     </div>
                   </div>
                 </label>
               </div>
 
-              <div class="preview-strip">
+              <div v-if="!updatingBugs && !bugsError" class="preview-strip">
                 <div>
-                  <strong>导出包名：</strong>
+                  <strong>导出包名</strong>
                   <code class="mono">{{ liveBugsPreview.fileName }}</code>
                 </div>
                 <div class="num">
-                  <strong>精准剪枝：</strong>
+                  <strong>打包范围</strong>
                   <template v-if="selectedIds.length > 0">
                     已选 {{ selectedIds.length }} 个缺陷，打包 {{ liveBugsPreview.evidenceCount }} 份关联证据（自动过滤 {{ liveBugsPreview.filteredOutCount }} 份无关证据，约 {{ formatSize(liveBugsPreview.estimatedZipBytes) }}）
                   </template>
@@ -163,22 +173,25 @@
                 </div>
                 <div>
                   <strong>包内结构：</strong>
-                  <code class="mono">bugs.md</code>（含 PRD 依据、测试服复现参考、零凭据）+ <code class="mono">evidence/</code>
+                  <code class="mono">bugs.md</code>（含复现路径和验收点）+ <code class="mono">evidence/</code>
                 </div>
               </div>
 
+              <div v-if="updatingBugs" class="export-muted" role="status">正在核对所选缺陷及附件…</div>
+              <div v-else-if="bugsError" class="safety-banner is-fail" role="alert">{{ bugsError }}</div>
               <div
+                v-else-if="selectedIds.length"
                 class="safety-banner"
                 :class="liveBugsPreview.safety.ok ? 'is-pass' : 'is-fail'"
               >
                 <template v-if="liveBugsPreview.safety.ok">
-                  外发安全门禁通过：零凭据泄漏，已剥离本机路径与内部标识。
-                  <template v-if="liveBugsPreview.safety.imageFiles.length > 0">
-                    包内含 {{ liveBugsPreview.safety.imageFiles.length }} 张截图，外发前建议目检。
+                  所选缺陷及附件检查通过。
+                  <template v-if="liveBugsPreview.safety.imageCount">
+                    包内含 {{ liveBugsPreview.safety.imageCount }} 张截图，外发前请目检。
                   </template>
                 </template>
                 <template v-else>
-                  外发安全门禁拦截：{{ liveBugsPreview.safety.blockedReasons[0] || `${liveBugsPreview.safety.findings[0]?.file}:${liveBugsPreview.safety.findings[0]?.line} (${liveBugsPreview.safety.findings[0]?.rule})` }}
+                  所选缺陷有 {{ liveBugsPreview.safety.issueCount }} 项受限内容，请核对证据后重新预览。
                 </template>
               </div>
             </template>
@@ -190,7 +203,7 @@
             <button
               type="button"
               class="btn btn-ghost"
-              :disabled="copying || !preview.overview.safety.ok"
+              :disabled="copying || !preview.overview.textSafety.ok"
               @click="copyGroupSummary"
             >
               {{ copying ? "复制中..." : "复制群简报" }}
@@ -198,7 +211,7 @@
             <button
               type="button"
               class="btn btn-primary"
-              :disabled="downloading || !preview.overview.safety.ok"
+              :disabled="downloading || !htmlSafety?.ok"
               @click="downloadOverview"
             >
               {{ downloading ? "导出中..." : "下载总览 HTML" }}
@@ -208,7 +221,7 @@
             <button
               type="button"
               class="btn btn-primary"
-              :disabled="downloading || selectedIds.length === 0 || !liveBugsPreview.safety.ok"
+              :disabled="!canDownloadBugs"
               @click="downloadBugs"
             >
               {{ downloading ? "打包中..." : `下载缺陷包 (.zip · 已选 ${selectedIds.length} 项)` }}
@@ -221,9 +234,10 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import {
   api,
+  previewOnly,
   reviewLabel,
   type ExportPreviewResponse,
   type ExportSafetyInfo,
@@ -248,6 +262,10 @@ const imageMode = ref<"defects" | "none">("defects");
 const quickPick = ref<"all" | "frontend" | "backend" | "p1" | "custom">("all");
 const preview = ref<ExportPreviewResponse | null>(null);
 const selectedIds = ref<string[]>([]);
+const htmlSafety = computed(() => imageMode.value === "none"
+  ? preview.value?.overview.textSafety : preview.value?.overview.safety);
+const updatingBugs = ref(false);
+const bugsError = ref("");
 
 const liveBugsPreview = ref<{
   fileName: string;
@@ -260,8 +278,11 @@ const liveBugsPreview = ref<{
   evidenceCount: 0,
   filteredOutCount: 0,
   estimatedZipBytes: 0,
-  safety: { ok: true, imageFiles: [], cleanedLocalPaths: 0, findings: [], blockedReasons: [] },
+  safety: { ok: false, imageCount: 0, issueCount: 0 },
 });
+
+const canDownloadBugs = computed(() => selectedIds.value.length > 0 && !updatingBugs.value &&
+  !downloading.value && !bugsError.value && liveBugsPreview.value.safety.ok);
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -284,31 +305,40 @@ function sideText(side: string): string {
 
 async function refreshBugsPreview() {
   if (!preview.value) return;
-  if (selectedIds.value.length === 0) {
+  // Selection changes replace the array. Ignore any late response for a previous selection.
+  const selection = selectedIds.value;
+  updatingBugs.value = selection.length > 0;
+  bugsError.value = "";
+  if (!selection.length) {
     liveBugsPreview.value = {
       fileName: preview.value.bugs.fileName,
       evidenceCount: 0,
       filteredOutCount: preview.value.bugs.totalEvidenceInRound,
       estimatedZipBytes: 0,
-      safety: { ok: true, imageFiles: [], cleanedLocalPaths: 0, findings: [], blockedReasons: [] },
+      safety: { ok: false, imageCount: 0, issueCount: 0 },
     };
     return;
   }
   try {
     const res = await api.previewBugsExport(props.runId, props.round, {
       revision: preview.value.delivery.revision,
-      bugIds: selectedIds.value,
+      bugIds: selection,
       layout: "flat",
     });
+    if (selection !== selectedIds.value) return;
     liveBugsPreview.value = {
       fileName: res.fileName,
-      evidenceCount: res.evidenceFiles.length,
+      evidenceCount: res.evidenceCount,
       filteredOutCount: res.filteredOutCount,
       estimatedZipBytes: res.estimatedZipBytes,
       safety: res.safety,
     };
   } catch (err) {
-    emit("notify", `预览更新失败：${err instanceof Error ? err.message : String(err)}`);
+    if (selection === selectedIds.value) {
+      bugsError.value = err instanceof Error ? err.message : String(err);
+    }
+  } finally {
+    if (selection === selectedIds.value) updatingBugs.value = false;
   }
 }
 
@@ -341,7 +371,7 @@ function applyQuickPick(kind: "all" | "frontend" | "backend" | "p1") {
 }
 
 async function copyGroupSummary() {
-  if (!preview.value?.overview.safety.ok || copying.value) return;
+  if (!preview.value?.overview.textSafety.ok || copying.value) return;
   copying.value = true;
   try {
     const { textSummary } = await api.getOverviewText(props.runId, props.round, preview.value.delivery.revision);
@@ -360,7 +390,7 @@ async function copyGroupSummary() {
 }
 
 async function downloadOverview() {
-  if (!preview.value) return;
+  if (!preview.value || !htmlSafety.value?.ok || downloading.value) return;
   downloading.value = true;
   try {
     await api.downloadOverviewHtml(
@@ -380,7 +410,7 @@ async function downloadOverview() {
 }
 
 async function downloadBugs() {
-  if (!preview.value || selectedIds.value.length === 0) return;
+  if (!preview.value || !canDownloadBugs.value) return;
   downloading.value = true;
   try {
     await api.downloadBugsZip(
@@ -405,7 +435,7 @@ onMounted(async () => {
     selectedIds.value = [...res.bugs.includedIds];
     liveBugsPreview.value = {
       fileName: res.bugs.fileName,
-      evidenceCount: res.bugs.evidenceFiles.length,
+      evidenceCount: res.bugs.evidenceCount,
       filteredOutCount: res.bugs.filteredOutCount,
       estimatedZipBytes: res.bugs.estimatedZipBytes,
       safety: res.bugs.safety,
@@ -419,6 +449,19 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.group-brief summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.group-brief p {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  font-size: var(--text-body);
+}
+
 .export-backdrop {
   position: fixed;
   inset: 0;
