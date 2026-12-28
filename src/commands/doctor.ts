@@ -18,6 +18,24 @@ export interface DoctorResult {
   checks: DoctorCheckItem[];
 }
 
+export function formatDoctor(
+  result: DoctorResult,
+  color = process.stdout.isTTY && process.stdout.hasColors(8),
+): string {
+  const highlight = (text: string, status: "FAIL" | "WARN" | "OK") => {
+    if (!color || status === "OK") return text;
+    return `\x1b[${status === "FAIL" ? 31 : 33}m${text}\x1b[39m`;
+  };
+  const summary = result.ok ? "PASS" : highlight("FAIL", "FAIL");
+  return [
+    `selftest-kit doctor (v${result.packageVersion}): ${summary}`,
+    ...result.checks.map(check => {
+      const status = !check.ok ? "FAIL" : check.warning ? "WARN" : "OK";
+      return "  " + highlight(`[${status}] ${check.name}: ${check.detail}`, status);
+    }),
+  ].join("\n");
+}
+
 function defaultHasBinary(cmd: string): boolean {
   const lookup = process.platform === "win32" ? "where" : "which";
   try {

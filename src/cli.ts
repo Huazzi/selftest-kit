@@ -20,7 +20,7 @@ import {
 } from "./commands/cleanup.js";
 import { setEgoProfileCommand } from "./commands/config.js";
 import { runDispatchAnalyze } from "./commands/dispatch.js";
-import { runDoctor } from "./commands/doctor.js";
+import { formatDoctor, runDoctor } from "./commands/doctor.js";
 import {
   evidenceSanitizeCommand,
   evidenceVerifyCommand,
@@ -1742,18 +1742,7 @@ export function buildProgram(): Command {
     .action((_opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = runDoctor();
-      emitResult(
-        res,
-        (r) =>
-          [
-            `selftest-kit doctor (v${r.packageVersion}): ${r.ok ? "PASS" : "FAIL"}`,
-            ...r.checks.map(
-              (c) =>
-                `  [${!c.ok ? "FAIL" : c.warning ? "WARN" : "OK"}] ${c.name}: ${c.detail}`,
-            ),
-          ].join("\n"),
-        g.json,
-      );
+      emitResult(res, formatDoctor, g.json);
       if (!res.ok) {
         process.exitCode = 1;
       }

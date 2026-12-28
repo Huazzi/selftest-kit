@@ -14,7 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { runDoctor } from "../src/commands/doctor.js";
+import { formatDoctor, runDoctor } from "../src/commands/doctor.js";
 import { installSkill } from "../src/commands/init.js";
 import {
   extractLocalMarkdownLinks,
@@ -208,6 +208,38 @@ describe("verifyRunEvidence", () => {
     expect(res.emptyFiles[0]?.sourceFile).toBe("details-R2.md");
     expect(res.emptyFiles[0]?.target).toBe("evidence/R2/empty-shot.png");
     expect(res.escapedPaths).toHaveLength(0);
+  });
+});
+
+describe("formatDoctor", () => {
+  const result = {
+    ok: false,
+    packageVersion: "0.1.0",
+    checks: [
+      { name: "runtime.npx", ok: true, warning: true, detail: "optional" },
+      { name: "runtime.git", ok: false, detail: "missing" },
+      { name: "runtime.node", ok: true, detail: "installed" },
+    ],
+  };
+
+  it("colors warnings yellow and failures red without affecting the next line", () => {
+    expect(formatDoctor(result, true).split("\n")).toEqual([
+      "selftest-kit doctor (v0.1.0): \x1b[31mFAIL\x1b[39m",
+      "  \x1b[33m[WARN] runtime.npx: optional\x1b[39m",
+      "  \x1b[31m[FAIL] runtime.git: missing\x1b[39m",
+      "  [OK] runtime.node: installed",
+    ]);
+    const warningsOnly = { ...result, ok: true, checks: result.checks.filter(c => c.ok) };
+    expect(formatDoctor(warningsOnly, true).split("\n")[0]).toBe("selftest-kit doctor (v0.1.0): PASS");
+  });
+
+  it("preserves plain text when color is disabled", () => {
+    expect(formatDoctor(result, false).split("\n")).toEqual([
+      "selftest-kit doctor (v0.1.0): FAIL",
+      "  [WARN] runtime.npx: optional",
+      "  [FAIL] runtime.git: missing",
+      "  [OK] runtime.node: installed",
+    ]);
   });
 });
 
