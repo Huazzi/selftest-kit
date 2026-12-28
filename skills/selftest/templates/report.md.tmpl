@@ -1,13 +1,9 @@
 # 自测报告：{{TITLE}} · {{ROUND}}
 
-<!-- 以 report render 生成内容为准。仅当 cleanupWarning 有值时，在这里醒目列出清理风险和禁止执行清理的提示。 -->
-<!-- selftest:status:start -->
-<!-- selftest:status:end -->
-<!-- selftest:delivery:v2 -->
+<!-- 以 report render 生成内容为准。仅有实际风险时在这里提示禁止清理。更正或正文待刷新时，CLI 按需插入状态说明。 -->
 
 ## 1. 结论摘要
 
-<!-- selftest:decision -->
 - **提测建议**：**<填写 decision.headline>**
 - **判定依据**：<填写 decision.businessReason>
 - 已验证<填写 decision.verifiedScope>，未发现异常。
@@ -38,12 +34,7 @@
 [执行明细](details-{{ROUND}}.md) · [自测清单](charter.md) · [清理脚本](cleanup-{{ROUND}}.sql)（执行前需另行授权）
 
 <!-- 脚本不可用时省略脚本链接。未生成脚本且无实际风险时仅说明尚未生成。 -->
-<!-- 手写备注只放在保留区内。有内容时折叠为人工说明。缺陷事实用 run bug 维护。 -->
-<!-- selftest:narrative:verdict:start -->
-
-<!-- selftest:narrative:verdict:end -->
-<!-- selftest:narrative:defects:start -->
-
-<!-- selftest:narrative:defects:end -->
-
+<!-- 仅有手写备注时按阶段 4 添加对应的成对标记，刷新后折叠为人工说明。缺陷事实用 run bug 维护。 -->
 <!-- 启用详细计时后，CLI 在末尾生成折叠的「耗时构成」和校验标记。用 --timing-only --write 刷新。 -->
+
+<!-- selftest:delivery:v2 -->

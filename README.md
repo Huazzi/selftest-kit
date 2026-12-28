@@ -197,7 +197,7 @@ selftest run case --run "$RUN_ID" --round R1 --id SC-07 \
 [提测判定规则](dev-plan/p1b-6-result-simplification.md)按轮次生效。场景、断言或需求失败以及活动 P0/P1 都会阻止放行。探索中违反明确预期的行为即使定为 P2/P3，也要记失败。单独登记的 P2/P3 体验建议不自动降级。没有可核实的核心实测时，不给出正向建议。已有核心实测、没有阻断，但仍有必要行为未验证时，给出「有条件提测」并说明风险和解除条件。
 
 1. 用 `run case`、`run bug` 记录事实，按需用 `run verdict` 记录初次人工建议。已有更正时，后续改判继续用 `run amend`，记录内部判断依据及剩余风险。最新更正优先，不能抹去失败事实。
-2. 写入结果后如见“正文待刷新”，先核对手工内容。对于 CLI 生成且人工内容在保留区内的报告，可用 `report render --run <id> --round R1 --write --force` 刷新。仅改时间用 `--timing-only --write`。
+2. 报告按内容生成章节。更正或正文待刷新时才显示状态，手写说明按[阶段 4 示例](skills/selftest/stages/04-report.md)成对追加到对应文件，未填写时不生成空区块。先用 `selftest report render --run <id> --round R1 --json` 预览主报告和明细，确认没有遗漏手工内容后追加 `--write --force` 刷新。仅改时间用 `--timing-only --write`。保留 CLI 生成的页尾版本与计时标记。已签收的存档无需为排版而刷新，正文变化后需重新核证和审阅。
 3. 外发前执行 `selftest evidence verify --run <id> --round R1 --require-actions --json`。查看 `ok` 判断核证是否通过，查看 `decision.headline` 和 `decision.businessReason` 判断是否提测，`decision.reason` 留作内部追溯。核证通过的报告可以明确写着“不建议提测”。冲突详见 `gates.report.issues`。更正后重新导出，已保存的外发文件不会自动同步。
 
 `--require-actions` 只对尚未说明的必要风险追问原因和解除条件。可选探索未做、非核心场景部分覆盖或共享 REQ 尚未完整验证，单独出现时均不要求补测动作。仍须检查核心行缺失、重复或无效、失败缺卡、报告与判定不符、证据失效和敏感信息泄漏。
