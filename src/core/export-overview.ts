@@ -135,11 +135,7 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
   const testDate = roundObj.startedAt.slice(0, 10);
   const verdictReason = field(verdict.businessReason) || "请结合本轮业务验证结果判断";
   const verifiedScope = field(verdict.verifiedScope) || undefined;
-  const uncarded = verdict.uncardedFailures;
-  const failureNotice = uncarded.length && !verdictReason.includes("待归并为缺陷")
-    ? `另有 ${uncarded.length} 项场景实测失败，待归并为缺陷` : "";
-
-  const defects = [...verdict.activeDefects].sort((a, b) => a.severity.localeCompare(b.severity)).map(active => {
+  const defects = verdict.activeDefects.map(active => {
     const source = review.defects.find(d => d.id === active.id)!;
     const id = field(active.id);
     const shots: Array<{ label: string; src: string }> = [];
@@ -159,15 +155,17 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
     }
     const retest = active.blockedBranches.length
       ? field(blockedRetestNote(active)) || "修复后复测受阻分支" : "";
+    const advice = source.impactKind === "advice";
     return {
-      id, severity: active.severity, title: field(active.title) || "待处理问题",
+      id, severity: active.severity, advice,
+      title: (advice ? "体验建议 · " : "") + (field(active.title) || "待处理问题"),
       impact: field(source.impact), expected: field(source.expected), actual: field(source.actual),
       preconditions: field(source.repro.preconditions), steps: source.repro.steps.map(field).filter(Boolean),
-      acceptance: source.acceptance.map(field).filter(Boolean), retest, shots,
+      acceptance: source.acceptance.map(field).filter(item => item && item !== retest), retest, shots,
     };
   });
 
-  const risks = verdict.coreRisks.map(risk => {
+  const risks = verdict.blockedRisks.map(risk => {
     const behavior = [...new Set(risk.branches.map(b => field(b.behavior)).filter(Boolean))].join("、");
     return { behavior: behavior || "核心路径", reason: field(risk.reason), next: field(risk.next) };
   });
@@ -212,7 +210,7 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
         ${d.expected ? `<div class="compare-col"><div class="compare-col-label">预期</div><p>${escapeHtml(d.expected)}</p></div>` : ""}
         ${d.actual ? `<div class="compare-col"><div class="compare-col-label actual">实际表现</div><p>${escapeHtml(d.actual)}</p></div>` : ""}
       </div>` : ""}
-      ${d.acceptance.length ? `<p class="defect-acceptance"><strong>修复验收</strong>　${escapeHtml(d.acceptance.join("；"))}</p>` : ""}
+      ${d.acceptance.length ? `<p class="defect-acceptance"><strong>${d.advice ? "采纳后验证" : "修复验收"}</strong>　${escapeHtml(d.acceptance.join("；"))}</p>` : ""}
       ${d.retest ? `<p class="retest">${escapeHtml(d.retest)}</p>` : ""}
       ${reproduce}
     </div>`;
@@ -419,12 +417,11 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
         <div class="verdict-copy">
           <h2 class="verdict-label">${escapeHtml(verdict.headline)}</h2>
           <p class="verdict-reason">${escapeHtml(verdictReason)}</p>
-          ${failureNotice ? `<strong>${escapeHtml(failureNotice)}</strong>` : ""}
         </div>
       </section>
-      ${defects.length ? `<section class="section" aria-label="发现的问题">
+      ${defects.length ? `<section class="section" aria-label="待处理问题">
         <div class="section-head">
-          <h2 class="section-title">发现的问题 · ${defects.length}</h2>
+          <h2 class="section-title">待处理问题</h2>
           ${severityFilterHtml}
         </div>
         <div class="defect-list" id="defectList">${defectEntriesHtml}</div>
@@ -488,24 +485,22 @@ export function renderOverviewExport(params: OverviewExportParams, delivery: Exp
 </html>`;
   };
 
-  // Keep the same counts and decision as HTML, prioritizing severe issues
-  // and every defect that carries a release condition.
+  // Trim only the ordered card list. Keep every downstream retest and the full round decision.
   const html = safety.ok ? buildHtml() : "";
   const lines = [
     `【测试总览】${title}（${testDate}）`,
     stamp,
     `结论：${verdict.headline}（${verdictReason}）`,
-    failureNotice,
   ];
   if (defects.length) {
-    lines.push(`缺陷（共 ${defects.length} 个）`);
+    lines.push("待处理问题");
     const top = defects.filter((d, i) => i < 5 || d.retest);
     for (const d of top) {
       lines.push([`- [${d.severity}] ${d.id} ${d.title}`, d.impact || d.actual, d.retest].filter(Boolean).join(" · "));
     }
-    if (defects.length > top.length) lines.push(`另有 ${defects.length - top.length} 个缺陷，详见报告。`);
+    if (defects.length > top.length) lines.push("其余问题见完整报告。");
   }
-  if (risks.length && !verdictReason.includes("项核心验证受阻")) lines.push(`${risks.length} 项核心验证受阻`);
+  if (risks.length && (defects.length || verdict.recommendation !== "conditional")) lines.push("核心验证受阻");
   for (const risk of risks) lines.push("- " + [risk.behavior, risk.reason, risk.next].filter(Boolean).join(" · "));
   if (scopeLine) lines.push(scopeLine);
 

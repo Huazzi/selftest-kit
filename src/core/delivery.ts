@@ -7,7 +7,7 @@ import { digest, roundRevision } from "./round-revision.js";
 import { loadRunFile } from "./run-store.js";
 import type { SelftestConfig } from "./schemas.js";
 
-const policy = "strict-v2";
+const policy = "strict-v3";
 const labels = {
   draft: "草稿", verified: "已核证正式版", limited: "已核证受限版", stale: "已过期", legacy: "历史报告，未核实",
 };

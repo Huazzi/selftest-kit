@@ -33,6 +33,40 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(p.cwd, { recursive: true, force: true }));
 
+it("labels experience suggestions separately in chat and HTML without adding a product failure", () => {
+  runRecordCaseCommand({ ...p, id: "SC-01", status: "通过", passedReqs: "REQ-01", evidence: [proof] });
+  runBugCommand({ ...p, id: "BUG-01", title: "可增加快捷入口", severity: "P3", impactKind: "advice" });
+  const result = overview();
+  expect(result.recommendation).toBe("pass");
+  for (const text of [result.html, result.textSummary]) {
+    expect(text).toContain("本轮核心场景均已验证，未发现产品缺陷。");
+    expect(text).toMatch(/体验建议.*可增加快捷入口/);
+    expect(text).not.toContain("待修复缺陷");
+  }
+});
+
+it("Q16 shares only objective blockers and states the round-wide reason once in chat", () => {
+  const sc = { ...p, id: "SC-01", reqs: "REQ-01" };
+  runRecordCaseCommand({ ...sc, checks: ["排序=pass", "跨页排序=blocked", "私人待测分支=pending"],
+    evidence: [proof], reason: "只有一页", next: "等任务超过一页后复核" });
+  runRecordCaseCommand({ ...p, id: sc.id, forCheck: "@A03", reason: "PRIVATE_BUDGET", next: "PRIVATE_NEXT" });
+  const mixed = overview();
+  expect(mixed.pendingCount).toBe(1);
+  expect(mixed.verdictReason).toBe("本轮未发现产品缺陷，仍有 1 项核心场景验证受阻。");
+  expect(mixed.textSummary.match(/验证受阻/g)).toHaveLength(1);
+  for (const output of [mixed.textSummary, mixed.html]) {
+    expect(output).toContain(mixed.verdictReason);
+    expect(output).toContain("跨页排序");
+    expect(output).toContain("等任务超过一页后复核");
+    expect(output).not.toMatch(/私人待测分支|PRIVATE_|待续测/);
+  }
+  runRecordCaseCommand({ ...sc, checks: ["@A02=pass"], evidence: [proof] });
+  const pending = overview();
+  expect(pending).toMatchObject({ recommendation: "conditional", pendingCount: 0,
+    verdictReason: "本轮未发现产品缺陷，核心验证尚未完成。" });
+  expect(pending.textSummary + pending.html).not.toMatch(/验证受阻|私人待测分支|PRIVATE_|待续测/);
+});
+
 it("uses only business fields in HTML and chat, including in the preview", () => {
   runRecordCaseCommand({ ...p, id: "SC-01", reqs: "REQ-01", evidence: [proof],
     checks: ["按时间排序=fail", "跨页排序=blocked"], reason: "缺少第二页任务", next: "发布更多任务再核对翻页",

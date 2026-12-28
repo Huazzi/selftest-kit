@@ -67,9 +67,10 @@
               >
                 {{ item.latestConclusion }}
               </span>
-              <span v-if="item.defectCount" class="rail-time num">{{ item.defectCount }} 个独立缺陷</span>
-              <span v-else-if="item.uncardedFailures.length" class="st-fail">失败待归并</span>
-              <span v-else class="rail-time">暂无缺陷卡</span>
+              <span v-if="item.uncardedFailures.length" class="st-fail">失败待归并</span>
+              <span v-else-if="!item.defectSummary.complete" class="st-fail">缺陷分类待核对</span>
+              <span v-else-if="item.defectSummary.total" class="rail-time num">{{ item.defectSummary.total }} 个产品缺陷</span>
+              <span v-else-if="item.coreRiskCount" class="rail-time num">{{ item.coreRiskCount }} 项核心验证受阻</span>
             </span>
             <span class="rail-item-meta rail-time" :title="item.delivery.reason">
               <span>{{ item.executionStatus || item.latestRound }} · {{ formatShortDate(item.latestStartedAt) }}</span>
@@ -197,10 +198,10 @@
               </button>
             </div>
 
-            <div v-if="detail.defectCount || detail.coreRiskCount" class="verdict-strip-nums">
-              <button v-if="detail.defectCount" type="button" class="stat-col" @click="goOverview('defects')">
-                <span class="stat-val">{{ detail.defectCount }}</span>
-                <span class="stat-lbl">独立缺陷</span>
+            <div v-if="productDefectCount || detail.coreRiskCount" class="verdict-strip-nums">
+              <button v-if="productDefectCount" type="button" class="stat-col" @click="goOverview('defects')">
+                <span class="stat-val">{{ productDefectCount }}</span>
+                <span class="stat-lbl">产品缺陷</span>
               </button>
               <button v-if="detail.coreRiskCount" type="button" class="stat-col" @click="goOverview('risks')">
                 <span class="stat-val">{{ detail.coreRiskCount }}</span>
@@ -303,6 +304,7 @@
             :detail="detail"
             :initial-layer="detailsInitialLayer"
             @open-file="openDrawer"
+            @go-defect="goOverview('defects', $event)"
             @go-visual="goEvidence('visual')"
             @go-cleanup="subTab = 'cleanup'"
           />
@@ -483,6 +485,9 @@ const searchQuery = ref("");
 const selectedRunId = ref("");
 const activeRoundName = ref("");
 const detail = ref<RunDetailResponse | null>(null);
+const productDefectCount = computed(() =>
+  detail.value?.defectSummary.complete ? detail.value.defectSummary.total : undefined,
+);
 const loadingDetail = ref(false);
 const subTab = ref<
   "overview" | "details" | "evidence" | "cleanup" | "charter" | "compare"
@@ -591,10 +596,10 @@ function formatDateOnly(iso: string): string {
   return iso ? iso.slice(0, 10) : "-";
 }
 
-async function goOverview(section: "defects" | "risks") {
+async function goOverview(section: "defects" | "risks", defectId?: string) {
   subTab.value = "overview";
   await nextTick();
-  overviewTab.value?.jumpToSection(section);
+  overviewTab.value?.jumpToSection(section, defectId);
 }
 
 function goDetails(layer?: string) {

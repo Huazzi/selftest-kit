@@ -250,7 +250,9 @@ it("keeps evidence diagnostics in details and requires only the cause and next s
   expect(verify().gates.assertions.issues.join()).toContain("--reason");
   runRecordCaseCommand({ ...p, reason: "样本尚未返回完整数据", next: "更换有列表和详情的样本核对" });
   const updated = render();
-  expect(updated.reportMarkdown).toContain("样本尚未返回完整数据");
+  expect(updated.reportMarkdown).not.toMatch(/样本尚未返回完整数据|更换有列表和详情|核心验证受阻/);
+  expect(updated.detailsMarkdown).toMatch(/SC-01\/A02.*样本尚未返回完整数据.*更换有列表和详情/);
+  expect(updated.detailsMarkdown).toMatch(/SC-01\/A03.*样本尚未返回完整数据.*更换有列表和详情/);
   const limited = verify();
   expect(limited.gates.assertions.issues).toEqual([]);
   expect(limited.ok).toBe(true);

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteFile } from "../utils/fs.js";
-import { decisionHeading, hasGeneratedDecision, legacyDecisionMarker } from "./report-format.js";
+import { currentReportFormat, decisionHeading, hasGeneratedDecision, legacyDecisionMarker } from "./report-format.js";
 import {
   parseRecommendation, readRoundDecision,
   renderDecision, reportRecommendation, type RoundDecision,
@@ -40,7 +40,8 @@ export function renderStatusBlock(
     STATUS_START_MARKER,
     ...(mode === "current" ? ["<details>", "<summary>更正记录</summary>", ""] : []),
     `> - **当前最新结论**：**${decision.headline}**（更正时间：${latest.timestamp.slice(0, 19).replace("T", " ")}）`,
-    `> - **判定依据**：${decision.reason}`,
+    `> - **判定依据**：${decision.businessReason}`,
+    ...(decision.conflict ? [`> - **需复核**　${decision.conflict}`] : []),
     ...(mode === "stale" ? [STALE_NOTICE] : []),
     ...(mode === "amend" ? [HISTORY_NOTICE] : []),
   ];
@@ -89,6 +90,13 @@ export function reportDecisionIssues(markdown: string, round: RunRound, decision
   const content = markdown.replace(/\r\n/g, "\n");
   const status = content.match(/<!-- selftest:status:start -->([\s\S]*?)<!-- selftest:status:end -->/)?.[1] ?? "";
   const latest = round.amendments.at(-1);
+  const basis = [...status.matchAll(/^> - \*\*判定依据\*\*：(.*)$/gm)];
+  const historical = latest && !status.includes("<summary>更正记录</summary>") &&
+    (status.includes(HISTORY_NOTICE) || (!currentReportFormat(content) && !basis.length));
+  if (basis.length > 1 || (basis.length && basis[0]![1] !== decision.businessReason) ||
+      (latest && !historical && !basis.length)) {
+    issues.push("报告顶部判定依据与当前判定不一致，请刷新并复核");
+  }
   const current = status.match(/\*\*当前最新结论\*\*：\*\*(.+?)\*\*/)?.[1];
   if ((latest || current) && (!current || parseRecommendation(current) !== decision.recommendation)) {
     issues.push("报告顶部结论与当前提测建议不一致，请核对最新更正");
@@ -96,7 +104,6 @@ export function reportDecisionIssues(markdown: string, round: RunRound, decision
   if (latest && (!status.includes("`" + latest.id + "`") || !status.includes(latest.note))) {
     issues.push(`报告缺少最新更正 ${latest.id} 或更正理由，请核对记录`);
   }
-  const historical = latest && (status.includes(HISTORY_NOTICE) || !status.includes("**判定依据**"));
   if (status.includes(STALE_NOTICE) || (!historical && !matchesBody(content, decision))) {
     issues.push(`报告提测建议或理由与当前判定不一致，应为「${decision.headline}」，请刷新并复核`);
   }

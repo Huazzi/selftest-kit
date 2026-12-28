@@ -248,7 +248,7 @@ export interface ResumeWorkItem {
 }
 
 function onlyBlocked(item: { branches?: CoreGap[] }) {
-  return item.branches?.every(g => g.status === "blocked") ?? false;
+  return item.branches?.every(g => g.status === "blocked" && !g.blockedBy) ?? false;
 }
 
 function pendingFirst(a: ResumeWorkItem | { branches: CoreGap[] }, b: typeof a) {
@@ -273,7 +273,7 @@ function roundWork(runDir: string, run: RunFile, round: RunRound, cleanupOrder: 
     return card.blockedBranches.length || defect.status === "not_retested"
       ? [{ ...card, acceptance: defect.acceptance, cases: defect.cases }] : [];
   });
-  const activeIds = new Set(defectRetests.map(d => d.id));
+  const independent = new Map(decision.coreRisks.flatMap(r => r.branches.map(g => [g, r] as const)));
   const unique = (values: Array<string | undefined>) => [...new Set(values.filter(Boolean))].join("。") || undefined;
   for (const id of new Set([...planned.keys(), ...rows.keys()])) {
     const row = rows.get(id);
@@ -283,11 +283,10 @@ function roundWork(runDir: string, run: RunFile, round: RunRound, cleanupOrder: 
     const group = plan?.group ?? "—";
     const gaps = coreGaps.filter(g => g.caseId === id);
     if (gaps.length) {
-      const branches = gaps.filter(g => !g.blockedBy || !activeIds.has(g.blockedBy)).map(g => {
-        if (!g.blockedBy) return g;
-        // The defect is gone. Use the same recovery text as the decision, never the case's shared cause.
-        const risk = decision.coreRisks.find(r => r.branches.includes(g));
-        return { ...g, reason: risk?.reason, next: risk?.next };
+      const branches = gaps.flatMap(g => {
+        const risk = independent.get(g);
+        if (!risk) return [];
+        return [g.blockedBy ? { ...g, reason: risk.reason, next: risk.next } : g];
       });
       if (!branches.length) continue;
       const proof = actions.filter(a => a.caseId === id && a.recordedStatus === "pass" &&
@@ -332,7 +331,7 @@ export function formatRoundWork(work: ReturnType<typeof roundWork>, all = false)
   const lines = [roundHeadline(decision)];
   if (ledgerWarning) lines.push("[WARN] " + ledgerWarning);
   for (const warning of work.reqCoverage?.warnings ?? []) lines.push("覆盖复核 · " + warning);
-  for (const risk of [...decision.coreRisks].sort(pendingFirst)) {
+  for (const risk of [...decision.pendingRisks, ...decision.blockedRisks]) {
     const title = onlyBlocked(risk) ? "核心受阻" : "优先核对";
     lines.push([title, risk.branches.map(branch).join("、"), risk.reason, risk.next].filter(Boolean).join(" · "));
   }

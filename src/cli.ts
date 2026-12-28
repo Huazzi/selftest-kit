@@ -73,7 +73,7 @@ function decisionLines(decision?: RoundDecision, warning?: string) {
     ...(decision ? [roundHeadline(decision)] : []),
     ...(warning ? ["  清理提示　" + warning] : []),
     ...(decision?.activeDefects.map(d => "  " + [d.severity, d.id, d.title].join(" · ")) ?? []),
-    ...(decision?.coreRisks.length ? ["  核心验证受阻 " + decision.coreRisks.length + " 项，详见主报告"] : []),
+    ...(decision?.blockedRisks.length ? ["  核心验证受阻 " + decision.blockedRisks.length + " 项，详见主报告"] : []),
   ];
 }
 
@@ -778,6 +778,7 @@ export function buildProgram(): Command {
     .option("--reqs <list>", "Related REQ IDs (e.g. REQ-07,REQ-14)")
     .option("--dimensions <list>", "Dimensions (FUNC,RULE,ERR,VIEW,CONS)")
     .option("--impact <text>", "User/business impact summary")
+    .option("--impact-kind <kind>", "Optional business impact for card order: outcome, interaction, presentation, advice")
     .option("--prd-ref <text>", "PRD / EXP reference (e.g. PRD §1.1.3)")
     .option("--prd-excerpt <text>", "Key PRD / EXP excerpt")
     .option("--preconditions <text>", "Preconditions before reproducing")
@@ -811,6 +812,7 @@ export function buildProgram(): Command {
         reqs: opts.reqs,
         dimensions: opts.dimensions,
         impact: opts.impact,
+        impactKind: opts.impactKind,
         prdRef: opts.prdRef,
         prdExcerpt: opts.prdExcerpt,
         preconditions: opts.preconditions,
@@ -1805,7 +1807,7 @@ export function buildProgram(): Command {
     .requiredOption("--round <round>", "Target round (e.g. R1)")
     .option("--report <file>", "Optional report filename inside runDir (default: report-<round>.md)")
     .option("--require-actions", "Verify the report, evidence and recovery conditions for unresolved core branches")
-    .option("--group-actions", "Preview core risks grouped by exact cause and next step without saving verification")
+    .option("--group-actions", "Preview grouped blockers and independent pending branches without saving verification")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = evidenceVerifyCommand({
@@ -1844,7 +1846,9 @@ export function buildProgram(): Command {
             ...r.warnings.filter(w => !r.gates.report.issues.includes(w) && !r.gates.assertions.issues.includes(w) &&
               w !== r.coreCoverage?.warning &&
               !w.includes("未替换模板占位符")).map(w => "  [WARN] " + w),
-            ...(r.groupedActions ? [r.groupedActions.markdownTable] : []),
+            ...(r.groupedActions?.after ? [r.groupedActions.markdownTable] : []),
+            ...(r.groupedActions?.pending.map(g =>
+              ["待续测", g.location, g.behavior, g.reason, g.next].filter(Boolean).join(" · ")) ?? []),
           ].join("\n"),
         g.json,
       );

@@ -179,6 +179,63 @@ afterEach(() => {
 });
 
 describe("export and handoff (X01-X08)", () => {
+  it("Q16 preserves the whole-round reason, business order and sixth retest while trimming chat and ZIPs", () => {
+    const cwd = makeTmpDir();
+    const { runId, runDir } = setupWorkspaceWithRun(cwd);
+    const p = { cwd, runId, round: "R1" };
+    const charter = join(runDir, "charter.md");
+    writeFileSync(charter, readFileSync(charter, "utf8").replace("| 优先级 |", "| 前提或暂缓原因 |")
+      .replace(/\| P\d \|/g, "| 有未完成的背单词任务 |"));
+    const issues = [
+      ["BUG-01", "P2", undefined], ["BUG-02", "P2", "outcome"], ["BUG-03", "P2", "presentation"],
+      ["BUG-04", "P2", "interaction"], ["BUG-05", "P1", undefined], ["BUG-06", "P3", undefined],
+      ["BUG-07", "P3", undefined], ["BUG-08", "P2", "advice"],
+    ] as const;
+    for (const [id, severity, impactKind] of issues) {
+      const file = "evidence/R1/" + id + ".json";
+      writeFileSync(join(runDir, file), JSON.stringify({ id }));
+      runBugCommand({ ...p, id, title: "问题" + id.slice(-2), severity, impactKind, evidence: [file],
+        cases: id === "BUG-08" ? "" : "SC-01,SC-02" });
+    }
+    runBugCommand({ ...p, id: "BUG-09", title: "上次缺陷", severity: "P1", status: "fixed" });
+    runRecordCaseCommand({ ...p, id: "SC-01", reqs: "REQ-01", evidence: ["bug01-api.json"],
+      checks: ["反馈页刷新=fail", "核对队尾=blocked", "PRIVATE_TASK=pending"],
+      reason: "PRIVATE_REASON", next: "PRIVATE_NEXT" });
+    runRecordCaseCommand({ ...p, id: "SC-01", forCheck: "@A02", blockedBy: "BUG-06" });
+
+    const order = ["BUG-05", "BUG-02", "BUG-04", "BUG-01", "BUG-03", "BUG-06", "BUG-07", "BUG-08"];
+    const reason = "本轮发现 7 个待修复缺陷，其中 P1 1 个、P2 4 个、P3 2 个。";
+    const report = reportRenderCommand(p).reportMarkdown;
+    const html = readFileSync(exportOverviewCommand(p).outPath!, "utf8");
+    const brief = exportOverviewCommand({ ...p, format: "text" }).textSummary!;
+    const full = exportBugsCommand(p);
+    const zipMd = readZipEntries(readFileSync(full.outPath))[0]!.data.toString("utf8");
+    expect(full.includedBugs.map(d => d.id)).toEqual(order);
+    for (const [name, text] of Object.entries({ html, brief, zipMd, report })) {
+      expect(text).toContain("不建议提测");
+      expect(text.split(reason)).toHaveLength(2);
+      expect(text).toContain("修复后复测受阻分支 核对队尾");
+      expect(text).not.toMatch(/PRIVATE_|BUG-09/);
+      expect.soft([...new Set(text.match(/BUG-\d+/g))], name).toEqual(name === "brief" ? order.slice(0, 6) : order);
+    }
+    expect(brief.match(/BUG-06/g)).toHaveLength(1);
+    expect(brief).not.toMatch(/共 \d+ 个|验证受阻|待续测/);
+    for (const layout of ["flat", "split"] as const) {
+      const subset = exportBugsCommand({ ...p, bugs: "BUG-06,BUG-05,BUG-03,BUG-05", layout });
+      const selected = ["BUG-05", "BUG-03", "BUG-06"];
+      expect(subset.includedBugs.map(d => d.id)).toEqual(selected);
+      const entries = readZipEntries(readFileSync(subset.outPath));
+      const bodies = entries.filter(e => e.name.endsWith(".md")).map(e => e.data.toString("utf8"));
+      expect(bodies).toHaveLength(layout === "split" ? 3 : 1);
+      for (const body of bodies) {
+        expect(body).toContain(reason);
+        expect(body).not.toMatch(/PRIVATE_|BUG-0[124789]/);
+      }
+      expect([...bodies.join("\n").matchAll(/^## \[(BUG-\d+)\]/gm)].map(m => m[1])).toEqual(selected);
+      expect(entries.filter(e => !e.name.endsWith(".md")).map(e => JSON.parse(e.data.toString()).id)).toEqual(selected);
+    }
+  });
+
   it("requires both verification and current human review to remove the preview notice", () => {
     for (const status of ["draft", "legacy", "stale", "verified", "limited"] as const) {
       const delivery = { status, revision: "1234567890abcdef", label: status };
@@ -469,7 +526,8 @@ describe("export and handoff (X01-X08)", () => {
     // Two failed cases, no defect cards yet.
     const ovZero = exportOverviewCommand({ cwd: dir, runId, round: "R1", format: "html", images: "none" });
     const html = readFileSync(ovZero.outPath!, "utf8");
-    expect(html).toContain("2 项场景实测失败，待归并为缺陷");
+    expect(html).toContain("本轮存在实测失败，待核对缺陷总数。");
+    expect(html).not.toContain("项场景实测失败");
     expect(html).not.toContain("本轮未发现");
     expect(() => exportBugsCommand({ cwd: dir, runId, round: "R1" })).toThrow(/0 个独立产品缺陷/);
 

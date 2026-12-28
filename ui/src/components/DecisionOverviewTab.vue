@@ -62,38 +62,21 @@
               全部 {{ defects.length }}
             </button>
             <button
-              v-if="p1Count > 0"
+              v-for="item in severityFilters"
+              :key="item.level"
               type="button"
               class="segmented-item"
-              :aria-pressed="sevFilter === 'P1'"
-              @click="sevFilter = 'P1'"
+              :aria-pressed="sevFilter === item.level"
+              @click="sevFilter = item.level"
             >
-              P1 · {{ p1Count }}
-            </button>
-            <button
-              v-if="p2Count > 0"
-              type="button"
-              class="segmented-item"
-              :aria-pressed="sevFilter === 'P2'"
-              @click="sevFilter = 'P2'"
-            >
-              P2 · {{ p2Count }}
-            </button>
-            <button
-              v-if="p3Count > 0"
-              type="button"
-              class="segmented-item"
-              :aria-pressed="sevFilter === 'P3'"
-              @click="sevFilter = 'P3'"
-            >
-              P3 · {{ p3Count }}
+              {{ item.level }} · {{ item.count }}
             </button>
           </div>
         </div>
 
         <p v-if="detail.uncardedFailures.length" class="unassigned">
           <span v-for="item in detail.uncardedFailures" :key="item.caseId">
-            {{ item.caseId }} 实测失败{{ item.observation ? " · " + item.observation : "" }}，待归并为缺陷。
+            {{ [item.caseId, ...item.assertionIds].join("/") }} 实测失败{{ item.observation ? " · " + item.observation : "" }}，待归并为缺陷。
           </span>
           <button type="button" class="inline-link" @click="emit('go-details')">查看失败记录</button>
         </p>
@@ -103,15 +86,20 @@
             v-for="d in filteredDefects"
             :key="d.id + d.title"
             class="defect-entry"
-            :data-sev="d.severity === 'P0' ? 'P1' : d.severity"
+            :id="'issue-' + d.id"
+            tabindex="-1"
+            :data-sev="d.severity"
           >
             <div class="defect-row-top">
               <div class="defect-title-wrap">
                 <span :class="sevTextClass(d.severity)">{{ sevLabel(d.severity) }}</span>
                 <span class="defect-code mono">{{ d.id }}</span>
+                <span v-if="d.impactKind === 'advice'" class="badge">体验建议</span>
+                <span v-else-if="d.status === 'not_retested'" class="badge">待复测</span>
                 <h3 class="defect-h3">{{ d.title }}</h3>
               </div>
               <button
+                v-if="d.impactKind !== 'advice'"
                 type="button"
                 class="btn-accent-text"
                 @click="copyLocalPrompt(d)"
@@ -138,7 +126,7 @@
             </div>
 
             <p v-if="d.acceptance.length > 0" class="defect-acc">
-              <strong>修复验收</strong> {{ d.acceptance.join("。") }}
+              <strong>{{ d.impactKind === "advice" ? "采纳后验证" : "修复验收" }}</strong> {{ d.acceptance.join("。") }}
             </p>
 
             <div v-if="d.evidence.length > 0" class="evidence-inline">
@@ -345,16 +333,17 @@ const emit = defineEmits<{
 }>();
 
 const viewMode = ref<"structured" | "markdown">("structured");
-const sevFilter = ref<"all" | "P1" | "P2" | "P3">("all");
+const sevFilter = ref<"all" | StructuredDefectItem["severity"]>("all");
 
 const defectHeading = ref<HTMLElement | null>(null);
 const riskHeading = ref<HTMLElement | null>(null);
 
-async function jumpToSection(section: "defects" | "risks") {
+async function jumpToSection(section: "defects" | "risks", defectId?: string) {
   viewMode.value = "structured";
   if (section === "defects") sevFilter.value = "all";
   await nextTick();
-  const heading = section === "defects" ? defectHeading.value : riskHeading.value;
+  const card = defectId && document.getElementById("issue-" + defectId);
+  const heading = card || (section === "defects" ? defectHeading.value : riskHeading.value);
   heading?.focus({ preventScroll: true });
   heading?.scrollIntoView({ block: "start" });
 }
@@ -365,21 +354,12 @@ const sr = computed(() => props.detail.structuredReport);
 
 const defects = computed(() => props.detail.structuredDefects);
 
-const p1Count = computed(
-  () => defects.value.filter((d) => d.severity === "P0" || d.severity === "P1").length,
-);
-const p2Count = computed(
-  () => defects.value.filter((d) => d.severity === "P2").length,
-);
-const p3Count = computed(
-  () => defects.value.filter((d) => d.severity === "P3").length,
-);
+const severityFilters = computed(() => (["P0", "P1", "P2", "P3"] as const)
+  .map(level => ({ level, count: defects.value.filter(d => d.severity === level).length }))
+  .filter(item => item.count));
 
 const filteredDefects = computed(() => {
   if (sevFilter.value === "all") return defects.value;
-  if (sevFilter.value === "P1") {
-    return defects.value.filter((d) => d.severity === "P0" || d.severity === "P1");
-  }
   return defects.value.filter((d) => d.severity === sevFilter.value);
 });
 
@@ -574,6 +554,7 @@ async function copyLocalPrompt(d: StructuredDefectItem) {
   border-top: none;
 }
 
+.defect-entry[data-sev="P0"],
 .defect-entry[data-sev="P1"] { border-left-color: var(--fail); }
 .defect-entry[data-sev="P2"] { border-left-color: var(--warn); }
 .defect-entry[data-sev="P3"] { border-left-color: var(--info); }

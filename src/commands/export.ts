@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { loadConfig } from "../core/config.js";
 import {
   inferEvidenceKind,
+  ImpactKindSchema,
   loadDefectsFile,
   normalizeDefectSeverity,
   normalizeDefectSide,
@@ -77,6 +78,7 @@ export function runBugCommand(params: {
   reqs?: string;
   dimensions?: string;
   impact?: string;
+  impactKind?: string;
   prdRef?: string;
   prdExcerpt?: string;
   preconditions?: string;
@@ -117,12 +119,18 @@ export function runBugCommand(params: {
 
   let incoming: StoredDefect;
   if (params.file) {
+    if (params.impactKind !== undefined) throw new CliError("Set impactKind in the complete --file object.", 2);
     const abs = resolve(params.cwd, params.file);
     if (!existsSync(abs)) {
       throw new CliError(`Defect JSON file not found: ${abs}`, 2);
     }
     const raw = JSON.parse(readFileSync(abs, "utf8"));
-    incoming = StoredDefectSchema.parse(raw);
+    const parsed = StoredDefectSchema.safeParse(raw);
+    if (!parsed.success) {
+      const fields = parsed.error.issues.map(issue => issue.path.join(".") || "defect");
+      throw new CliError("Invalid defect --file fields: " + fields.join(", "), 2);
+    }
+    incoming = parsed.data;
   } else {
     if (!params.id?.trim()) {
       throw new CliError("Provide --id <BUG-01> (or --file <defect.json> or --list).", 2);
@@ -148,6 +156,8 @@ export function runBugCommand(params: {
       params.codeHint?.trim() || (params.codeFiles && params.codeFiles.length > 0),
     );
 
+    const kind = ImpactKindSchema.optional().safeParse(params.impactKind);
+    if (!kind.success) throw new CliError("Expected --impact-kind " + ImpactKindSchema.options.join(" | "), 2);
     incoming = {
       id: bugId,
       title,
@@ -173,6 +183,7 @@ export function runBugCommand(params: {
           ? splitCsv(params.dimensions).map((s) => s.toUpperCase())
           : (existing?.dimensions ?? []),
       impact: params.impact?.trim() ?? existing?.impact ?? "",
+      impactKind: kind.data ?? existing?.impactKind,
       prdBasis: {
         ref: params.prdRef?.trim() ?? existing?.prdBasis.ref ?? "",
         excerpt: params.prdExcerpt?.trim() ?? existing?.prdBasis.excerpt ?? "",

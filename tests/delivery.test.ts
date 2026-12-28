@@ -92,7 +92,7 @@ it("requires current verification and a new review for a prior policy, even with
   render();
   const signed = review(stamp().delivery.revision);
   const old = JSON.parse(readFileSync(file(receipt), "utf8"));
-  old.verification.policy = old.reviews[0].policy = "strict-v1";
+  old.verification.policy = old.reviews[0].policy = "strict-v2";
   writeFileSync(file(receipt), JSON.stringify(old));
   expect(read()).toMatchObject({ status: "stale", reportReview: "stale" });
   expect(exportOverviewCommand({ ...p, format: "text" }).textSummary).toContain("仅供预览");
@@ -103,8 +103,8 @@ it("requires current verification and a new review for a prior policy, even with
   expect(refreshed).toMatchObject({ status: "verified", reportReview: "stale" });
   expect(review(refreshed.revision).reportReview).toBe("current");
   const saved = JSON.parse(readFileSync(file(receipt), "utf8"));
-  expect(saved.verification.policy).toBe("strict-v2");
-  expect(saved.reviews).toMatchObject([old.reviews[0], { policy: "strict-v2" }]);
+  expect(saved.verification.policy).toBe("strict-v3");
+  expect(saved.reviews).toMatchObject([old.reviews[0], { policy: "strict-v3" }]);
 });
 
 it("keeps a confirmed complete core formal despite optional gaps in the same REQ", () => {
@@ -131,7 +131,7 @@ it("rejects an obsolete generated report until refreshed, without resurrecting i
   approvePlan();
   const r = render();
   review(stamp().delivery.revision);
-  writeFileSync(r.reportPath, r.reportMarkdown.replace("delivery:v2", "delivery:v1"));
+  writeFileSync(r.reportPath, r.reportMarkdown.replace("delivery:v3", "delivery:v2"));
   expect(stamp().ok).toBe(false);
   expect(read().reportReview).not.toBe("current");
   render();
@@ -320,7 +320,7 @@ it("keeps operational details off the main page, preserves an observation and om
 it("hides report controls from parsed content and still checks the decision, version and missing facts", () => {
   approvePlan();
   const r = render(true);
-  const marker = "<!-- selftest:delivery:v2 -->";
+  const marker = "<!-- selftest:delivery:v3 -->";
   expect(r.reportMarkdown.split(marker)).toHaveLength(2);
   expect(r.reportMarkdown.indexOf(marker)).toBeGreaterThan(r.reportMarkdown.indexOf("## 数据清理"));
   const old = r.reportMarkdown.replace(marker, "")
@@ -334,7 +334,8 @@ it("hides report controls from parsed content and still checks the decision, ver
     expect(JSON.stringify(parsed)).not.toContain("<!-- selftest:");
     writeFileSync(r.reportPath, reportMarkdown);
     const checked = stamp();
-    expect(checked.ok, checked.gates.report.issues.join()).toBe(true);
+    expect(checked.ok, checked.gates.report.issues.join()).toBe(reportMarkdown !== old);
+    if (reportMarkdown === old) expect(checked.gates.report.issues.join()).toContain("重新渲染");
     writeFileSync(r.reportPath, reportMarkdown.replace(/^- \*\*判定依据\*\*：.*$/m, "- **判定依据**：与实际不符"));
     expect(stamp().gates.report.issues.join()).toContain("判定不一致");
     writeFileSync(r.reportPath, reportMarkdown.replace("## 2. 待处理问题", "- **提测建议**：**建议提测**\n\n$&"));
@@ -367,24 +368,25 @@ it("inserts a stale notice on demand and restores the exact report when the orig
   }
 });
 
-it("does not invalidate an older signed report just to remove empty slots", () => {
+it("views old empty slots without rewriting or authorizing the old format", () => {
   approvePlan();
   const r = render();
-  const old = r.reportMarkdown.replace("<!-- selftest:delivery:v2 -->", "")
+  const old = r.reportMarkdown.replace("<!-- selftest:delivery:v3 -->", "")
     .replace("## 1. 结论摘要\n\n",
-      "<!-- selftest:status:start -->\n<!-- selftest:status:end -->\n<!-- selftest:delivery:v2 -->\n\n$&<!-- selftest:decision -->\n")
+      "<!-- selftest:status:start -->\n<!-- selftest:status:end -->\n<!-- selftest:delivery:v3 -->\n\n$&<!-- selftest:decision -->\n")
     .replace("## 数据清理与附件索引",
       "<!-- selftest:narrative:defects:start -->\n\n<!-- selftest:narrative:defects:end -->\n\n$&");
   writeFileSync(r.reportPath, old);
-  const signed = review(stamp().delivery.revision);
+  expect(stamp().gates.report.issues.join()).toContain("重新渲染");
+  const previous = read();
   expect(syncReportStatusBlock(dir, loadRunFile(dir).rounds[0]!, "facts").updated).toBe(false);
   const preview = reportRenderCommand(p);
   expect(preview.reportMarkdown).toBe(r.reportMarkdown);
   expect(readFileSync(r.reportPath, "utf8")).toBe(old);
-  expect(read()).toMatchObject({ revision: signed.revision, reportReview: "current" });
+  expect(read()).toEqual(previous);
   reportRenderCommand({ ...p, write: true, force: true });
-  expect(read().reportReview).toBe("stale");
-  expect(stamp()).toMatchObject({ ok: true, delivery: { reportReview: "stale" } });
+  expect(read().revision).not.toBe(previous.revision);
+  expect(stamp()).toMatchObject({ ok: true, delivery: { reportReview: "unreviewed" } });
 });
 
 it("protects the cleanup warning even without generated SQL or after the ledger changes", () => {
@@ -600,4 +602,85 @@ it("invalidates review before rendering only when cleanup order changes the actu
   expect(readFileSync(report.reportPath, "utf8")).toBe(report.reportMarkdown);
   setOrder("jobs", "unrelated", "members");
   expect(read().revision).toBe(expired.revision);
+});
+
+it("Q17 rejects stale summaries, card edits, duplicates and reordered cards, and missing follow-up actions", () => {
+  approvePlan();
+  render(true);
+  runBugCommand({ ...p, id: "BUG-02", title: "筛选错误", severity: "P2", cases: "SC-01", reqs: "REQ-01",
+    impactKind: "outcome", acceptance: ["筛选后可见当前任务"] });
+  runRecordCaseCommand({ ...p, id: "SC-01", reqs: "REQ-01", checks: ["筛选=fail", "打印=pending", "删除=blocked"],
+    evidence: [proof], reason: "缺删除权限", next: "授权后再测" });
+  runRecordCaseCommand({ ...p, id: "SC-01", forCheck: "@A03", reason: "操作时间不足", next: "打印后比对" });
+  const { reportMarkdown: main, reportPath, detailsMarkdown: details, detailsPath } =
+    reportRenderCommand({ ...p, write: true, force: true });
+  expect(main).not.toMatch(/时间不足|打印后比对|待续测/);
+  expect(stamp().ok).toBe(true);
+  const basis = "本轮发现 2 个待修复缺陷，其中 P1 1 个、P2 1 个。";
+  const cards = main.match(/### \[BUG-01\][\s\S]*?(?=\n\n### \[BUG-02\])|### \[BUG-02\][\s\S]*?(?=\n\n## 3\.)/g)!;
+  expect(cards).toHaveLength(2);
+  for (const changed of [
+    main.replace(basis, "P1 缺陷 BUG-01 影响本轮验收"),
+    main.replace(basis, basis.replace("2 个", "3 个")),
+    main.replace(basis, basis.replace("P2", "P3")),
+    main.replace(basis, basis + "\n- 尚有 1 个分支需要续测。"),
+    main.replace(cards.join("\n\n"), cards.slice().reverse().join("\n\n")),
+    main.replace(cards[0]!, cards[0]! + "\n\n" + cards[0]),
+    main.replace("筛选后可见当前任务", "额外要求"),
+    main.replace("授权后再测", "随时可测"),
+    main + "\n<!-- selftest:delivery:v3 -->\n",
+  ]) {
+    expect(changed).not.toBe(main);
+    writeFileSync(reportPath, changed);
+    expect(stamp().gates.report.ok).toBe(false);
+  }
+  writeFileSync(reportPath, main);
+  writeFileSync(detailsPath, details.replace("打印后比对", ""));
+  expect(stamp().gates.report.issues.join()).toContain("1.2");
+  writeFileSync(detailsPath, details);
+  expect(stamp().ok).toBe(true);
+});
+
+it("Q19 invalidates a reviewed preview when only impact changes, even if the card keeps its place", () => {
+  approvePlan();
+  render(true);
+  const current = review(stamp().delivery.revision);
+  const before = exportOverviewCommand({ ...p, dryRun: true, expectedRevision: current.revision });
+  expect(before.delivery.reportReview).toBe("current");
+  runBugCommand({ ...p, id: "BUG-01", impactKind: "presentation" });
+  expect(read()).toMatchObject({ status: "stale", reportReview: "stale" });
+  expect(() => exportOverviewCommand({ ...p, dryRun: true, expectedRevision: current.revision })).toThrow(/版本已变化/);
+  expect(stamp().delivery.reportReview).toBe("stale");
+});
+
+it("Q12 keeps unnumbered historical observations identifiable only by their original position", () => {
+  approvePlan();
+  render();
+  const path = file("case-results-R1.json");
+  const stored = JSON.parse(readFileSync(path, "utf8"));
+  const row = stored.cases[0];
+  row.status = "部分覆盖";
+  row.checks.push({ text: "历史分支", status: "pending" }, { text: "历史分支", status: "pending" });
+  row.followUp = { reason: "未开始", next: "继续执行" };
+  const original = JSON.stringify(stored);
+  writeFileSync(path, original);
+  const result = reportRenderCommand(p);
+  expect(result.reportMarkdown).not.toMatch(/核心验证受阻|历史分支/);
+  expect(result.detailsMarkdown).not.toContain("#3-核心验证受阻");
+  expect(result.detailsMarkdown).toContain("SC-01/第 2 条");
+  expect(result.detailsMarkdown).toContain("SC-01/第 3 条");
+  expect(result.detailsMarkdown).not.toMatch(/A02|A03/);
+  expect(readFileSync(path, "utf8")).toBe(original);
+});
+
+it("Q17 checks both current summaries after re-rendering an amendment, including a deleted status basis", () => {
+  approvePlan();
+  render(true);
+  runAmendCommand({ ...p, conclusion: "不建议提测", note: "确认无法打开任务" });
+  const r = reportRenderCommand({ ...p, write: true, force: true });
+  expect(stamp().ok).toBe(true);
+  const basis = "本轮发现 1 个待修复缺陷，其中 P1 1 个。";
+  expect(r.reportMarkdown.split(basis)).toHaveLength(3);
+  writeFileSync(r.reportPath, r.reportMarkdown.replace(/^> - \*\*判定依据\*\*：.*\n/m, "").replace(basis, "本轮没有缺陷。"));
+  expect(stamp().gates.report.ok).toBe(false);
 });

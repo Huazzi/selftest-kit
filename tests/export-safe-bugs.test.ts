@@ -32,6 +32,21 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(cwd, { recursive: true, force: true }));
 
+it.each(["flat", "split"] as const)("labels optional suggestions without inventing a required fix in %s", layout => {
+  runBugCommand({ ...p, id: "BUG-01", title: "可增加快捷入口", severity: "P3", impactKind: "advice" });
+  runBugCommand({ ...p, id: "BUG-02", title: "保存丢失", severity: "P1" });
+  const advice = preview(["BUG-01"], layout);
+  expect(advice.allDefects).toMatchObject([{ id: "BUG-02" }, { id: "BUG-01", impactKind: "advice" }]);
+  expect(advice.bugsMarkdown).toMatch(/体验建议.*可增加快捷入口/);
+  expect(advice.bugsMarkdown).not.toMatch(/修复验收标准|按上述预期复测通过|BUG-02|保存丢失/);
+  expect(advice.bugsMarkdown).toContain("本轮发现 1 个待修复缺陷，其中 P1 1 个。");
+  const mixed = preview(undefined, layout).bugsMarkdown;
+  expect(mixed).toContain("体验建议");
+  expect(mixed.match(/按上述预期复测通过/g)).toHaveLength(1);
+  runBugCommand({ ...p, id: "BUG-01", acceptance: ["入口可达"] });
+  expect(preview(["BUG-01"], layout).bugsMarkdown).toContain("入口可达");
+});
+
 it.each(["flat", "split"] as const)("exports only evidence of the chosen failure and its retest condition in %s", layout => {
   const good = "evidence/R1/wrong-user.json", passed = "evidence/R1/pass.json";
   save(good, '{"userId":1}');
@@ -65,6 +80,34 @@ it("never borrows unselected cards' attachments through a shared failed case", (
     runBugCommand({ ...p, id, title: id, cases: "SC-01", evidence: [file] });
   }
   expect(preview(["BUG-01"]).evidenceFiles.map(f => f.sourceRelPath)).toEqual([only]);
+});
+
+it("never collects evidence from a different failure still lacking a card", () => {
+  save("charter.md", [
+    "## 需求点", "- REQ-01", "- REQ-02", "## 场景清单",
+    "| 用例 | 对应需求点 | 预期来源 | 执行组 | 安排 | 前提或暂缓原因 |",
+    "| --- | --- | --- | --- | --- | --- |",
+    "| SC-01 | REQ-01、REQ-02 | PRD §1 | G1 | 核心 | 学生已有任务 |",
+  ].join("\n"));
+  const sc = { ...p, id: "SC-01" };
+  const own = "evidence/R1/sort.json", other = "evidence/R1/filter.json";
+  save(own, '{"ordered":false}');
+  save(other, '{"filtered":false}');
+  runRecordCaseCommand({ ...sc, checks: ["排序=fail"], reqs: "REQ-01", evidence: [own] });
+  runRecordCaseCommand({ ...sc, checks: ["筛选=fail"], reqs: "REQ-02", evidence: [other] });
+  runBugCommand({ ...p, id: "BUG-01", title: "排序错误", cases: "SC-01", reqs: "REQ-01" });
+  const selected = preview(["BUG-01"]);
+  expect(selected.evidenceFiles.map(e => e.sourceRelPath)).toEqual([own]);
+  expect(selected.bugsMarkdown).toContain("本轮存在实测失败，待核对缺陷总数。");
+  expect(selected.bugsMarkdown).not.toMatch(/filter.json|筛选|相邻业务/);
+});
+
+it("does not include raw logs even if they contain no recognized diagnostic fields", () => {
+  save("evidence/R1/capture.log", "处理请求的后续记录");
+  save("evidence/R1/capture.jsonl", '{"event":"处理详情"}');
+  runBugCommand({ ...p, id: "BUG-01", title: "任务排序", evidence: ["capture.log", "capture.jsonl"] });
+  expect(preview()).toMatchObject({ safety: { ok: false }, evidenceFiles: [], bugsMarkdown: "" });
+  expect(() => exportBugsCommand(p)).toThrow(/日志/);
 });
 
 it("honors an empty selection instead of exporting every open card", () => {

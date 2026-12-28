@@ -21,11 +21,11 @@ import { reportAssets } from "../core/assets.js";
 import { coverageText, reviewCore } from "../core/core-coverage.js";
 import { renderStatusBlock, syncReportStatusBlock } from "../core/report-status.js";
 import { decisionHeading, deliveryMarker } from "../core/report-format.js";
-import { blockedRetestNote, coreRiskTable, decideRound, renderDecision, reportRecommendation } from "../core/round-decision.js";
+import { decideRound, renderDecision, reportRecommendation } from "../core/round-decision.js";
+import { blockerSection, followUpSection, problemSection, reportDefects } from "../core/report-sections.js";
 import {
   isActiveDefect,
   loadDefectsFile,
-  renderDefectBrief,
   renderDefectsForReport,
 } from "../core/defect-store.js";
 import { findRunDir, loadRunFile } from "../core/run-store.js";
@@ -731,11 +731,8 @@ export function reportRenderCommand(params: {
   const cleanup = readCleanupScript(runDir, runFile, roundObj, loaded.config.database.cleanup_table_order);
   const cleanupFile = cleanup.fileName;
   const structured = review.defectSource === "defects-json";
-  const structuredDefects = structured ? review.defects.map(defect => {
-    const active = decision.activeDefects.find(card => card.id === defect.id);
-    const note = active && blockedRetestNote(active);
-    return note ? { ...defect, acceptance: [...defect.acceptance, note] } : defect;
-  }) : [];
+  const structuredDefects = structured ? reportDefects(decision, review.defects) : [];
+  const followUps = followUpSection(decision, params.round);
   const detailsMarkdown = [
     `# 执行明细：${title} · ${params.round}`,
     "",
@@ -750,7 +747,7 @@ export function reportRenderCommand(params: {
     "",
     "## 1. 完整覆盖矩阵（按业务场景与需求点）",
     "",
-    `> 本表由本轮场景结果和清单生成。${decision.coreRisks.length ? `受阻原因见[主报告](report-${params.round}.md#3-核心验证受阻)。` : ""}`,
+    `> 本表由本轮场景结果和清单生成。${decision.blockedRisks.length ? `受阻原因见[主报告](report-${params.round}.md#3-核心验证受阻)。` : ""}`,
     "",
     "| 场景 / 用例 | 对应需求点 | 维度标签 | 预期来源（PRD / EXP） | 结果 | 已验证断言与剩余缺口 | 完整通过REQ | 失败REQ | 部分验证REQ | 证据 |",
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -779,6 +776,7 @@ export function reportRenderCommand(params: {
         (o.target ? ` [证据](${o.target})` : "")),
       "",
     ] : []),
+    ...(followUps ? [followUps, ""] : []),
     ...(preservedDetails["api-db"] ? [
       "## 2. 接口与数据对账明细", "", wrapNarrative("api-db", preservedDetails["api-db"]), "",
     ] : []),
@@ -830,14 +828,6 @@ export function reportRenderCommand(params: {
         .defects.map(card => card.rawMarkdown).join("\n\n");
     }
   }
-  const cards = [
-    ...structuredDefects.filter(isActiveDefect).map(renderDefectBrief),
-    ...decision.uncardedFailures.map(({ caseId, observation }) =>
-      ["- 失败场景 " + caseId, observation, "待归并为缺陷"].filter(Boolean).join(" · ")),
-    handCards,
-    !structured && !handCards && decision.uncardedFailures.length &&
-      "<存在失败场景，请在此按产品短卡片格式逐项列出独立缺陷 [BUG-01] 及核心证据链接>",
-  ].filter(Boolean);
   const explanations = [
     ...(!manualCondition && roundObj.verdict ? [roundObj.verdict.headline, ...roundObj.verdict.reasons] : []),
     ...(narrative && superseded ? ["> 以下保留原报告说明，以最新判定为准。"] : []),
@@ -853,10 +843,8 @@ export function reportRenderCommand(params: {
     renderStatusBlock(roundObj, decision),
     decisionHeading,
     renderDecision(decision),
-    ...(cards.length ? ["## 2. 待处理问题（产品视角）", ...cards] : []),
-    ...(decision.coreRisks.length ? [
-      "## 3. 核心验证受阻", coreRiskTable(decision).markdownTable,
-    ] : []),
+    problemSection(decision, structuredDefects, handCards),
+    blockerSection(decision),
     "## 数据清理与附件索引",
     [`[执行明细](details-${params.round}.md)`, "[自测清单](charter.md)", cleanupLink].filter(Boolean).join(" · "),
     explanations.length && ["<details>", "<summary>人工说明</summary>", "", ...explanations, "", "</details>"].join("\n"),

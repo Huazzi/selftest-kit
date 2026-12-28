@@ -135,9 +135,14 @@ interface RoundSummary {
   delivery: Delivery;
   recommendation: RoundRecommendation;
   failureCount: number;
-  uncardedFailures: { caseId: string; observation: string }[];
+  uncardedFailures: { caseId: string; assertionIds: string[]; observation: string }[];
   reviewNote?: string;
   defectCount: number;
+  defectSummary: {
+    total: number;
+    complete: boolean;
+    counts: Array<{ level: StructuredDefectItem["severity"]; count: number }>;
+  };
   coreRiskCount: number;
   verifiedScope?: string;
   latestConclusion: string;
@@ -366,6 +371,7 @@ export interface StructuredDefectItem {
   reqs: string[];
   dimensions: string[];
   impact: string;
+  impactKind?: "outcome" | "interaction" | "presentation" | "advice";
   prdBasis: { ref: string; excerpt: string };
   repro: {
     preconditions: string;
@@ -417,7 +423,7 @@ export interface ExportPreviewResponse {
   bugs: {
     fileName: string;
     defectSource: "defects-json" | "report-md-legacy" | "none";
-    allDefects: Array<Pick<StructuredDefectItem, "id" | "title" | "severity" | "side" | "status" | "cases"> & { evidenceCount: number }>;
+    allDefects: Array<Pick<StructuredDefectItem, "id" | "title" | "severity" | "side" | "status" | "cases" | "impactKind"> & { evidenceCount: number }>;
     includedIds: string[];
     evidenceCount: number;
     totalEvidenceInRound: number;
@@ -453,6 +459,13 @@ export interface RunDetailResponse extends RoundSummary {
   addendums: Array<{ fileName: string; content: string }>;
   coverageSource: "case-results-json" | "details-md" | "report-md" | "none";
   coverageRows: CoverageRow[];
+  coreFollowUps: Array<{
+    location: string;
+    behavior: string;
+    reason?: string;
+    next?: string;
+    defectId?: string;
+  }>;
   reqCoverageText?: string;
   coverageCounts: CoverageCounts;
   visualComparisons: VisualComparisonItem[];

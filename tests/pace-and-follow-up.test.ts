@@ -213,8 +213,8 @@ it("separates plan, core and proven REQs and excludes optional scenarios from co
   expect(result).toMatchObject({ ok: true, reqCoverage: {
     total: 3, planned: { percent: 100 }, corePlanned: { percent: 66.7 },
     verified: { percent: 33.3, ids: ["REQ-01"], partialIds: ["REQ-02"] },
-  }, groupedActions: { before: 1, after: 1 } });
-  const preview = result.groupedActions!.markdownTable;
+  }, groupedActions: { before: 0, after: 0, pending: [{ location: "SC-1" }] } });
+  const preview = JSON.stringify(result.groupedActions!.pending);
   expect(preview).toContain("建任务；执行：上传");
   expect(preview).not.toMatch(/SC-2|播放|管理员/);
   for (const invalid of [details.replace("REQ-01", "REQ-03"), details.replace("部分覆盖", "阻塞"), details.replace("proof.txt", "missing.txt")]) {
@@ -596,4 +596,32 @@ it("groups only identical causes AND recovery steps in the read-only preview", (
   expect(preview?.markdownTable).toMatch(/SC-01、SC-02.*账号 1.*学生列表/);
   expect(preview?.markdownTable).toMatch(/SC-03.*账号 1.*学生详情/);
   expect(preview?.markdownTable).toMatch(/SC-04.*账号 2.*学生列表/);
+});
+
+it("Q11–13 separates executable work from identical blockers, including a closed dependency", () => {
+  const p = plannedRound();
+  const edits = { ...p, reqs: "REQ-01", reason: "同一前提", next: "核对清单" };
+  runRecordCaseCommand({ ...edits, checks: ["入口=pass", "标题=pending", "视口=blocked", "字体=blocked", "音频=blocked"] });
+  runRecordCaseCommand({ ...p, forCheck: "@A05", reason: edits.reason, next: "核对播放设备" });
+  const both = runPaceCommand(p);
+  expect(both.decision.businessReason).toBe("本轮未发现产品缺陷，仍有 2 项核心场景验证受阻。");
+  expect(both.decision.blockedRisks.map(r => r.branches.length)).toEqual([2, 1]);
+  expect(both.decision.pendingRisks[0]?.branches.map(g => g.assertionId)).toEqual(["A02"]);
+  runBugCommand({ ...p, id: "BUG-01", title: "音频异常" });
+  runRecordCaseCommand({ ...p, forCheck: "@A05", blockedBy: "BUG-01" });
+  expect(runPaceCommand(p).defectRetests[0]?.blockedBranches).toHaveLength(1);
+  runBugCommand({ ...p, id: "BUG-01", status: "fixed" });
+  const reopened = runPaceCommand(p);
+  expect(reopened.coreGaps).toHaveLength(4);
+  expect(reopened.decision.pendingRisks[1]).toMatchObject({ reason: expect.stringContaining("BUG-01"),
+    branches: [{ status: "blocked", assertionId: "A05" }] });
+  expect(formatRoundWork(reopened)).toMatch(/优先核对.*A05.*BUG-01/);
+  expect(reopened.coreWarning).toMatch(/优先核对 SC-01\/A02、SC-01\/A05。核心受阻 SC-01\/A03、SC-01\/A04/);
+  runRecordCaseCommand({ ...p, checks: ["@A03=pass", "@A04=pass", "@A05=pass"] });
+  const pending = runPaceCommand(p);
+  expect(pending.decision.recommendation).toBe("conditional");
+  expect(pending.decision.businessReason).toContain("核心验证尚未完成");
+  expect(pending.decision.blockedRisks).toEqual([]);
+  runRecordCaseCommand({ ...p, checks: ["@A02=pass"] });
+  expect(runPaceCommand(p).decision.recommendation).toBe("pass");
 });

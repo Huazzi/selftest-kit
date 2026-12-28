@@ -96,9 +96,9 @@ selftest init --blackbox
 
 在配置好 `selftest/` 的目录（双仓库即共同父目录）另开一个干净的 Codex 会话（不带编码历史），贴入需求要点并唤起 `selftest` Skill（可参考 `templates/codex/qa-selftest-prompt.md`）：
 
-1. Codex 自动跑 **阶段 0 预检** + **阶段 1 清单生成**（`dispatch analyze` + `expect check`）→ 产出 `charter.md` 并**暂停在人工闸门 1**。
-2. 你审查清单后回复确认，Codex 执行 **阶段 2–4**（按需执行单测、接口与 DBHub 对账 + 实时 `record add` + 浏览器 UI 自测 + `evidence verify` 递归核查与脱敏）→ 产出简短主报告 `report-R1.md`、执行明细 `details-R1.md` 与 `cleanup-R1.sql` 并**暂停在人工闸门 2**。
-3. 你审报告、挑有价值的预期执行 `selftest expect confirm --id <EXP-id> --by <你的名字>`、确认 `plan.blocked=false` 并核对行数后手工执行 `cleanup-R1.sql` 并运行 `selftest cleanup mark-cleaned --run <runId> --round R1`。
+1. Codex 预检环境，按 PRD 生成 `charter.md`，检查已确认预期，按需在初稿后分析代码影响范围。清单校验通过后**暂停在人工闸门 1**。
+2. 你确认清单版本后，Codex 按计划测试、取证、登记写入并对账，生成主报告 `report-R1.md`、执行明细 `details-R1.md` 与清理脚本 `cleanup-R1.sql`。通过 `evidence verify --require-actions` 后**暂停在人工闸门 2**。
+3. 你审阅报告。采纳预期、清理和外发分别授权。需清理时，先确认 `plan.blocked=false` 并核对行数，再手工执行 `cleanup-R1.sql` 并运行 `selftest cleanup mark-cleaned --run <runId> --round R1`。
 
 > 阶段 0–4 **绝不修改业务仓库代码**；只有阶段 5 经你明确同意，才会把极少数高频核心链路沉淀到 `backend.test_output_dir`（JUnit5）或 `browser.e2e_output_dir`（默认 `./selftest/e2e`）。
 
@@ -112,7 +112,8 @@ selftest init --blackbox
 
 默认从确认清单到核证交付，小需求目标 15 分钟，跨角色或多状态需求目标 30 分钟，尽量不超过 50 分钟。预检、规划、人工确认时间另外报告。目标是计划值，CLI 提示进度，不强杀在途写入。指定全量时仍按指定范围执行。
 
-- 清单保留全部 REQ。场景编号在各组间必须唯一，重号会提示两处行号。主流程和用户点名必测的项目列为核心，缺少样本时保留在核心并说明依赖。必要口径须在闸门 1 澄清或由用户明确缩小范围。状态变化需要受控前后态时按授权新建并登记，查看类断言可复用已核实的样例。旧表仍可读取。
+- 清单保留全部 REQ，场景编号须全表唯一。先问「没测这项是否足以保留提测条件？」主流程、高风险代表路径与用户点名项列为核心。全量时纳入约定范围内所有预期明确的项目。关键前提或所需角色不同且能独立执行时拆场景，复用操作与材料。等价变体可列为条件探索。未定的必要口径须在闸门 1 澄清或由用户明确缩小范围。
+- 按组估算准备、操作、取证和登记时间。缺样本或超预算时保留必要路径，说明依赖或分段。状态变化需要受控前后态时按授权新建并登记，查看类断言可复用已核实的样例。确认后改变必测范围须重新确认。
 - 确认后执行一次 `selftest run log-step --run <id> --round R1 --activity --action start --target-min 30`。`run pace` 只读查看预算和优先验证的核心分支。有效时间达到目标的 50% 时聚焦核心，85% 时转入收尾。实际续测时用 `run resume` 开启独立计时段，段间等待单列。
 - 两个命令默认提示未完成的核心验证和指定复测。已明确受活动缺陷阻断的分支随缺陷复测，同场景的独立缺口仍单列。加 `--all` 查看可选探索、暂缓或待确认项、已有结果、REQ 统计及证据诊断。`--json` 始终保留完整明细。
 - 墙钟时长 `rawElapsedSec` 扣除重叠去重后的 `externalWaitSec`（等待人工/外部支持）得到有效执行时间 `elapsedSec`；`run metrics --from-log` 统计各阶段命令耗时与 `timeline` 日志覆盖。
@@ -121,7 +122,7 @@ selftest init --blackbox
 
 ### 断言对应的需求点
 
-场景清单列计划范围，每条断言只绑定该结果能直接验证的要求。多条断言绑定同一需求或一条断言同时验证多项要求时可以用 `--req`。多个目标与多个需求一起新增或改变绑定时，改用逐条声明。先预览，核对后去掉 `--dry-run` 保存。
+场景清单列计划范围，每条断言只绑定该结果能直接验证的要求。例如缺少日期不影响打卡天数和实播结果。判定前先核对样本能否触发预期条件。多条断言绑定同一需求或一条断言同时验证多项要求时可以用 `--req`。多个目标与多个需求一起新增或改变绑定时，改用逐条声明。下面是已有复合场景的录入示例，新清单中独立的前提可分开安排。先预览，核对后去掉 `--dry-run` 保存。
 
 ```sh
 selftest run case --run "$RUN_ID" --round R1 --id SC-25 \
@@ -168,7 +169,7 @@ selftest run case --run "$RUN_ID" --round R1 --id SC-08 --check '@A02=pass' \
   --evidence 'after=one.png' --evidence '落库=readback.json'
 ```
 
-每条显式引用都要可读、非空且属于本轮。另一份有效材料不能抵消坏引用，跨轮或通过符号链接越界也会被拒绝。同一文件不能充当前后两份材料。多份页面本身不能证明先后、角色或分页完整。前置未满足时记 `blocked`，核查已绑定的前置材料，尚未发生的目标动作免交材料。解除阻塞后再绑定实际验证证据。
+每条显式引用都要可读、非空且属于本轮。另一份有效材料不能抵消坏引用，跨轮或通过符号链接越界也会被拒绝。同一文件不能充当前后两份材料。多份页面本身不能证明先后、角色或分页完整。必要前提确实受阻时记 `blocked`，核查已绑定的前置材料，尚未发生的目标动作免交材料。解除阻塞后再绑定实际验证证据。
 
 每个 `--require-evidence` 设置一条断言的完整要求，逗号表示同时满足。用 `--rename-check '@A01=新的表述'` 润色，语义改变时另建断言。同次命令的全部 `--evidence` 只绑定到显式列出的 `--check`。材料不同时分开录入，补证时带齐这条断言的当前材料，旧文件保留在场景索引。改判为通过或失败也要明确提供证据。旧断言无编号时保留场景证据并标注“未精确绑定”。
 
@@ -185,36 +186,65 @@ selftest run case --run "$RUN_ID" --round R1 --id SC-09 \
 
 `run case` 的 `item` 保留原始录入，保存后的 `effectiveStatus` 展示核查结果。通过 `run pace`、`run resume` 或 `evidence verify` 的 `--json` 查看 `assertionCoverage`。其中 `observations` 记录逐项观察，`supplements` 列出缺失或失效的材料，`reviews` 列出契约、字段或请求归属疑点。缺正文时先按请求编号找原始证据，禁止自动重放写操作。
 
-### 断言级阻塞归因
+### 核心验证受阻与续测
 
-同一场景共用前置时只填一次 `--reason` 和 `--next`，写清实际原因与解除条件。`--owner` 和 `--done` 可选，默认不指派。独立分支用 `--for-check @A02` 指定已有断言。下面两次录入分别说明已有缺陷阻断详情，以及另一分支缺少账号。
+必要前提确实受阻用 `blocked`，预算内未做、操作未完成、尚未取得可听结果用 `pending`。一旦确认实测违反明确要求就记失败。同场景共因只填一次 `--reason` 和 `--next`，`--owner` 和 `--done` 可选。用 `--for-check` 给已有断言单独归因。下例中已有缺陷阻断详情，另一分支缺账号，第三项尚未执行。
 
 ```sh
 selftest run case --run "$RUN_ID" --round R1 --id SC-07 \
   --check '@A02=blocked' --for-check @A02 --blocked-by BUG-01
 selftest run case --run "$RUN_ID" --round R1 --id SC-07 \
   --check '@A03=blocked' --for-check @A03 --reason '缺教师账号' --next '补齐账号后核对筛选'
+selftest run case --run "$RUN_ID" --round R1 --id SC-07 \
+  --check '@A04=pending' --for-check @A04 --reason '已到收尾时间' --next '下一段验证学生列表翻页'
 ```
 
-同一命令只用一种归因，后续可替换。指定 `--for-check` 时至多附带一个匹配的 `--check`，普通批量录入不受影响。仅在确认因果关系后，才将 `blocked` 断言关联到本轮活动缺陷。受阻的核心分支并入缺陷卡的复测范围，仍计入核心缺口。缺陷关闭或关联失效后，未复测的核心分支重新单列。
+指定 `--for-check` 时至多附带一个匹配的 `--check`。仅在因果已确认时给 `blocked` 断言指定本轮活动缺陷。`--blocked-by` 与独立原因、下一步互斥，可分次替换。
 
-主报告「3. 核心验证受阻」列出关联用例、未验证行为、原因和下一步。原因与解除条件都一致时合并展示，保留所有受影响的用例。没有独立核心风险时省略整节。
+- A02 随 BUG-01 复测，卡片列出受影响分支。卡片关闭或关联失效后，未复测项带原缺陷号回到可续测队列。
+- A03 进入主报告「核心验证受阻」。只合并原因和解除方式均非空且相同的客观受阻项，保留关联用例、未验证行为、原因和下一步。表为空时省略整节。
+- A04 仅在执行明细和测试工具中跟进。明细「1.2 核心验证跟进」按原编号列出必要缺口，随卡项链接回问题区。
+
+用 `run pace --json` 核对全部 `coreGaps`。其中独立缺口 `decision.coreRisks` 包含客观受阻 `blockedRisks` 和待续测 `pendingRisks`，其余随 `activeDefects[].blockedBranches` 复测。三类都影响核心是否验证完成。预览 `evidence verify --group-actions --json` 时，`groupedActions.before` 和 `after` 分别是合并前的受阻分支数及合并后的表格行数，`pending` 逐条列出独立待续测分支。
 
 ### 研发先看什么
 
-主报告、工作台和测试 Agent 回复先给提测建议和一句业务依据，再列活动缺陷、独立的核心风险与解除条件。已验证范围最多举三个有证据的核心行为，部分完成的场景只举通过的具体分支。没有可靠通过记录时省略整句。工作台可点击缺陷数或风险数跳到对应位置。
+主报告保留提测建议、一句判定依据和已验证范围。工作台、群简报、HTML 及测试 Agent 回复沿用同一轮的 `decision.businessReason`。具体缺陷和复现入口放在问题区。摘要不点名某个 BUG，也不附加续测数字或提示。已验证范围最多举三个有证据的核心行为，缺少可靠通过记录时省略。
+
+| 提测建议 | 判定依据示例 |
+| --- | --- |
+| 不建议提测 | 本轮发现 5 个待修复缺陷，其中 P2 3 个、P3 2 个。 |
+| 有条件提测 | 本轮未发现产品缺陷，仍有 2 项核心场景验证受阻。 |
+| 建议提测 | 本轮核心场景均已验证，未发现产品缺陷。 |
+
+受阻数量取合并后的受阻表行数，工作台 `coreRiskCount` 和导出 `pendingCount` 同此口径。仅有必要验证未完成时可写「本轮未发现产品缺陷，核心验证尚未完成。」已修复并复测通过、缺卡或人工条件等情形沿用[实际判定依据](dev-plan/p1b-7-test-quality.md#12-三档判定依据)。
 
 完整 REQ 追溯、六态统计、断言核查、数据库账本和历史缺陷放在执行明细。命令行默认突出结论和需修正的位置，可用 `--json` 查看完整数据。实际清理风险在内部首屏提示。脚本尚未生成时，不单凭这一点告警。
 
+### 缺陷归并与业务影响
+
+每个独立问题用一张卡。用 `run bug --cases` 关联实际失败场景，`--reqs` 只列受影响的需求。逐条对照失败断言，两边都填了需求时须有交集。相同场景和需求下仍须人工核对是否共因。按 PRD 分别核对业务规则和展示要求，修复验收只写有明确依据的内容。写清用户遇到的后果和已验证的绕行方式。
+
+`--impact-kind` 可选。下面给本轮已有卡片补充业务影响分类。
+
+```sh
+selftest run bug --run "$RUN_ID" --round R1 --id BUG-02 --impact-kind outcome \
+  --impact '首次点击拼写直接进入空小结，再次点击才能开始练习' --json
+```
+
+- `outcome` 表示业务结果、数据或权限错误，`interaction` 表示有替代路径的交互差异，`presentation` 表示违反明确展示要求，`advice` 仅用于没有违反明确预期的独立建议。未传时保留已有分类，新卡可留空。使用 `--file` 时按完整对象替换，在文件内填写 `impactKind`。未知值会被拒绝。
+- 活动状态含 `open`、`reopened`、`not_retested`。按编号汇总活动 P0/P1 和关联明确失败的产品缺陷，只列非零严重度。含待复测卡时用「待处理缺陷」。独立体验建议不计入，也不能代替失败卡。分类有冲突或有失败缺卡时先核对，不能按失败数推算总数。即使误标为 `advice`，P0/P1 仍阻断提测。
+- 先列活动产品缺陷，再列其他需跟踪问题。组内按 P0 至 P3 排，同级依次列业务结果、交互、未标注、展示、体验建议，其余保留登记顺序。排序不改编号和原文件。全轮汇总在筛选和截断前生成。
+
 ### 提测建议与报告核证
 
-[提测判定规则](dev-plan/p1b-6-result-simplification.md)按轮次生效。场景、断言或需求失败以及活动 P0/P1 都会阻止放行。探索中违反明确预期的行为即使定为 P2/P3，也要记失败。单独登记的 P2/P3 体验建议不自动降级。没有可核实的核心实测时，不给出正向建议。已有核心实测、没有阻断，但仍有必要行为未验证时，给出「有条件提测」并说明风险和解除条件。
+[提测判定规则](dev-plan/p1b-7-test-quality.md#1-五项决策)按轮次生效。场景、断言或需求失败以及活动 P0/P1 都会阻止放行。探索中违反明确预期的行为即使定为 P2/P3，也要记失败。独立的 P2/P3 体验建议不降低提测建议。没有可核实的核心实测时，不给出正向建议。已有核心实测、没有阻断，但仍有必要行为未验证或人工条件时，给出「有条件提测」。
 
 1. 用 `run case`、`run bug` 记录事实，按需用 `run verdict` 记录初次人工建议。已有更正时，后续改判继续用 `run amend`，记录内部判断依据及剩余风险。最新更正优先，不能抹去失败事实。
 2. 报告按内容生成章节。更正或正文待刷新时才显示状态，手写说明按[阶段 4 示例](skills/selftest/stages/04-report.md)成对追加到对应文件，未填写时不生成空区块。先用 `selftest report render --run <id> --round R1 --json` 预览主报告和明细，确认没有遗漏手工内容后追加 `--write --force` 刷新。仅改时间用 `--timing-only --write`。保留 CLI 生成的页尾版本与计时标记。已签收的存档无需为排版而刷新，正文变化后需重新核证和审阅。
-3. 外发前执行 `selftest evidence verify --run <id> --round R1 --require-actions --json`。查看 `ok` 判断核证是否通过，查看 `decision.headline` 和 `decision.businessReason` 判断是否提测，`decision.reason` 留作内部追溯。核证通过的报告可以明确写着“不建议提测”。冲突详见 `gates.report.issues`。更正后重新导出，已保存的外发文件不会自动同步。
+3. 提交审阅前执行 `selftest evidence verify --run <id> --round R1 --require-actions --json`。查看 `ok` 判断核证是否通过，查看 `decision.headline` 和 `decision.businessReason` 判断是否提测，`decision.reason` 留作内部追溯。核证通过的报告可以明确写着“不建议提测”。冲突详见 `gates.report.issues`。更正后重新导出，已保存的外发文件不会自动同步。
 
-`--require-actions` 只对尚未说明的必要风险追问原因和解除条件。可选探索未做、非核心场景部分覆盖或共享 REQ 尚未完整验证，单独出现时均不要求补测动作。仍须检查核心行缺失、重复或无效、失败缺卡、报告与判定不符、证据失效和敏感信息泄漏。
+`--require-actions` 检查全部独立核心缺口的原因和下一步，包括留在明细的待续测项。对照完整摘要、活动卡片的内容与顺序、受阻表及明细跟进项，并检查缺失或冲突的核心记录、失败缺卡、证据失效和敏感信息泄漏。仅未做可选探索、非核心场景部分覆盖或共享 REQ 尚未完整验证，不要求补测动作。
 
 ### 两道人工审核与交付版本
 
@@ -227,13 +257,13 @@ selftest run review --run <id> --round R1 --gate charter --revision <charter.rev
 selftest run review --run <id> --round R1 --gate report --revision <revision> --by "<审核人>" --note "<审阅意见>"
 ```
 
-只有默认主报告的 `evidence verify --require-actions` 写入 `strict-v2` 核证记录。普通检查、指定 `--report` 或用 `--group-actions` 预览合并后的核心风险均只读。核心全部受阻、尚无实测时，即使原因齐全也只保留草稿。已有核心实测且核证通过时，仍有核心缺口或缺少有效清单确认的报告为受限版。若核心已全部验证且证据完整，发现明确失败也可交付正式版，提测建议仍为「不建议提测」。
+只有默认主报告的 `evidence verify --require-actions` 写入 `strict-v3` 核证记录。普通检查、指定 `--report` 或加 `--group-actions` 预览受阻合并与待续测分支均只读。核心全部受阻、尚无实测时，即使原因齐全也只保留草稿。已有核心实测且核证通过时，仍有核心缺口或缺少有效清单确认的报告为受限版。若核心已全部验证且证据完整，发现明确失败也可交付正式版，提测建议仍为「不建议提测」。
 
-旧策略签收不能沿用。清单变化需重新确认，用例、缺陷、更正、所引证据或正文变化后需重新核证和审阅。单独刷新生成的计时块不会使审核过期。
+主报告页尾保留一个 `delivery:v3` 标识。旧策略签收仅供查阅，不必批量刷新。重新交付时核对清单，范围未变且确认有效可沿用，按新版刷新两份报告、严格核证并重新审阅。更改归属、缺陷分类、验收点、材料或正文均需重新核证和审阅。同版同结果重复核证或仅刷新生成的计时块可保留有效审阅。
 
-审阅后用最新的完整 `revision` 执行 `export overview` 或 `export bugs` 的 `--revision` 校验。检测到版本变化会中止导出。未审阅、过期和缺少核证记录的材料均标明「仅供预览」。[状态含义和兼容范围](dev-plan/p1b-5-delivery.md)
+审阅本身会更新版本。获准外发后重新预览，用最新完整 `revision` 执行 `export overview` 或 `export bugs` 的 `--revision` 校验。检测到版本变化会中止导出。未审阅、过期和缺少核证记录的材料均标明「仅供预览」。[交付与旧版处理](dev-plan/p1b-7-test-quality.md#72-核证历史与版本)
 
-产品 HTML 和群简报只取业务字段和版本标识。群简报及 `--images none` 无图版均不嵌入截图。缺陷 ZIP 默认选活动卡，按所选缺陷收录复现步骤、验收点及必要材料。多张卡共用同一场景时，显式绑定各自的附件。预览与下载执行相同过滤，不转发内部备注、审核身份、清理信息或工具诊断。外发前仍需人工复核截图。
+产品 HTML 和群简报只取业务字段和版本标识。简报按统一顺序保留前五张卡，另保留有下游复测要求的卡，按编号去重。群简报及 `--images none` 无图版均不嵌入截图。缺陷 ZIP 默认选活动卡，显式指定子集时保持顺序，仅收所选缺陷和必要材料。多张卡共用同一场景时，显式绑定各自的附件。预览与下载执行相同过滤，不转发测试侧续测清单、内部备注、审核身份、清理信息或工具诊断。外发前仍需人工复核截图。
 
 ### 首测耗时构成（P0，可选）
 
@@ -327,11 +357,12 @@ selftest exec --run <runId> --round R1 --role admin -- agent-browser snapshot -i
 selftest exec --run <runId> --round R1 --role admin -- agent-browser discover
 selftest api request --run <runId> --round R1 --role admin --path /orders --pick data.items --where status=paid --max-items 3 --json
 selftest api batch --run <runId> --round R1 --role admin --file fixtures.json --json
-selftest evidence verify --run <runId> --round R1 --require-actions [--group-actions]
+selftest evidence verify --run <runId> --round R1 --group-actions --json  # 只读预览受阻合并与续测分支
+selftest evidence verify --run <runId> --round R1 --require-actions --json  # 交付前严格核证
 selftest exec --run <runId> --round R3 --phase exec --driver ego-browser -- ego-browser nodejs -e '...'
 selftest run log-step --run <runId> --round R2 --phase exec --driver playwright-mcp --action "click submit" --ok true --duration-ms 420
 selftest run metrics --run <runId> --round R1 --from-log --auth-failures 0 --notes "stable"
-selftest run amend --run <runId> --round R1 --conclusion "可提测" --resolve ENV-01 --note "对齐 settings-cx.xml 补跑单测全绿" --ref report-R1-unit-addendum.md
+selftest run amend --run <runId> --round R1 --conclusion "建议提测" --resolve ENV-01 --note "环境恢复后核心路径均已验证" --ref report-R1-recheck-addendum.md
 selftest run compare --run <runId> --rounds R1,R2,R3
 selftest record add --run <runId> --round R1 --table orders --record-id 10086 --case TC-01 --created-by "api:POST /orders"
 selftest record unregistered --run <runId> --round R1 --table audit_logs --case TC-01 --created-by "api:POST /orders" --reason "no pk returned"

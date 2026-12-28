@@ -1,4 +1,5 @@
-import { reviewCore, type CoreGap } from "./core-coverage.js";
+import { branchLabel, reviewCore, type CoreGap } from "./core-coverage.js";
+import { summarizeDefects } from "./defect-summary.js";
 import { isActiveDefect, type StoredDefect } from "./defect-store.js";
 import { hasGeneratedDecision } from "./report-format.js";
 import type { RoundVerdict, RunRound } from "./schemas.js";
@@ -23,11 +24,30 @@ export interface RoundDecision {
   reason: string;
   failureCount: number;
   failedCaseIds: string[];
-  uncardedFailures: { caseId: string; observation: string }[];
+  uncardedFailures: { caseId: string; observation: string; assertionIds: string[] }[];
+  defectSummary: ReturnType<typeof summarizeDefects>["defectSummary"];
   reviewNote?: string;
   conflict?: string;
   coreRisks: CoreRisk[];
+  pendingRisks: CoreRisk[];
+  blockedRisks: CoreRisk[];
   activeDefects: ActiveDefect[];
+}
+
+export function orderedDefects(decision: RoundDecision, defects: StoredDefect[]) {
+  const byId = new Map(defects.map(d => [d.id, d]));
+  return [...decision.activeDefects.map(d => byId.get(d.id)!), ...defects.filter(d => !isActiveDefect(d))];
+}
+
+export function coreFollowUps(decision: RoundDecision) {
+  return [
+    ...[...decision.pendingRisks, ...decision.blockedRisks].flatMap(risk => risk.branches.map(g => ({
+      location: branchLabel(g), behavior: g.behavior, reason: risk.reason, next: risk.next, defectId: undefined,
+    }))),
+    ...decision.activeDefects.flatMap(d => d.blockedBranches.map(g => ({
+      location: branchLabel(g), behavior: g.behavior, reason: "受 " + d.id + " 影响", next: "随 " + d.id + " 复测", defectId: d.id,
+    }))),
+  ];
 }
 
 export function blockedRetestNote(defect: ActiveDefect): string | undefined {
@@ -38,14 +58,14 @@ export function blockedRetestNote(defect: ActiveDefect): string | undefined {
 
 export function coreRiskTable(decision: RoundDecision) {
   const headers = ["关联用例", "未验证行为", "原因", "下一步"];
-  const rows = decision.coreRisks.map(({ branches, reason, next }) => [
+  const rows = decision.blockedRisks.map(({ branches, reason, next }) => [
     [...new Set(branches.map(b => b.caseId))].join("、"),
     [...new Set(branches.map(b => b.behavior))].join("、"),
     reason || "—", next || "—",
   ].map(cell => cell.replace(/\r?\n/g, " ").trim()));
   const markdownTable = [headers, headers.map(() => "---"), ...rows].map(cells =>
     "| " + cells.map(s => s.replace(/\|/g, "\\|")).join(" | ") + " |").join("\n");
-  return { before: decision.coreRisks.reduce((n, item) => n + item.branches.length, 0),
+  return { before: decision.blockedRisks.reduce((n, item) => n + item.branches.length, 0),
     after: rows.length, table: { headers, rows }, markdownTable };
 }
 
@@ -104,6 +124,7 @@ function summarizeRisks(gaps: CoreGap[], active: StoredDefect[]) {
     cards.set(id, { id, title, severity, blockedBranches: [] });
   }
   const coreRisks: CoreRisk[] = [];
+  const blockedRisks: CoreRisk[] = [], pendingRisks: CoreRisk[] = [];
   const shared = new Map<string, CoreRisk>();
   const normalize = (v?: string) => v?.trim().replace(/。+$/, "").trim();
   for (const gap of gaps) {
@@ -115,34 +136,26 @@ function summarizeRisks(gaps: CoreGap[], active: StoredDefect[]) {
     const reason = gap.blockedBy ? `原受 ${gap.blockedBy} 阻塞，尚未复测` : gap.reason;
     const next = gap.blockedBy ? `复测${gap.behavior}` : gap.next;
     const cause = normalize(reason), condition = normalize(next);
-    const key = cause && condition ? JSON.stringify([cause, condition]) : undefined;
+    const blocked = gap.status === "blocked" && !gap.blockedBy;
+    const key = cause && condition ? JSON.stringify([blocked, cause, condition]) : undefined;
     const group = key && shared.get(key);
     if (group) group.branches.push(gap);
     else {
       const risk = { reason, next, branches: [gap] };
       coreRisks.push(risk);
+      (blocked ? blockedRisks : pendingRisks).push(risk);
       if (key) shared.set(key, risk);
     }
   }
-  return { coreRisks, activeDefects: [...cards.values()] };
+  return { coreRisks, blockedRisks, pendingRisks, activeDefects: [...cards.values()] };
 }
 
 /** Pure projection. Only an amendment can supersede the original manual verdict. */
 export function decideRound({ round, review }: DecisionInput): RoundDecision {
   const { matrix, coreCoverage: core, reqCoverage, evidencedCount, defects, reportMarkdown, defectConflict } = review;
-  const failed = matrix.rows.filter(row => row.normalizedStatus === "fail" || row.unverifiedFailure ||
-    row.failedReqs?.length || row.checks?.some(check => check.status === "fail"));
-  const failedCaseIds = failed.map(row => row.caseId.split(/\s+/)[0]!);
-  const active = defects.filter(isActiveDefect);
-  const uncardedFailures = failed.flatMap((row, index) => {
-    const caseId = failedCaseIds[index]!;
-    if (active.some(d => d.id !== "ISSUE" && (!d.cases.length || d.cases.includes(caseId)))) return [];
-    const check = row.checks?.find(c => c.status === "fail" || c.recordedStatus === "fail");
-    const observation = (check?.text || row.summary || "").replace(/\s+/g, " ").trim().slice(0, 80);
-    return [{ caseId, observation }];
-  });
+  const { active, high, failedCaseIds, uncardedFailures, blockingReason, finding, defectSummary } = summarizeDefects(review);
+  const failed = [...new Set(review.failures.map(f => f.row))];
   const summary = summarizeRisks(review.coreGaps, active);
-  const high = active.filter(d => d.severity === "P0" || d.severity === "P1");
   const amendment = round.amendments.at(-1);
   const legacy = matrix.source !== "case-results-json" && !amendment && !round.verdict;
   const manual = amendment ? parseRecommendation(amendment.conclusion)
@@ -153,24 +166,14 @@ export function decideRound({ round, review }: DecisionInput): RoundDecision {
   function businessReason(recommendation: Recommendation) {
     if (recommendation === "pending") return "尚无足够的核心实测结果";
     if (recommendation === "review") return "测试结论需要复核";
-    if (recommendation === "pass") return "本轮核心场景已验证，未发现阻断性问题";
+    if (recommendation === "pass") return "本轮核心场景均已验证" + (finding ? "，" + finding : "") + "。";
     if (recommendation === "conditional") {
-      const risks = summary.coreRisks.length;
-      const folded = summary.activeDefects.filter(d => d.blockedBranches.length);
-      return [
-        risks && `${risks} 项核心验证受阻`,
-        folded.length && `有必要分支需随 ${folded.map(d => d.id).join("、")} 复测`,
-      ].filter(Boolean).join("，") || "提测前需确认本轮约定的附加条件";
+      if (!review.coreGaps.length) return "提测前需确认本轮约定的附加条件。";
+      const count = summary.blockedRisks.length;
+      const condition = count ? "仍有 " + count + " 项核心场景验证受阻。" : "核心验证尚未完成。";
+      return "本轮" + (finding ? finding + "，" : "") + condition;
     }
-    const lead = high.find(d => d.severity === "P0") ?? high[0] ??
-      active.find(d => failed.length && (!d.cases.length || d.cases.some(id => failedCaseIds.includes(id))));
-    if (lead) {
-      const impact = review.defectSource === "defects-json" ? (lead.impact || lead.title).trim() : "";
-      const label = `${lead.severity} 缺陷${lead.id ? " " + lead.id : ""}`;
-      return impact && impact.length <= 60 && !/[\r\n]/.test(impact)
-        ? `${label}，${impact.replace(/。$/, "")}` : `${label} 影响本轮验收`;
-    }
-    return failed.length ? `${failed.length} 项场景实测失败，待归并为缺陷` : "本轮评审决定暂缓提测";
+    return blockingReason ?? "本轮评审决定暂缓提测。";
   }
   const result = (recommendation: Recommendation, reason: string, conflict?: string,
     headline = labels[recommendation]): RoundDecision => ({
@@ -178,7 +181,7 @@ export function decideRound({ round, review }: DecisionInput): RoundDecision {
     // Only internal surfaces display the actual condition from a stricter manual decision.
     reviewNote: !conflict && recommendation === manual && (manual === "conditional" ||
       (manual === "block" && !failed.length && !high.length)) ? amendment?.note ?? round.verdict?.headline : undefined,
-    failureCount: failed.length, failedCaseIds, uncardedFailures, ...summary, ...(conflict ? { conflict } : {}),
+    failureCount: failedCaseIds.length, failedCaseIds, uncardedFailures, defectSummary, ...summary, ...(conflict ? { conflict } : {}),
     reason: [conflict, reason, conflict ? amendment && `更正记录「${amendment.conclusion}」的理由为${explanation}` : explanation]
       .filter(Boolean).join("。"),
   });
@@ -195,6 +198,7 @@ export function decideRound({ round, review }: DecisionInput): RoundDecision {
     const inconsistent = failed.filter(row => row.normalizedStatus === "pass" || row.unverifiedFailure);
     const conflicts = [
       unknown,
+      defectConflict,
       inconsistent.length && `${inconsistent.map(r => r.caseId).join("、")} 的失败记录与场景结论或证据冲突，请复核`,
       (manual === "pass" || manual === "conditional") && "人工建议与失败或高优先级缺陷冲突，请复核",
     ].filter(Boolean);

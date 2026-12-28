@@ -142,7 +142,8 @@ describe("Batches 1-4: reliability fixes, assertion-driven coverage, act/API pri
     expect(rendered.reportMarkdown).toContain("SC-02");
     expect(rendered.reportMarkdown).toContain("SC-15");
     expect(rendered.reportMarkdown).toContain("不建议提测");
-    const risks = rendered.reportMarkdown.split("## 3. 核心验证受阻")[1]!.split("## 数据清理与附件索引")[0]!;
+    expect(rendered.reportMarkdown).not.toMatch(/核心验证受阻|SC-06|SC-10/);
+    const risks = rendered.detailsMarkdown.split("### 1.2 核心验证跟进")[1]!.split("## 4. 数据明细")[0]!;
     expect(risks).toContain("SC-06");
     expect(risks).toContain("SC-10");
     expect(risks).not.toMatch(/SC-02|SC-15/);
@@ -160,6 +161,7 @@ describe("Batches 1-4: reliability fixes, assertion-driven coverage, act/API pri
     expect(rawVerify.gates.report.ok).toBe(false);
     expect(rawVerify.gates.report.placeholders).toBeGreaterThan(0);
     expect(rawVerify.gates.report.missingDefectCards).toBe(true);
+    expect(rawVerify.gates.assertions.issues.join()).toMatch(/矩阵缺少核心用例.*SC-06.*SC-10/);
     // Binary PNG screenshots must be explicitly counted as skippedBinaryFiles (2 PNGs)
     expect(rawVerify.gates.sanitize.skippedBinaryFiles).toBe(2);
 

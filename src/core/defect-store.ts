@@ -7,6 +7,7 @@ import { CliError } from "../utils/output.js";
 
 export const DEFECT_SEVERITIES = ["P0", "P1", "P2", "P3"] as const;
 export type DefectSeverity = (typeof DEFECT_SEVERITIES)[number];
+export const ImpactKindSchema = z.enum(["outcome", "interaction", "presentation", "advice"]);
 
 export const DEFECT_STATUSES = [
   "open",
@@ -71,6 +72,7 @@ export const StoredDefectSchema = z.object({
   reqs: z.array(z.string().min(1)).default([]),
   dimensions: z.array(z.string().min(1)).default([]),
   impact: z.string().default(""),
+  impactKind: ImpactKindSchema.optional(),
   prdBasis: DefectPrdBasisSchema.default({ ref: "", excerpt: "" }),
   repro: DefectReproSchema.default({
     preconditions: "",
@@ -262,11 +264,11 @@ export function renderDefectBrief(d: StoredDefect): string {
   const evidence = d.evidence.slice(0, 2).map(e => `[${e.label}](${e.path})`);
   return [
     `### [${d.id}] ${d.title}`,
-    `- **${d.severity} · ${statusLabelZh(d.status)}**${d.impact ? "　" + d.impact : ""}`,
+    `- **${d.severity} · ${d.impactKind === "advice" ? "体验建议" : statusLabelZh(d.status)}**${d.impact ? "　" + d.impact : ""}`,
     steps.length && `- **最小复现**　${steps.join(" → ")}`,
     d.actual && `- **实际**　${d.actual}`,
     d.expected && `- **预期**　${d.expected}`,
-    d.acceptance.length && `- **修复验收**　${d.acceptance.join("；")}`,
+    d.acceptance.length && `- **${d.impactKind === "advice" ? "采纳后验证" : "修复验收"}**　${d.acceptance.join("；")}`,
     evidence.length && `- **核心证据**　${evidence.join("、")}`,
   ].filter(Boolean).join("\n");
 }
@@ -279,7 +281,7 @@ export function renderDefectsForReport(defects: StoredDefect[]): string {
     .map((d) => {
       const lines: string[] = [
         `### [${d.id}] ${d.title}`,
-        `- **严重度 / 状态**：${severityLabelZh(d.severity)} ｜ ${statusLabelZh(d.status)}${d.side !== "unknown" ? ` ｜ 归属：${sideLabelZh(d.side)}` : ""}`,
+        `- **严重度 / 状态**：${severityLabelZh(d.severity)} ｜ ${d.impactKind === "advice" && isActiveDefect(d) ? "体验建议" : statusLabelZh(d.status)}${d.side !== "unknown" ? ` ｜ 归属：${sideLabelZh(d.side)}` : ""}`,
       ];
       if (d.reqs.length > 0 || d.cases.length > 0 || d.dimensions.length > 0) {
         const metaParts = [
@@ -316,7 +318,7 @@ export function renderDefectsForReport(defects: StoredDefect[]): string {
         );
       }
       if (d.acceptance.length > 0) {
-        lines.push(`- **修复验收**：${d.acceptance.join("；")}`);
+        lines.push(`- **${d.impactKind === "advice" ? "采纳后验证" : "修复验收"}**：${d.acceptance.join("；")}`);
       }
       if (d.codeHints.inspected && (d.codeHints.summary || d.codeHints.files.length > 0)) {
         const filesStr =
@@ -519,6 +521,26 @@ function parseLegacyCardToDefect(card: ParsedDefectCard): StoredDefect {
   };
 }
 
+// A damaged ledger cannot let a later, less severe duplicate suppress an active blocker.
+// Use the same representative for every projection, and require reconciliation before delivery.
+function uniqueDefects(defects: StoredDefect[]) {
+  const byId = new Map<string, StoredDefect>();
+  const duplicates = new Set<string>();
+  for (const defect of defects) {
+    const key = defect.id.trim().toUpperCase();
+    const old = byId.get(key);
+    if (old) {
+      duplicates.add(key);
+      if (!isActiveDefect(defect) || (isActiveDefect(old) && old.severity <= defect.severity)) continue;
+    }
+    byId.set(key, defect);
+  }
+  return {
+    defects: [...byId.values()],
+    ...(duplicates.size ? { conflict: "缺陷编号 " + [...duplicates].join("、") + " 重复，请核对原始记录" } : {}),
+  };
+}
+
 /**
  * 2-tier defect resolution:
  * 1) `defects-R<n>.json` (structured source of truth)
@@ -539,7 +561,7 @@ export function resolveRoundDefects(params: {
   }
   // An explicitly empty ledger supersedes the cards in a previous render.
   if (structured) {
-    return { source: "defects-json", defects: structured.defects };
+    return { source: "defects-json", ...uniqueDefects(structured.defects) };
   }
 
   const reportMd =
@@ -564,6 +586,6 @@ export function resolveRoundDefects(params: {
 
   return {
     source: "report-md-legacy",
-    defects: parsed.defects.map(parseLegacyCardToDefect),
+    ...uniqueDefects(parsed.defects.map(parseLegacyCardToDefect)),
   };
 }

@@ -498,7 +498,7 @@ function attachFollowUps(rows: CoverageMatrixRow[], markdown: string) {
 
 /**
  * 3-tier coverage resolution:
- * 1) `case-results-R<n>.json` (an older report may contain additional legacy rows)
+ * 1) `case-results-R<n>.json` when present, including an empty ledger
  * 2) `details-R<n>.md` (`## 1. 完整覆盖矩阵`)
  * 3) `report-R<n>.md` (`## 1. 覆盖矩阵`, legacy fallback)
  */
@@ -516,44 +516,36 @@ export function resolveCoverageMatrix(params: {
     params.runDir,
     params.roundName,
   );
-  const fromDetails = parseCoverageMatrixFromMarkdown(
-    params.detailsMarkdown,
-    params.roundName,
-  );
-  const fromReport = parseCoverageMatrixFromMarkdown(
-    params.reportMarkdown,
-    params.roundName,
-  );
-
   function result(source: "case-results-json" | "details-md" | "report-md", rows: CoverageMatrixRow[]) {
     if (source !== "case-results-json") attachFollowUps(rows, params.reportMarkdown ?? "");
     return { source, rows, counts: computeCoverageCounts(rows) };
   }
 
-  // Tier 1: case-results-R<n>.json
-  if (fromJson && fromJson.length > 0) {
-    // A longer legacy table may supply extra gate rows, never override a newer result.
-    const jsonHasSummary = fromJson.some((r) => r.summary.length > 0);
-    if (jsonHasSummary || fromDetails.length > 0 || fromReport.length <= fromJson.length) {
-      return result("case-results-json", fromJson);
+  // Some single-file legacy reports kept extra gate rows beside an unstarted placeholder.
+  // As soon as the ledger has an observation or an assertion, only that ledger is authoritative.
+  if (fromJson?.length && !params.detailsMarkdown && params.reportMarkdown && !hasGeneratedDecision(params.reportMarkdown)
+      && fromJson.every(row => row.normalizedStatus === "untested" && !row.checks && !row.summary && !row.followUp &&
+        !row.verifiedReqs?.length && !row.failedReqs?.length && !row.partialReqs?.length && !row.evidenceLinks.length)) {
+    const legacy = parseCoverageMatrixFromMarkdown(params.reportMarkdown, params.roundName);
+    if (legacy.length > fromJson.length) {
+      const ids = new Set(fromJson.map(row => row.caseId.split(/\s+/)[0]));
+      return result("case-results-json", [...fromJson, ...legacy.filter(row => !ids.has(row.caseId.split(/\s+/)[0]))]);
     }
-    const ids = new Set(fromJson.map(row => row.caseId.split(/\s+/)[0]));
-    return result("case-results-json", [
-      ...fromJson, ...fromReport.filter(row => !ids.has(row.caseId.split(/\s+/)[0])),
-    ]);
   }
 
-  // An empty or unreadable ledger cannot inherit a passing snapshot from a previous render.
-  if (existsSync(join(params.runDir, `case-results-${params.roundName}.json`))) {
-    return result("case-results-json", []);
+  // An empty, partial or unreadable ledger cannot inherit a previous passing snapshot.
+  if (fromJson || existsSync(join(params.runDir, `case-results-${params.roundName}.json`))) {
+    return result("case-results-json", fromJson ?? []);
   }
 
   // Tier 2: details-R<n>.md
+  const fromDetails = parseCoverageMatrixFromMarkdown(params.detailsMarkdown, params.roundName);
   if (fromDetails.length > 0) {
     return result("details-md", fromDetails);
   }
 
   // Tier 3: report-R<n>.md (legacy)
+  const fromReport = parseCoverageMatrixFromMarkdown(params.reportMarkdown, params.roundName);
   if (fromReport.length > 0) {
     return result("report-md", fromReport);
   }

@@ -294,7 +294,7 @@ args = ["-y", "@playwright/mcp@latest", "--headless"]
     expect(mdFiles.length).toBeGreaterThanOrEqual(8);
     const report = readFileSync(join(installedDir, "templates", "report.md.tmpl"), "utf8");
     expect(report).not.toMatch(/selftest:(?:status|decision|narrative)/);
-    expect(report.trimEnd().endsWith("<!-- selftest:delivery:v2 -->")).toBe(true);
+    expect(report.trimEnd().endsWith("<!-- selftest:delivery:v3 -->")).toBe(true);
     expect(existsSync(join(installedDir, "templates", "details.md.tmpl"))).toBe(
       true,
     );

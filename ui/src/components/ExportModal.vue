@@ -56,10 +56,6 @@
                 <strong>{{ preview.overview.verdictHeadline }}</strong>
                 {{ preview.overview.verdictReason }}
               </div>
-              <div v-if="preview.overview.defectCount || preview.overview.coreRiskCount">
-                <span v-if="preview.overview.defectCount">{{ preview.overview.defectCount }} 个独立缺陷。</span>
-                <span v-if="preview.overview.coreRiskCount">{{ preview.overview.coreRiskCount }} 项核心验证受阻。</span>
-              </div>
               <div v-if="preview.overview.verifiedScope">已验证{{ preview.overview.verifiedScope }}，未发现异常。</div>
               <div class="num">
                 <strong>预计体积：</strong>
@@ -121,9 +117,13 @@
             </div>
 
             <template v-else>
+              <div class="preview-strip">
+                <strong>{{ preview.overview.verdictHeadline }}</strong>
+                {{ preview.overview.verdictReason }}
+              </div>
               <div class="bugs-pick-head">
                 <span class="opt-label">
-                  选择要交接的缺陷（统一生成 <code class="mono">bugs.md + evidence/</code>）
+                  选择要交接的问题卡（统一生成 <code class="mono">bugs.md + evidence/</code>）
                 </span>
                 <div class="segmented" role="group" aria-label="快速勾选">
                   <button type="button" class="segmented-item" :aria-pressed="quickPick === 'all'" @click="applyQuickPick('all')">全部</button>
@@ -149,6 +149,10 @@
                     <div class="bug-check-title">
                       <span :class="sevClass(d.severity)">{{ d.severity }}</span>
                       <code class="mono bug-id">{{ d.id }}</code>
+                      <span v-if="d.impactKind === 'advice'">体验建议</span>
+                      <span v-if="d.status === 'fixed'">已修复</span>
+                      <span v-else-if="d.status === 'wontfix'">暂不修复</span>
+                      <span v-else-if="d.status === 'not_retested'">待复测</span>
                       <span>{{ d.title }}</span>
                     </div>
                     <div class="bug-check-meta">
@@ -167,9 +171,9 @@
                 <div class="num">
                   <strong>打包范围</strong>
                   <template v-if="selectedIds.length > 0">
-                    已选 {{ selectedIds.length }} 个缺陷，打包 {{ liveBugsPreview.evidenceCount }} 份关联证据（自动过滤 {{ liveBugsPreview.filteredOutCount }} 份无关证据，约 {{ formatSize(liveBugsPreview.estimatedZipBytes) }}）
+                    已选 {{ selectedIds.length }} 张问题卡，打包 {{ liveBugsPreview.evidenceCount }} 份关联证据（自动过滤 {{ liveBugsPreview.filteredOutCount }} 份无关证据，约 {{ formatSize(liveBugsPreview.estimatedZipBytes) }}）
                   </template>
-                  <template v-else>请至少勾选 1 个缺陷</template>
+                  <template v-else>请至少勾选 1 张问题卡</template>
                 </div>
                 <div>
                   <strong>包内结构：</strong>
@@ -433,6 +437,7 @@ onMounted(async () => {
     const res = await api.getExportPreview(props.runId, props.round);
     preview.value = res;
     selectedIds.value = [...res.bugs.includedIds];
+    quickPick.value = selectedIds.value.length === res.bugs.allDefects.length ? "all" : "custom";
     liveBugsPreview.value = {
       fileName: res.bugs.fileName,
       evidenceCount: res.bugs.evidenceCount,

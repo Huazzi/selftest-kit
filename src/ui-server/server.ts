@@ -29,7 +29,7 @@ import {
   resolveEffectiveRepoMode,
   resolvePathFromRepo,
 } from "../core/config.js";
-import { resolveRoundDefects } from "../core/defect-store.js";
+import { isActiveDefect, resolveRoundDefects } from "../core/defect-store.js";
 import { buildBugsExport, buildLocalFixPrompt, renderBugsExport } from "../core/export-bugs.js";
 import { ExportRevisionError, exportVersion, withExportDelivery } from "../core/export-delivery.js";
 import { buildOverviewExport, renderOverviewExport, type OverviewExportSafety } from "../core/export-overview.js";
@@ -40,7 +40,8 @@ import {
   findRunDir,
   loadRunFile,
 } from "../core/run-store.js";
-import { blockedRetestNote, coreRiskTable, decideRound, readRoundDecision } from "../core/round-decision.js";
+import { coreFollowUps, coreRiskTable, decideRound, readRoundDecision } from "../core/round-decision.js";
+import { reportDefects } from "../core/report-sections.js";
 import { ConfigSchema, type RunFile, type SelftestConfig } from "../core/schemas.js";
 import { readDelivery } from "../core/delivery.js";
 import { reviewRoundCommand } from "../commands/review.js";
@@ -373,7 +374,8 @@ function roundSummary(
     uncardedFailures: decision.uncardedFailures,
     reviewNote: decision.conflict || decision.reviewNote,
     defectCount: decision.activeDefects.length,
-    coreRiskCount: decision.coreRisks.length,
+    defectSummary: decision.defectSummary,
+    coreRiskCount: decision.blockedRisks.length,
     verifiedScope: decision.verifiedScope,
     executionStatus,
     previousConclusion,
@@ -1066,15 +1068,9 @@ export function createUiServer(options: UiServerOptions): {
           roundName,
         });
         const decision = decideRound({ round: roundObj, review });
-        structuredReport.pendingTable = decision.coreRisks.length ? coreRiskTable(decision).table : null;
+        structuredReport.pendingTable = decision.blockedRisks.length ? coreRiskTable(decision).table : null;
         structuredReport.pendingProseMarkdown = null;
-        const byId = new Map(review.defects.map(d => [d.id, d]));
-        const structuredDefects = decision.activeDefects.map(card => {
-          const defect = byId.get(card.id)!;
-          const note = blockedRetestNote(card);
-          return note && !defect.acceptance.includes(note)
-            ? { ...defect, acceptance: [...defect.acceptance, note] } : defect;
-        });
+        const structuredDefects = reportDefects(decision, review.defects).filter(isActiveDefect);
         const detailsSections = parseDetailsSections(detailsMarkdown);
         const visualComparisons = parseVisualComparisons(
           detailsMarkdown,
@@ -1093,9 +1089,9 @@ export function createUiServer(options: UiServerOptions): {
             referencedSet.add(l.target.replace(/^\.\//, ""));
           }
         }
-        for (const d of structuredReport.defects) {
-          for (const l of d.evidenceLinks) {
-            referencedSet.add(l.target.replace(/^\.\//, ""));
+        for (const d of review.defects) {
+          for (const link of d.evidence) {
+            referencedSet.add(link.path.replace(/^\.\//, ""));
           }
         }
         for (const vc of visualComparisons) {
@@ -1137,6 +1133,7 @@ export function createUiServer(options: UiServerOptions): {
           defectSource: review.defectSource,
           addendums,
           coverageSource: coverageResolved.source,
+          coreFollowUps: coreFollowUps(decision),
           reqCoverageText: coverageText(review.reqCoverage),
           coverageRows: coverageResolved.rows,
           coverageCounts: coverageResolved.counts,

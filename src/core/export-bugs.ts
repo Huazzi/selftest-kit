@@ -1,7 +1,8 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { reviewCore } from "./core-coverage.js";
-import { blockedRetestNote, decideRound } from "./round-decision.js";
+import { decideRound } from "./round-decision.js";
+import { reportDefects } from "./report-sections.js";
 import { businessText } from "./export-text.js";
 import {
   inferEvidenceKind,
@@ -47,7 +48,7 @@ export interface ExportSafetyResult {
   blockedReasons: string[];
 }
 
-type DefectSummary = Pick<StoredDefect, "id" | "severity" | "side" | "status" | "cases" | "title"> & {
+type DefectSummary = Pick<StoredDefect, "id" | "severity" | "side" | "status" | "cases" | "title" | "impactKind"> & {
   evidenceCount: number;
 };
 
@@ -155,7 +156,7 @@ function kindTagZh(kind: DefectEvidenceKind): string {
     case "db":
       return "DB 快照";
     case "log":
-      return "日志";
+      return "文本";
     case "other":
       return "附件";
   }
@@ -170,6 +171,7 @@ function renderSingleBugSection(params: {
   enrichedRoles: string[];
 }): string {
   const { defect: d } = params;
+  const advice = d.impactKind === "advice";
   const lines: string[] = [];
 
   lines.push(`## [${d.id}] ${d.title}`);
@@ -186,7 +188,9 @@ function renderSingleBugSection(params: {
   lines.push("");
 
   // 1. PRD / Expectation Basis
-  lines.push("### 1. 预期依据（PRD / 业务预期）");
+  if (d.prdBasis.ref || d.prdBasis.excerpt || d.reqs.length || !advice) {
+    lines.push(advice ? "### 建议依据" : "### 1. 预期依据（PRD / 业务预期）");
+  }
   if (d.prdBasis.ref) {
     lines.push(`- **来源**：${d.prdBasis.ref}${d.reqs.length > 0 ? `（对应需求点：${d.reqs.map((r) => `\`${r}\``).join("、")}）` : ""}`);
   } else if (d.reqs.length > 0) {
@@ -208,15 +212,17 @@ function renderSingleBugSection(params: {
   lines.push("");
 
   // 2. Reproduction Info (Local + Test Env Reference, Zero Credentials)
-  lines.push("### 2. 复现信息");
+  const allRoles = Array.from(new Set([...d.repro.roles, ...params.enrichedRoles]));
+  const allApis = Array.from(new Set([...d.repro.apis, ...params.enrichedApis]));
+  if (d.repro.preconditions || allRoles.length || allApis.length || d.repro.routes.length || d.repro.steps.length || !advice) {
+    lines.push(advice ? "### 复现信息" : "### 2. 复现信息");
+  }
   if (d.repro.preconditions) {
     lines.push(`- **前置条件**：${d.repro.preconditions}`);
   }
-  const allRoles = Array.from(new Set([...d.repro.roles, ...params.enrichedRoles]));
   if (allRoles.length > 0) {
     lines.push(`- **测试角色**：${allRoles.map((r) => `\`${r}\``).join("、")}（测试凭据请自备）`);
   }
-  const allApis = Array.from(new Set([...d.repro.apis, ...params.enrichedApis]));
   if (d.repro.routes.length > 0 || allApis.length > 0) {
     lines.push("- **测试服入口与关键接口**：");
     for (const rt of d.repro.routes) {
@@ -235,13 +241,19 @@ function renderSingleBugSection(params: {
   lines.push("");
 
   // 3. Black-box observations
-  lines.push("### 3. 黑盒观察");
-  lines.push(`- **预期**：${d.expected || "见上述 PRD 预期依据"}`);
-  lines.push(`- **实际**：${d.actual || "详见下方证据链"}`);
+  if (advice) {
+    if (d.expected || d.actual) lines.push("### 黑盒观察");
+    if (d.expected) lines.push(`- **建议**　${d.expected}`);
+    if (d.actual) lines.push(`- **现状**　${d.actual}`);
+  } else {
+    lines.push("### 3. 黑盒观察");
+    lines.push(`- **预期**：${d.expected || "见上述 PRD 预期依据"}`);
+    lines.push(`- **实际**：${d.actual || "详见下方证据链"}`);
+  }
   lines.push("");
 
   // 4. Evidence Chain (Sort JSON/DB first for CLI Dev Agents, then screenshots)
-  lines.push("### 4. 证据链");
+  if (params.evidenceItems.length || !advice) lines.push(advice ? "### 证据链" : "### 4. 证据链");
   const sortedEv = [...params.evidenceItems].sort((a, b) => {
     const rank = (k: DefectEvidenceKind) =>
       k === "api" ? 0 : k === "db" ? 1 : k === "log" ? 2 : k === "screenshot" ? 3 : 4;
@@ -252,19 +264,20 @@ function renderSingleBugSection(params: {
       const linkTarget = params.archivePrefixForLink(ev.archivePath);
       lines.push(`- \`[${kindTagZh(ev.kind)}]\` [${ev.label}](${linkTarget})`);
     }
-  } else {
+  } else if (!advice) {
     lines.push("- 无额外附件，请参考上方复现步骤与实测事实。");
   }
   lines.push("");
 
   // 5. Acceptance Criteria
-  lines.push("### 5. 修复验收标准");
+  if (advice && !d.acceptance.length) return lines.join("\n").trimEnd() + "\n";
+  lines.push(advice ? "### 采纳后验证" : "### 5. 修复验收标准");
   if (d.acceptance.length > 0) {
     for (const acc of d.acceptance) {
       lines.push(`- [ ] ${acc}`);
     }
   } else {
-    lines.push("- [ ] 按上述 PRD 预期复测通过，且不破坏相邻业务路径");
+    lines.push("- [ ] 按上述预期复测通过");
   }
   lines.push("");
 
@@ -291,14 +304,14 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
 
   const review = reviewCore(params.runDir, params.round);
   const decision = decideRound({ round: roundObj, review });
-  const defects = review.defects;
+  const defects = reportDefects(decision, review.defects);
   const summaryText = (raw: string) => {
     const result = businessText(raw);
     return containsSecret(raw) || containsSecret(result) ? "（已隐藏）" : result;
   };
   const title = summaryText(extractTitleFromCharter(params.runDir, runFile.slug || "自测")) || "自测";
-  const allDefects: DefectSummary[] = defects.map(({ id, title, severity, side, status, cases, evidence }) => ({
-    id, severity, side, status, cases: cases.map(summaryText).filter(Boolean),
+  const allDefects: DefectSummary[] = defects.map(({ id, title, severity, side, status, cases, evidence, impactKind }) => ({
+    id, severity, side, status, impactKind, cases: cases.map(summaryText).filter(Boolean),
     title: summaryText(title),
     evidenceCount: evidence.length,
   }));
@@ -357,7 +370,6 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
     );
   }
 
-  const caseMap = new Map(review.matrix.rows.map(c => [c.caseId.split(/\s+/)[0]!.toUpperCase(), c]));
   const reqDescMap = extractCharterReqDescriptions(params.runDir);
   const materials = new Map<string, Buffer>();
 
@@ -382,6 +394,11 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
     const checked = validatedEvidence(params.runDir, params.round, cleanRel, kind);
     if ("error" in checked) {
       blockedReasons.push(checked.error);
+      return;
+    }
+    // Plain .txt page snapshots also use the historical "log" evidence kind.
+    if (/\.(?:log|jsonl)$/i.test(decodeURIComponent(cleanRel))) {
+      blockedReasons.push(`${bugId} 的原始日志不能外发，请改用必要的脱敏业务证据`);
       return;
     }
     materials.set(cleanRel, checked.bytes);
@@ -411,16 +428,13 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
     for (const ev of defect.evidence) {
       registerEvidence(defect.id, ev.path, ev.label, "defect", ev.kind);
     }
-    // A shared scenario cannot identify which failure belongs to which card.
-    // An assertion-level binding takes precedence over the cumulative scenario index.
-    for (const scId of defect.cases) {
-      const id = scId.toUpperCase();
-      if (defects.some(d => d !== defect && d.cases.some(c => c.toUpperCase() === id))) continue;
-      const sc = caseMap.get(id);
-      if (!sc) continue;
-      const links = sc.checks?.length
-        ? sc.checks.filter(c => (c.recordedStatus ?? c.status) === "fail").flatMap(c => c.evidence ?? [])
-        : sc.normalizedStatus === "fail" ? sc.evidenceLinks : [];
+    // Use the same assertion/REQ matches as the decision. Shared cases still require
+    // explicit attachments, even if the other card is outside the selected subset.
+    for (const { caseId, cards, row, check } of review.failures) {
+      if (!cards.some(card => card.id === defect.id)) continue;
+      if (defects.some(d => d !== defect && d.cases.some(c => c.trim().toUpperCase() === caseId.toUpperCase()))) continue;
+      const links = check ? check.evidence ?? []
+        : !row.checks?.length && row.normalizedStatus === "fail" ? row.evidenceLinks : [];
       for (const ev of links) {
         if (defects.some(d => d !== defect && d.evidence.some(e => e.path === ev.target))) continue;
         registerEvidence(defect.id, ev.target, ev.label, "failed-assertion");
@@ -466,16 +480,24 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
       : ""));
 
   const renderHeaderAndContext = (defectsForDoc: StoredDefect[]): string[] => {
+    const hasDefects = defectsForDoc.some(d => d.impactKind !== "advice");
+    const hasAdvice = defectsForDoc.some(d => d.impactKind === "advice");
+    const topic = hasAdvice ? (hasDefects ? "缺陷与体验建议" : "体验建议") : "缺陷";
     const header: string[] = [
-      `# 缺陷交接：${title}`,
+      `# ${topic}交接：${title}`,
       "",
       `> **${deliveryStamp(delivery)}**`,
       "",
-      "> **给开发 Agent 的处理指引**",
-      "> 1. 请先对照证据复核黑盒观察。**预期依据以各缺陷列出的 PRD / 业务预期为准，请勿因现有代码逻辑而反向否定产品预期**。",
-      "> 2. 建议优先阅读 `evidence/` 中的结构化 JSON（脱敏 API 请求/响应、DB 快照），再按需查看截图，在当前代码仓库中独立定位根因与影响面。",
-      "> 3. 优先在本地源码定位并补充单元测试验证修复；如需在测试服复现，可参考下方测试服入口与接口信息（凭据请使用自己的测试账号）。修完后请逐条核对“修复验收标准”。",
+      `> **全轮提测建议**　${decision.headline}　${summaryText(decision.businessReason)}`,
       "",
+      ...(hasAdvice ? ["> 体验建议供评估，采纳后再安排验证。", ""] : []),
+      ...(hasDefects ? [
+        "> **给开发 Agent 的缺陷处理指引**",
+        "> 1. 请先对照证据复核黑盒观察。**预期依据以各缺陷列出的 PRD / 业务预期为准，请勿因现有代码逻辑而反向否定产品预期**。",
+        "> 2. 建议优先阅读 `evidence/` 中的结构化 JSON（脱敏 API 请求/响应、DB 快照），再按需查看截图，在当前代码仓库中独立定位根因与影响面。",
+        "> 3. 优先在本地源码定位并补充单元测试验证修复。如需在测试服复现，可参考下方测试服入口与接口信息（凭据请使用自己的测试账号）。修完后请逐条核对“修复验收标准”。",
+        "",
+      ] : []),
       "## 测试环境与版本参考",
       `- **测试日期**：${testDate}`,
     ];
@@ -492,7 +514,7 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
     header.push("");
 
     if (defectsForDoc.length > 1) {
-      header.push("## 缺陷清单");
+      header.push(`## ${topic}清单`);
       header.push("| 编号 | 严重度 | 涉及端 | 标题 | 证据 |");
       header.push("| --- | --- | --- | --- | --- |");
       for (const d of defectsForDoc) {
@@ -522,16 +544,15 @@ export function renderBugsExport(params: BugsExportParams, delivery: ExportDeliv
   };
   const list = (values: string[]) => values.map(text).filter(Boolean);
   const project = (d: StoredDefect): StoredDefect => {
-    const active = decision.activeDefects.find(a => a.id === d.id);
-    const retest = active && blockedRetestNote(active);
     return {
-      ...d, title: text(d.title), dimensions: list(d.dimensions), reqs: list(d.reqs), impact: text(d.impact),
+      ...d, title: (d.impactKind === "advice" ? "体验建议 · " : "") + text(d.title),
+      dimensions: list(d.dimensions), reqs: list(d.reqs), impact: text(d.impact),
       prdBasis: { ref: text(d.prdBasis.ref), excerpt: text(d.prdBasis.excerpt) },
       repro: {
         preconditions: text(d.repro.preconditions), roles: list(d.repro.roles), routes: list(d.repro.routes),
         apis: list(d.repro.apis), steps: list(d.repro.steps), dataNote: "",
       },
-      actual: text(d.actual), expected: text(d.expected), acceptance: list(retest ? [...d.acceptance, retest] : d.acceptance),
+      actual: text(d.actual), expected: text(d.expected), acceptance: list(d.acceptance),
     };
   };
   const cards = selectedDefects.map(project);

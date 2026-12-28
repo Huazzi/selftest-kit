@@ -43,6 +43,22 @@ const apiCharter = [
 ].join("\n");
 
 describe("selftest ui local HTTP server", () => {
+  it("uses extra legacy gate rows only with a placeholder ledger, never with real structured results", () => {
+    const runDir = makeTempDir();
+    const matrix = (status: string) => {
+      writeFileSync(join(runDir, "case-results-R1.json"), JSON.stringify({ cases: [{ id: "API-01", status }] }));
+      return resolveCoverageMatrix({
+        runDir, roundName: "R1", detailsMarkdown: null,
+        reportMarkdown: [
+          "## 1. 覆盖矩阵", "| 用例 | 结果 | 检查要点 | 证据 |", "| --- | --- | --- | --- |",
+          "| API-01 | 通过 | 已验证 | — |", "| API-02 | 阻塞 | 旧版待办 | — |",
+        ].join("\n"),
+      }).rows.map(row => [row.caseId, row.result]);
+    };
+    expect(matrix("未执行")).toEqual([["API-01", "未执行"], ["API-02", "阻塞"]]);
+    expect(matrix("通过")).toEqual([["API-01", "通过"]]);
+  });
+
   it("summarizes live case results, grouped risks and explicit defect retests without requiring a saved report", async () => {
     const cwd = makeTempDir();
     runInit({ cwd, blackbox: true });
@@ -58,9 +74,10 @@ describe("selftest ui local HTTP server", () => {
     writeFileSync(join(runDir, proof), "已核对两条样本");
     runBugCommand({ ...p, id: "BUG-01", severity: "P2", title: "详情入口遮挡", cases: "API-01" });
     runBugCommand({ ...p, id: "BUG-02", severity: "P1", title: "已修复问题", status: "fixed" });
-    runRecordCaseCommand({ ...p, id: "API-01", checks: ["核对发布顺序=pass", "打开详情=blocked", "核对批阅=blocked"],
+    runRecordCaseCommand({ ...p, id: "API-01", checks: ["核对发布顺序=pass", "打开详情=blocked", "核对批阅=blocked", "内部待测项=pending"],
       reqs: "REQ-01", reason: "缺批阅权限", next: "授权后复测", evidence: [proof] });
     runRecordCaseCommand({ ...p, id: "API-01", forCheck: "@A02", blockedBy: "BUG-01" });
+    runRecordCaseCommand({ ...p, id: "API-01", forCheck: "@A04", reason: "预算已尽", next: "下轮补测" });
     runRecordCaseCommand({ ...p, id: "API-02", checks: ["批阅结果=blocked"], reqs: "REQ-01",
       reason: "缺批阅权限。", next: "授权后复测" });
     runRecordCaseCommand({ ...p, id: "API-03", status: "未执行" });
@@ -77,18 +94,25 @@ describe("selftest ui local HTTP server", () => {
       const detail = await getDetail();
       const summary = { recommendation: "conditional", defectCount: 1, coreRiskCount: 1,
         verifiedScope: expect.stringContaining("发布顺序") };
-      expect(await listItem()).toMatchObject(summary);
+      const item = await listItem();
+      expect(item).toMatchObject(summary);
+      expect(JSON.stringify(item)).not.toMatch(/内部待测项|预算已尽|下轮补测/);
       expect(detail).toMatchObject({
         ...summary,
         structuredDefects: [{ id: "BUG-01", acceptance: [expect.stringContaining("打开详情")] }],
         structuredReport: { pendingTable: { rows: [
           ["API-01、API-02", "核对批阅、批阅结果", "缺批阅权限", "授权后复测"],
         ] } },
+        coreFollowUps: expect.arrayContaining([
+          expect.objectContaining({ location: "API-01/A02", defectId: "BUG-01" }),
+          expect.objectContaining({ location: "API-01/A04", behavior: "内部待测项", reason: "预算已尽", next: "下轮补测" }),
+        ]),
         coverageCounts: { total: 3 },
       });
       expect(detail.cleanupWarning).toBeUndefined();
       const preview = await get("/" + runId + "/rounds/R1/export/preview");
       expect(preview).toMatchObject({ overview: { ...summary, verdictReason: detail.latestConclusionDetail } });
+      expect(JSON.stringify(preview)).not.toMatch(/内部待测项|预算已尽|下轮补测/);
       const file = loadRunFile(runDir);
       file.unregistered.push({ round: "R1", table: "tasks", case: "API-01", createdBy: "UI", reason: "未知写入",
         write: { startedAt: new Date().toISOString() } });
@@ -96,8 +120,66 @@ describe("selftest ui local HTTP server", () => {
       expect((await getDetail()).cleanupWarning).toMatch(/禁止.*清理/);
       runBugCommand({ ...p, id: "BUG-01", status: "fixed" });
       const refreshed = await getDetail();
-      expect(refreshed).toMatchObject({ defectCount: 0, coreRiskCount: 2, structuredDefects: [] });
-      expect(await listItem()).toMatchObject({ defectCount: 0, coreRiskCount: 2 });
+      expect(refreshed).toMatchObject({ defectCount: 0, coreRiskCount: 1, structuredDefects: [],
+        coreFollowUps: expect.arrayContaining([
+          expect.objectContaining({ location: "API-01/A02", reason: expect.stringContaining("BUG-01"), next: "复测打开详情" }),
+        ]) });
+      expect(await listItem()).toMatchObject({ defectCount: 0, coreRiskCount: 1 });
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("keeps ordered cards and the full verdict in list, detail and export when all remaining work is test-side", async () => {
+    const cwd = makeTempDir();
+    runInit({ cwd, blackbox: true });
+    const runsDir = join(cwd, "selftest", "runs");
+    const { runId, runDir } = startRun({ runsDir, slug: "issues", branch: "main", commit: "abc1234", env: "test" });
+    const p = { cwd, runId, round: "R1", cases: "API-01" };
+    writeFileSync(join(runDir, "charter.md"), apiCharter);
+    const proof = "evidence/R1/tasks.txt";
+    writeFileSync(join(runDir, proof), "已核对任务入口");
+    runRecordCaseCommand({ ...p, id: "API-01", reqs: "REQ-01", evidence: [proof],
+      checks: ["首次打开=fail", "再次恢复=pending"], reason: "内部预算", next: "检查会话" });
+    runBugCommand({ ...p, id: "BUG-01", title: "无取消按钮", severity: "P2", impactKind: "interaction" });
+    runBugCommand({ ...p, id: "BUG-02", title: "首次未执行", severity: "P2", impactKind: "outcome" });
+    runBugCommand({ ...p, id: "BUG-03", title: "建议预览", severity: "P2", impactKind: "advice" });
+    const server = createUiServer({ cwd });
+    const base = (await server.start(0)).url + "/api/runs";
+    try {
+      const get = async (suffix: string) => {
+        const response = await fetch(base + suffix);
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+      const latestConclusionDetail = "本轮发现 2 个待修复缺陷，其中 P2 2 个。";
+      const summary = { latestConclusionDetail, coreRiskCount: 0, recommendation: "block",
+        defectCount: 3, defectSummary: { total: 2, complete: true } };
+      const list = await get("");
+      const detail = await get("/" + runId);
+      const preview = await get("/" + runId + "/rounds/R1/export/preview");
+      expect(list).toMatchObject({ runs: [summary] });
+      expect(detail).toMatchObject({
+        ...summary, structuredReport: { pendingTable: null },
+        structuredDefects: [{ id: "BUG-02" }, { id: "BUG-01" }, { id: "BUG-03", impactKind: "advice" }],
+        coreFollowUps: [{ location: "API-01/A02", reason: "内部预算", next: "检查会话" }],
+      });
+      expect(preview).toMatchObject({
+        overview: { verdictReason: latestConclusionDetail, coreRiskCount: 0, pendingCount: 0 },
+        bugs: { includedIds: ["BUG-02", "BUG-01", "BUG-03"], allDefects: [
+          { id: "BUG-02", impactKind: "outcome" },
+          { id: "BUG-01", impactKind: "interaction" },
+          { id: "BUG-03", impactKind: "advice" },
+        ] },
+      });
+      expect(JSON.stringify([list, preview])).not.toMatch(/再次恢复|内部预算|检查会话/);
+      runBugCommand({ ...p, id: "BUG-02", status: "fixed" });
+      runBugCommand({ ...p, id: "BUG-01", status: "fixed" });
+      expect(await get("/" + runId)).toMatchObject({
+        latestConclusionDetail: "本轮存在实测失败，待核对缺陷总数。",
+        defectSummary: { complete: false },
+        uncardedFailures: [{ caseId: "API-01", assertionIds: ["A01"] }],
+      });
     } finally {
       await server.close();
     }

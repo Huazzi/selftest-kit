@@ -1,5 +1,32 @@
 <template>
   <div class="stack-gap">
+    <section v-if="detail.coverageSource === 'case-results-json' && detail.coreFollowUps.length" class="panel section-card">
+      <div class="section-head"><h2>核心验证跟进</h2></div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr><th>位置</th><th>未验证行为</th><th>原因</th><th>下一步</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="item in detail.coreFollowUps" :key="item.location">
+              <td class="mono">{{ item.location }}</td>
+              <td>{{ item.behavior }}</td>
+              <td>{{ item.reason || "—" }}</td>
+              <td>
+                <button
+                  v-if="item.defectId"
+                  type="button"
+                  class="btn btn-sm btn-ghost"
+                  @click="emit('go-defect', item.defectId)"
+                >{{ item.next }}</button>
+                <template v-else>{{ item.next || "—" }}</template>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
     <!-- Coverage Matrix Interactive Workbench -->
     <section class="panel section-card">
       <div class="section-head">
@@ -191,6 +218,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   "open-file": [relPath: string];
+  "go-defect": [id: string];
   "go-visual": [];
   "go-cleanup": [];
 }>();

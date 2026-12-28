@@ -243,25 +243,31 @@ export interface CoreGap {
   caseId: string;
   status: "blocked" | "pending";
   assertionId?: string;
+  legacyIndex?: number;
   behavior: string;
   reason?: string;
   next?: string;
   blockedBy?: string;
 }
 
+export function branchLabel(g: CoreGap) {
+  if (g.assertionId) return g.caseId + "/" + g.assertionId;
+  return g.legacyIndex ? g.caseId + "/第 " + g.legacyIndex + " 条" : g.caseId;
+}
+
 // A failed case is closed in the coverage statistics but may still have other open branches.
 function unresolvedBranches(id: string, title: string, row: CoverageMatrixRow | undefined,
   evidenced: boolean, structured: boolean): CoreGap[] {
   const common = row?.followUp ?? (!structured ? row?.followUps?.[0] : undefined);
-  const open = row?.checks?.filter(c => (c.status === "blocked" || c.status === "pending")
-    && c.recordedStatus !== "fail") ?? [];
-  if (open.length) return open.map(check => {
+  const open = row?.checks?.flatMap((check, index): CoreGap[] => {
+    if (check.recordedStatus === "fail" || (check.status !== "blocked" && check.status !== "pending")) return [];
     const blockedBy = check.status === "blocked" ? check.blockedBy : undefined;
     const followUp = blockedBy ? undefined : check.followUp ?? common;
-    return { caseId: id, assertionId: check.id, behavior: check.text, blockedBy,
-      status: check.status === "blocked" ? "blocked" : "pending",
-      reason: followUp?.reason, next: followUp?.next };
+    return [{ caseId: id, assertionId: check.id, behavior: check.text, blockedBy,
+      ...(!check.id ? { legacyIndex: index + 1 } : {}), status: check.status,
+      reason: followUp?.reason, next: followUp?.next }];
   });
+  if (open?.length) return open;
   if (row?.normalizedStatus === "fail" || row?.unverifiedFailure || row?.failedReqs?.length ||
       (row?.normalizedStatus === "pass" && evidenced)) return [];
   return [{ caseId: id, behavior: title, status: row?.normalizedStatus === "blocked" ? "blocked" : "pending",
@@ -309,6 +315,7 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
   const coreGaps: CoreGap[] = [];
   const namedCases: string[] = [], namedChecks: string[] = [], partialChecks: string[] = [];
   const summary = { matrix, reqCoverage, assertionCoverage, coreGaps, evidencedCount: evidenced.size,
+    evidencedRows: [...evidenced],
     verifiedScope: undefined as string | undefined,
     plan, reportMarkdown, defects, defectSource, defectConflict, failures, invalidReferences,
     charterPresent: charter !== null, charterValid: lint?.ok ?? false, testedCoreCount: 0 };

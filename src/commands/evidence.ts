@@ -1,12 +1,14 @@
 import { readCleanupScript } from "./cleanup.js";
 import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { parseStructuredReport } from "../ui-server/report-parser.js";
-import { deliveryMarker } from "../core/report-format.js";
-import { reviewCore } from "../core/core-coverage.js";
+import { currentReportFormat } from "../core/report-format.js";
+import { blockerSection, followUpSection, matchesSection, problemSection, reportDefects } from "../core/report-sections.js";
+import { missingFailureCards } from "../core/failure-links.js";
+import { branchLabel, reviewCore } from "../core/core-coverage.js";
+import { readTextIfExists } from "../utils/fs.js";
 import { describeEvidenceAction, invalidEvidenceReference } from "../core/assertion-evidence.js";
-import { blockedRetestNote, coreRiskTable, decideRound } from "../core/round-decision.js";
+import { coreRiskTable, decideRound } from "../core/round-decision.js";
 import { reportDecisionIssues } from "../core/report-status.js";
 import { loadConfig } from "../core/config.js";
 import { readDelivery, recordVerification } from "../core/delivery.js";
@@ -98,7 +100,7 @@ export function evidenceVerifyCommand(params: {
   if (params.requireActions && round && decision) {
     const issues = reportDecisionIssues(reportText, round, decision);
     if ((matrix.source === "case-results-json" || reportText.includes("<!-- selftest:delivery:")) &&
-        !reportText.includes(deliveryMarker)) {
+        !currentReportFormat(reportText)) {
       issues.push("请用当前版本重新渲染主报告，再严格核证和审阅");
     }
     if (!review.testedCoreCount) {
@@ -106,33 +108,33 @@ export function evidenceVerifyCommand(params: {
     }
     if (review.defectConflict && !issues.includes(review.defectConflict)) issues.push(review.defectConflict);
     const parsed = parseStructuredReport({ reportMarkdown: reportText, detailsMarkdown: null, roundName: params.round });
-    const cards = new Map(parsed.defects.filter(d => d.id !== "ISSUE").map(d => [d.id, d.rawMarkdown]));
-    // A card can cover multiple failures. Never count an unrelated card or an environment heading.
-    const documented = review.defects.filter(d => cards.has(d.id) && decision.activeDefects.some(a => a.id === d.id));
-    const missing = decision.failedCaseIds.filter(id =>
-      !documented.some(d => !d.cases.length || d.cases.includes(id)));
+    const cards = new Set(parsed.defects.filter(d => d.id !== "ISSUE").map(d => d.id));
+    const missing = missingFailureCards(review.failures, cards).map(f => [f.caseId, ...f.assertionIds].join("/"));
     if (missing.length) {
       missingDefectCards = true;
       issues.push(`主报告「## 2. 待处理问题」缺少对应失败场景的缺陷短卡片：${missing.join("、")}`);
     }
     if (review.defectSource === "defects-json") {
       for (const defect of decision.activeDefects) {
-        const card = cards.get(defect.id);
-        const note = blockedRetestNote(defect);
-        if (!card) {
+        if (!cards.has(defect.id)) {
           missingDefectCards = true;
           issues.push(`主报告缺少活动缺陷 ${defect.id}`);
-        } else if (note ? !card.includes(note) : card.includes("修复后复测受阻分支 ")) {
-          issues.push(`请在 ${defect.id} 卡片更新受阻分支的复测条件`);
         }
+      }
+      const expected = problemSection(decision, reportDefects(decision, review.defects));
+      if (!matchesSection(reportText, /^## 2\./, expected)) {
+        issues.push("主报告第 2 节的缺陷短卡、顺序或复测条件与当前记录不一致，请刷新报告");
       }
     }
     if (matrix.source === "case-results-json") {
       const recordedWarning = reportText.match(/^> \*\*清理提示\*\*\s*(.+)$/m)?.[1]?.trim();
       if (recordedWarning !== cleanupWarning) issues.push("主报告清理提示与当前账本或脚本不符，请刷新并核对");
-      const expected = decision.coreRisks.length ? coreRiskTable(decision).table : null;
-      if (!isDeepStrictEqual(parsed.pendingTable, expected)) {
+      if (!matchesSection(reportText, /^## 3\./, blockerSection(decision))) {
         issues.push("主报告与当前核心风险或解除条件不一致，请刷新报告");
+      }
+      const details = readTextIfExists(join(runDir, `details-${params.round}.md`)) ?? "";
+      if (!matchesSection(details, /^### 1\.2\b/, followUpSection(decision, params.round), 3)) {
+        issues.push("执行明细第 1.2 节核心验证跟进与当前行为、原因或解除条件不一致，请刷新明细");
       }
     }
     if (delivery.charter.status === "stale" || delivery.invalidLog) issues.push(delivery.reason);
@@ -141,6 +143,20 @@ export function evidenceVerifyCommand(params: {
   }
 
   const assertionIssues: string[] = [];
+  if (review.defectSource === "defects-json") {
+    const linked = new Set(review.failures.flatMap(f => f.cards));
+    for (const d of review.defects) {
+      if (!linked.has(d)) continue;
+      const missing = [!d.prdBasis.ref.trim() && !d.prdBasis.excerpt.trim() && "预期依据", !d.expected.trim() && "预期"].filter(Boolean);
+      if (missing.length) report.warnings.push(d.id + " 缺少" + missing.join("、") + "，请核对验收要求");
+    }
+    for (const { cards, caseId, check, reqs } of review.failures) {
+      if (cards.length && (!reqs.length || cards.some(d => !d.reqs.length))) {
+        report.warnings.push([caseId, check?.id].filter(Boolean).join("/") + " 按场景关联 " +
+          cards.map(d => d.id).join("、") + "，请核对未注明的需求归属");
+      }
+    }
+  }
   if (reqCoverage) report.warnings.push(...reqCoverage.warnings);
   if (reqCoverage?.issues.length) {
     assertionIssues.push(...reqCoverage.issues);
@@ -187,8 +203,8 @@ export function evidenceVerifyCommand(params: {
     if (!matrix.rows.length) assertionIssues.push("未找到覆盖矩阵");
     for (const risk of decision?.coreRisks ?? []) {
       if ([risk.reason, risk.next].every(text => text?.trim() && !/^[-—]+$/.test(text.trim()))) continue;
-      const ids = risk.branches.map(b => [b.caseId, b.assertionId].filter(Boolean).join(" ")).join("、");
-      const msg = `核心验证受阻，请说明原因和解除条件（--reason 与 --next） ${ids}`;
+      const ids = risk.branches.map(branchLabel).join("、");
+      const msg = `核心验证未完成，请说明原因和解除条件（--reason 与 --next） ${ids}`;
       assertionIssues.push(msg);
     }
   }
@@ -266,5 +282,11 @@ export function evidenceVerifyCommand(params: {
       report.warnings.push("未能记录本次核证耗时，请检查轮次与日志写入权限。");
     }
   }
-  return { ...report, gates, decision, delivery, cleanupWarning, coreCoverage, reqCoverage, assertionCoverage, groupedActions: params.groupActions && decision?.coreRisks.length ? coreRiskTable(decision) : undefined };
+  const groupedActions = params.groupActions && decision?.coreRisks.length ? {
+    ...coreRiskTable(decision),
+    pending: decision.pendingRisks.flatMap(r => r.branches.map(g => ({
+      location: branchLabel(g), behavior: g.behavior, reason: r.reason, next: r.next,
+    }))),
+  } : undefined;
+  return { ...report, gates, decision, delivery, cleanupWarning, coreCoverage, reqCoverage, assertionCoverage, groupedActions };
 }

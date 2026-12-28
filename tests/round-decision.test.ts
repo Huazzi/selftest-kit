@@ -291,12 +291,12 @@ it("separates a business reason from private verdict notes and retains a failed 
   planList();
   recordList(1);
   runVerdictCommand({ ...params, recommendation: "block", headline: "仅内部可见的解释" });
-  expect(currentDecision().businessReason).toMatch(/失败.*归并/);
+  expect(currentDecision().businessReason).toContain("本轮存在实测失败，待核对缺陷总数。");
   expect(currentDecision().verifiedScope).toBeUndefined();
   runBugCommand({ ...params, id: "BUG-01", severity: "P1", cases: "SC-01", title: "任务遗漏", impact: "学生会错过新任务" });
   const result = currentDecision();
-  expect(result.businessReason).toMatch(/P1.*学生会错过新任务/);
-  expect(result.businessReason).not.toMatch(/内部|REQ-/);
+  expect(result.businessReason).toBe("本轮发现 1 个待修复缺陷，其中 P1 1 个。");
+  expect(result.businessReason).not.toMatch(/内部|REQ-|学生会错过新任务|BUG-/);
   expect(result.reason).toContain("仅内部可见的解释");
 });
 
@@ -312,7 +312,7 @@ it("blocks a failed core case before a defect card or report exists", async () =
   expect(detail.uncardedFailures).toMatchObject([{ caseId: "SC-01", observation: "只返回一项" }]);
   expect(report).toContain("只返回一项");
   expect(text + html).not.toContain("只返回一项");
-  expect(text).toMatch(/失败.*归并/);
+  expect(text).toContain("本轮存在实测失败，待核对缺陷总数。");
   expect(reviewCore(runDir, "R1").matrix.counts.fail).toBe(1);
   expect(text + html).not.toMatch(/未发现(?:已证实.*的)?产品缺陷|核心业务场景均已验证通过/);
 });
@@ -332,7 +332,7 @@ it("recomputes after a pass turns into a failure without rewriting the old repor
   recordList(2);
   reportRenderCommand({ ...params, write: true });
   const pass = await expectDecision("建议提测", "pass");
-  expect(pass.html).toContain("未发现阻断性问题");
+  expect(pass.html).toContain("本轮核心场景均已验证，未发现产品缺陷。");
   recordList(1);
   const { text } = await expectDecision("不建议提测", "block");
   expect(text).not.toContain("<请用");
@@ -348,7 +348,7 @@ it("keeps a blocked core item visible alongside a valid pass", async () => {
   const { text } = await expectDecision("有条件提测", "conditional");
   expect(text).not.toContain("核心场景闭环");
   expect(reviewCore(runDir, "R1").coreCoverage).toMatchObject({ passed: 1, total: 2 });
-  expect(text).toContain("1 项核心验证受阻");
+  expect(text).toContain("1 项核心场景验证受阻");
   expect(text).toContain("获取权限后查看详情");
 });
 
@@ -362,7 +362,7 @@ it("blocks an active P1 despite a stale pass and retains an amendment through fo
     reqs: "REQ-01", title: "列表漏项", expected: "两项", actual: "一项",
   });
   const conflict = await expectDecision("不建议提测", "block");
-  expect.soft(conflict.reason).toContain("列表漏项");
+  expect.soft(conflict.reason).toBe("本轮发现 1 个待修复缺陷，其中 P1 1 个。");
   expect.soft(currentDecision().conflict).toContain("复核");
 
   recordList(1);
@@ -444,7 +444,7 @@ it("keeps a new failure even if a longer legacy matrix contains only passes", as
     ...params, id: "SC-01", status: "失败", failedReqs: "REQ-01", evidence: ["复测=proof.txt"],
   });
   const { text } = await expectDecision("不建议提测", "block");
-  expect(text).toMatch(/失败.*归并/);
+  expect(text).toContain("本轮存在实测失败，待核对缺陷总数。");
   expect(reviewCore(runDir, "R1").matrix.counts.fail).toBe(1);
 });
 
@@ -529,8 +529,8 @@ it("ignores fixed and accepted defects and rechecks the on-disk proof before eac
   runBugCommand({ ...params, id: "BUG-01", status: "reopened" });
   runBugCommand({ ...params, id: "BUG-02", status: "not_retested" });
   const { reason } = await expectDecision("不建议提测", "block");
-  expect(reason).toContain("BUG-02");
-  expect(currentDecision().activeDefects.map(d => d.id)).toEqual(["BUG-01", "BUG-02"]);
+  expect(reason).toBe("本轮发现 2 个待处理缺陷，其中 P0 1 个、P1 1 个。");
+  expect(currentDecision().activeDefects.map(d => d.id)).toEqual(["BUG-02", "BUG-01"]);
   runBugCommand({ ...params, id: "BUG-01", status: "fixed" });
   runBugCommand({ ...params, id: "BUG-02", status: "fixed" });
   writeFileSync(join(runDir, "evidence/R1/list-2.json"), "");

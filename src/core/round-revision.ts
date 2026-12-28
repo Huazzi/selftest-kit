@@ -8,7 +8,7 @@ import type { CharterReview } from "./charter-review.js";
 import { sortTablesChildFirst } from "./cleanup-planner.js";
 import { resolveRoundDefects } from "./defect-store.js";
 import { extractLocalMarkdownLinks } from "./evidence-verifier.js";
-import { deliveryMarker } from "./report-format.js";
+import { currentReportFormat } from "./report-format.js";
 import type { RunFile } from "./schemas.js";
 import { readStepLog } from "./step-log-file.js";
 import { stableReportText } from "./timing-report.js";
@@ -46,7 +46,7 @@ export function roundRevision(
     seen.set(name, fingerprint);
     entries.set(key, fingerprint);
     if (markdown === undefined) return;
-    if (name === report) legacy = !markdown.includes(deliveryMarker);
+    if (name === report) legacy = !currentReportFormat(markdown);
     // Like verifyRunEvidence, resolve relative links against the reference, not its symlink destination.
     const base = dirname(decodeURIComponent(ref.split(/[?#]/)[0]!));
     for (const { target } of extractLocalMarkdownLinks(markdown)) {

@@ -1,4 +1,4 @@
-import { reviewCore, type CoreGap } from "./core-coverage.js";
+import { branchLabel, reviewCore } from "./core-coverage.js";
 import { decideRound, type RoundDecision } from "./round-decision.js";
 import { loadRunFile } from "./run-store.js";
 import {
@@ -348,12 +348,11 @@ export function computeRoundPace(
   };
 }
 
-export const branchLabel = ({ caseId, assertionId }: CoreGap) => assertionId ? caseId + "/" + assertionId : caseId;
+export { branchLabel };
 
 export function corePaceWarning(decision: RoundDecision) {
-  const gaps = decision.coreRisks.flatMap(risk => risk.branches);
-  const pending = gaps.filter(g => g.status === "pending");
-  const blocked = gaps.filter(g => g.status === "blocked");
+  const pending = decision.pendingRisks.flatMap(risk => risk.branches);
+  const blocked = decision.blockedRisks.flatMap(risk => risk.branches);
   const parts = [
     decision.recommendation === "block" && decision.headline + "，" + decision.reason,
     pending.length && "优先核对 " + pending.map(branchLabel).join("、"),
