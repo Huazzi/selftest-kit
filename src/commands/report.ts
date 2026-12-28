@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   caseResultsFilePath, StoredCaseResultSchema,
   type CaseAssertion,
@@ -48,7 +49,11 @@ function splitCsvIds(raw?: string): string[] | undefined {
     .split(/[、,，\s]+/)
     .map((s) => s.trim().toUpperCase())
     .filter((s) => s && !/^[-—]+$/.test(s));
-  return cleaned;
+  return [...new Set(cleaned)];
+}
+
+function checkReqs(check?: CaseAssertion) {
+  return new Set(check?.reqs?.map(id => id.trim().toUpperCase()).filter(Boolean));
 }
 
 export function runRecordCaseCommand(params: {
@@ -97,9 +102,11 @@ export function runRecordCaseCommand(params: {
     throw new CliError(`Round "${params.round}" not found in run ${params.runId}.`, 2);
   }
 
-  const caseId = params.id.trim();
+  const requestedId = params.id.trim();
   const existingFile = loadCaseResultsFile(runDir, params.round);
-  const existing = existingFile.cases.find((c) => c.id === caseId);
+  const existing = existingFile.cases.find(c => c.id === requestedId)
+    ?? existingFile.cases.find(c => c.id.toUpperCase() === requestedId.toUpperCase());
+  const caseId = existing?.id ?? requestedId;
 
   const hasPlanOrChecks = Boolean(
     params.plan?.trim() || (params.checks && params.checks.length > 0),
@@ -128,11 +135,18 @@ export function runRecordCaseCommand(params: {
 
   const newEvidence = parseEvidenceSpecs(params.evidence ?? [], params.round, runDir);
   const boundReqs = splitCsvIds(params.reqs);
+  if (params.reqs !== undefined && params.rebind === undefined &&
+      (!hasPlanOrChecks || !boundReqs?.length)) {
+    throw new CliError("Use --req <IDs> with --plan or --check. To clear use --bind '@A01=-' --binding-reason <reason>.", 2);
+  }
 
-  // Merge assertions (--plan declares pending assertions; --check updates/inserts status)
-  let mergedChecks: CaseAssertion[] | undefined = existing?.checks
-    ? existing.checks.map((c) => ({ ...c }))
-    : undefined;
+  // Resolve selectors to the same working copy, even across renames and ID assignment.
+  const originals = new Map<CaseAssertion, CaseAssertion>();
+  let mergedChecks = existing?.checks?.map(saved => {
+    const check = { ...saved };
+    originals.set(check, saved);
+    return check;
+  });
 
   const used = new Set<string>();
   for (const c of mergedChecks ?? []) {
@@ -152,10 +166,6 @@ export function runRecordCaseCommand(params: {
     const check = mergedChecks?.find(c => c.id === selector.slice(1).toUpperCase());
     if (!check) throw new CliError("Unknown assertion ID " + selector, 2);
     return check;
-  }
-  function original(check: CaseAssertion) {
-    const byId = check.id ? existing?.checks?.find(c => c.id === check.id) : undefined;
-    return byId ?? existing?.checks?.find(c => !c.id && c.text === check.text);
   }
   function wasDecided(check: CaseAssertion) {
     // Older ledgers have no marker. Inspect the saved verdict before changing it.
@@ -178,10 +188,22 @@ export function runRecordCaseCommand(params: {
     check.text = text;
   }
 
-  let addedBinding = false;
+  function replaceBinding(check: CaseAssertion, after: string[]) {
+    const before = checkReqs(check);
+    if (before.size === after.length && after.every(id => before.has(id))) return;
+    if (before.size || wasDecided(check)) {
+      const reason = params.bindingReason?.trim();
+      if (!reason) throw new CliError(`${caseId} changing an existing binding requires --binding-reason`, 2);
+      check.bindingHistory = [...(check.bindingHistory ?? []), {
+        at: new Date().toISOString(), reason, before: check.reqs ?? [], after,
+      }];
+    }
+    check.reqs = after;
+  }
+
   if (params.bindings?.length) {
-    if (hasPlanOrChecks || params.rebind || params.reqs || params.status || params.verifiedReqs ||
-        params.passedReqs || params.failedReqs || params.partialReqs) {
+    if (hasPlanOrChecks || [params.rebind, params.reqs, params.status, params.verifiedReqs,
+        params.passedReqs, params.failedReqs, params.partialReqs].some(value => value !== undefined)) {
       throw new CliError("Use --bind separately from --plan, --check, --req, --status and manual verdicts",2);
     }
     const seen = new Set<string>();
@@ -190,7 +212,7 @@ export function runRecordCaseCommand(params: {
       const split = raw.lastIndexOf("=");
       const text = raw.slice(0,split).trim();
       const ids = raw.slice(split+1).trim();
-      const after = [...new Set(splitCsvIds(ids))];
+      const after = splitCsvIds(ids)!;
       const check = findCheck(text);
       const key = check?.text ?? text;
       if (split<1 || !text || seen.has(key) || !/^(?:-|REQ-\d+(?:\s*[,，、]\s*REQ-\d+)*)$/i.test(ids)) {
@@ -200,88 +222,74 @@ export function runRecordCaseCommand(params: {
       if (!check) {
         if (!after.length || params.bindingReason!==undefined) throw new CliError("Unknown assertion for correction",2);
         mergedChecks.push({id:newAssertionId(),text,status:"pending",reqs:after});
-        addedBinding = true;
         continue;
       }
-      const before = check.reqs ?? [];
-      if (before.length===after.length && before.every(id=>after.includes(id))) continue;
-      const reason = params.bindingReason?.trim();
-      if (!reason) throw new CliError("Changing an existing binding requires --binding-reason",2);
-      check.bindingHistory = [...(check.bindingHistory??[]),{at:new Date().toISOString(),reason,before,after}];
-      check.reqs=after;
+      replaceBinding(check, after);
     }
   } else if (params.rebind !== undefined) {
     const check = findCheck(params.rebind.trim());
     const reason = params.bindingReason?.trim();
-    if (hasPlanOrChecks || !check || !reason || !params.reqs?.trim() ||
-        (!boundReqs?.length && params.reqs.trim() !== "-")) {
+    if (hasPlanOrChecks || !check || !reason || !boundReqs ||
+        (!boundReqs.length && params.reqs?.trim() !== "-")) {
       throw new CliError("Use --rebind <existing assertion> --req <IDs or -> --binding-reason <reason> separately from --plan/--check.", 2);
     }
-    const before = check.reqs ?? [];
-    const after = [...new Set(boundReqs)];
-    check.bindingHistory = [...(check.bindingHistory ?? []), {
-      at: new Date().toISOString(), reason, before, after,
-    }];
-    check.reqs = after;
+    replaceBinding(check, boundReqs);
   } else if (params.bindingReason !== undefined && !params.requirements?.length) {
     throw new CliError("Use --binding-reason with --bind, --rebind or --require-evidence.", 2);
   }
 
-  if (params.plan?.trim()) {
-    mergedChecks = mergedChecks ?? [];
-    const plannedTexts = params.plan
-      .split(/[;；\n]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    for (const text of plannedTexts) {
-      const found = findCheck(text);
-      if (!found) {
-        mergedChecks.push({
-          id: newAssertionId(),
-          text,
-          status: "pending",
-          ...(boundReqs && boundReqs.length > 0 ? { reqs: boundReqs } : {}),
-        });
-      } else if (boundReqs && boundReqs.length > 0) {
-        found.reqs = [...new Set([...(found.reqs ?? []), ...boundReqs])];
-      }
+  const targets = new Set<CaseAssertion>();
+  function selectOrAdd(text: string): CaseAssertion {
+    let check = findCheck(text);
+    if (!check) {
+      check = { id: newAssertionId(), text, status: "pending" };
+      (mergedChecks ??= []).push(check);
+    }
+    targets.add(check);
+    return check;
+  }
+  for (const text of params.plan?.split(/[;；\n]+/) ?? []) {
+    if (text.trim()) selectOrAdd(text.trim());
+  }
+
+  for (const rawCheck of params.checks ?? []) {
+    const parsed = parseCheckSpec(rawCheck);
+    const found = selectOrAdd(parsed.text);
+    if (target && (params.checks?.length !== 1 || found !== target)) {
+      throw new CliError("--for-check can only accompany a single --check for the same assertion.", 2);
+    }
+    if (found.status === parsed.status && !newEvidence.length) continue;
+    found.id ??= newAssertionId();
+    const decided = parsed.status === "pass" || parsed.status === "fail";
+    const newDecision = found.status !== parsed.status && decided;
+    const blockerChanged = (found.status === "blocked") !== (parsed.status === "blocked");
+    if (decided || wasDecided(found)) found.everDecided = true;
+    found.status = parsed.status;
+    if (decided) delete found.followUp;
+    if (found.status !== "blocked") delete found.blockedBy;
+    if (newDecision || blockerChanged || newEvidence.length > 0) {
+      // The scenario keeps history. Only this observation can prove the new result.
+      found.evidence = newEvidence;
     }
   }
 
-  if (params.checks && params.checks.length > 0) {
-    mergedChecks = mergedChecks ?? [];
-    for (const rawCheck of params.checks) {
-      const parsed = parseCheckSpec(rawCheck);
-      const decided = parsed.status === "pass" || parsed.status === "fail";
-      const found = findCheck(parsed.text);
-      if (target && (params.checks.length !== 1 || found !== target)) {
-        throw new CliError("--for-check can only accompany a single --check for the same assertion.", 2);
+  // Validate the complete target set against saved bindings, before deriving any results.
+  if (targets.size && boundReqs?.length) {
+    const changed = [...targets].filter(check => {
+      const before = checkReqs(originals.get(check));
+      return boundReqs.some(req => !before.has(req));
+    });
+    if (changed.length && targets.size > 1 && boundReqs.length > 1) {
+      const names = [...targets].map(check => originals.get(check)?.id ? "@" + check.id : check.text);
+      throw new CliError(`${caseId} ${names.join("、")}: ambiguous --req for multiple assertions. Specify each target separately, e.g. --bind '日期=REQ-19' --bind '打卡=REQ-28'. Use --binding-reason for corrections.`, 2);
+    }
+    for (const check of changed) {
+      const saved = originals.get(check);
+      if (saved && (checkReqs(saved).size || wasDecided(saved))) {
+        const name = saved.id ? "@" + saved.id : saved.text;
+        throw new CliError(`${caseId} ${name}: omit --req to preserve the binding. To correct it use --bind '${name}=REQ-01,REQ-02' --binding-reason <reason> separately.`, 2);
       }
-      if (found) {
-        found.id ??= newAssertionId();
-        const newDecision = found.status !== parsed.status && decided;
-        const blockerChanged = (found.status === "blocked") !== (parsed.status === "blocked");
-        if (decided || wasDecided(found)) found.everDecided = true;
-        found.status = parsed.status;
-        if (decided) delete found.followUp;
-        if (found.status !== "blocked") delete found.blockedBy;
-        if (boundReqs && boundReqs.length > 0) {
-          found.reqs = [...new Set([...(found.reqs ?? []), ...boundReqs])];
-        }
-        if (newDecision || blockerChanged || newEvidence.length > 0) {
-          // The scenario keeps history. Only this observation can prove the new result.
-          found.evidence = newEvidence;
-        }
-      } else {
-        mergedChecks.push({
-          id: newAssertionId(),
-          text: parsed.text,
-          status: parsed.status,
-          ...(decided ? { everDecided: true } : {}),
-          ...(boundReqs && boundReqs.length > 0 ? { reqs: boundReqs } : {}),
-          ...(newEvidence.length > 0 ? { evidence: newEvidence } : {}),
-        });
-      }
+      check.reqs = boundReqs;
     }
   }
 
@@ -317,7 +325,7 @@ export function runRecordCaseCommand(params: {
     configured.add(check);
     check.id ??= newAssertionId();
     const after = [...new Set(rules)];
-    const previous = original(check);
+    const previous = originals.get(check);
     if (previous && wasDecided(previous)) {
       check.everDecided = true;
       // The implicit file rule checks the response body, even when HTTP alone would pass.
@@ -338,7 +346,7 @@ export function runRecordCaseCommand(params: {
 
   // Merge scenario-level evidence incrementally when using --plan/--check
   const finalEvidence = (() => {
-    if (hasPlanOrChecks && existing?.evidence?.length) {
+    if (hasPlanOrChecks && newEvidence.length > 0 && existing?.evidence?.length) {
       const evMap = new Map(existing.evidence.map((e) => [e.path, e]));
       for (const ev of newEvidence) evMap.set(ev.path, ev);
       return [...evMap.values()];
@@ -346,23 +354,25 @@ export function runRecordCaseCommand(params: {
     return newEvidence.length > 0 ? newEvidence : (existing?.evidence ?? []);
   })();
 
-  // Auto-derive status from assertions when --plan/--check is active and --status not explicitly forced
+  // Respect a manual decision when only notes, evidence or bindings changed.
+  const statusChanged = mergedChecks?.some(check => originals.get(check)?.status !== check.status);
   const status = params.status
     ? normalizeCanonicalCaseStatus(params.status)
-    : (hasPlanOrChecks || addedBinding) && mergedChecks && mergedChecks.length > 0
+    : statusChanged && mergedChecks
       ? deriveCaseStatusFromChecks(mergedChecks)
-      : existing!.status;
+      : existing?.status;
+  if (!status) throw new CliError("Provide at least one assertion or a scenario status.", 2);
 
   // Re-evaluate only the bindings touched by a status or membership change.
   // Evidence, notes and repeated identical checks preserve adjudicated results.
   const affected = new Set<string>();
   for (const check of mergedChecks ?? []) {
-    const previous = original(check);
-    const before = previous?.reqs ?? [];
-    const after = check.reqs ?? [];
+    const previous = originals.get(check);
+    const before = checkReqs(previous);
+    const after = checkReqs(check);
     for (const id of [...before, ...after]) {
-      if (previous?.status !== check.status || before.includes(id) !== after.includes(id)) {
-        affected.add(id.trim().toUpperCase());
+      if (previous?.status !== check.status || before.has(id) !== after.has(id)) {
+        affected.add(id);
       }
     }
   }
@@ -441,7 +451,7 @@ export function runRecordCaseCommand(params: {
   };
 
   const changes = (mergedChecks ?? []).flatMap(c => {
-    const old = original(c);
+    const old = originals.get(c);
     const before = old?.reqs ?? [], after = c.reqs ?? [];
     const requirementCorrection = c.requirementHistory?.[old?.requirementHistory?.length ?? 0];
     return old?.status === c.status && old.text === c.text && old.id === c.id &&
@@ -452,9 +462,12 @@ export function runRecordCaseCommand(params: {
         blockedBy: c.blockedBy, followUp: c.followUp }];
   });
   StoredCaseResultSchema.parse({...item,updatedAt:new Date().toISOString()});
-  const saved = params.dryRun ? {filePath:caseResultsFilePath(runDir,params.round),replaced:!!existing,file:existingFile}
+  const write = !params.dryRun && (!existing || !isDeepStrictEqual(existing, {
+    ...item, ...(existing.updatedAt ? { updatedAt: existing.updatedAt } : {}),
+  }));
+  const saved = !write ? {filePath:caseResultsFilePath(runDir,params.round),replaced:!!existing,file:existingFile}
     : upsertCaseResult(runDir, params.round, item);
-  if (!params.dryRun) syncReportStatusBlock(runDir, roundObj, "facts");
+  if (write) syncReportStatusBlock(runDir, roundObj, "facts");
   const review = reviewCore(runDir, params.round);
 
   return {

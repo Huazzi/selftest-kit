@@ -331,6 +331,7 @@ export function formatRoundWork(work: ReturnType<typeof roundWork>, all = false)
   const branch = (g: CoreGap) => [branchLabel(g), g.behavior !== g.caseId && g.behavior].filter(Boolean).join(" ");
   const lines = [roundHeadline(decision)];
   if (ledgerWarning) lines.push("[WARN] " + ledgerWarning);
+  for (const warning of work.reqCoverage?.warnings ?? []) lines.push("覆盖复核 · " + warning);
   for (const risk of [...decision.coreRisks].sort(pendingFirst)) {
     const title = onlyBlocked(risk) ? "核心受阻" : "优先核对";
     lines.push([title, risk.branches.map(branch).join("、"), risk.reason, risk.next].filter(Boolean).join(" · "));

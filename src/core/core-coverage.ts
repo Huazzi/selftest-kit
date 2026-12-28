@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { computeCoverageCounts, normalizeCaseStatus, type CoverageMatrixRow, resolveCoverageMatrix } from "../ui-server/report-parser.js";
 import { resolveRoundDefects } from "./defect-store.js";
+import { bindingWarnings, linkFailures } from "./failure-links.js";
 import { type CharterLintResult, lintCharterMarkdown } from "./charter-linter.js";
 import { checkEvidence, type EvidenceAction, type EvidenceObservation, evidenceSteps, invalidEvidenceReference, localEvidenceFile } from "./assertion-evidence.js";
 
@@ -78,7 +79,8 @@ function auditAssertions(
         if (valid.some(c => c.reqs?.includes(req)) && !stillFailed(req)) partial.add(req);
         else partial.delete(req);
       }
-      row.verifiedReqs = (row.verifiedReqs ?? []).filter(req => !affected.has(req));
+      // Keep contradictory passes visible until the attribution check below can report them.
+      row.verifiedReqs = (row.verifiedReqs ?? []).filter(req => !affected.has(req) || stillFailed(req));
       const recordedFailure = row.normalizedStatus === "fail" || !!row.failedReqs?.length ||
         row.checks.some(c => c.recordedStatus === "fail");
       row.failedReqs = (row.failedReqs ?? []).filter(req => !affected.has(req) || stillFailed(req));
@@ -130,20 +132,29 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
   if (annotated) for (const row of rows) {
     const id = row.caseId.split(/\s+/)[0]!;
     const mapped = charter.caseReqs?.[id] ?? [];
-    const complete = row.verifiedReqs ?? [], bad = row.failedReqs ?? [], some = row.partialReqs ?? [];
-    // Record any open (pending/blocked) assertion bindings for this row
-    if (row.checks) {
-      for (const chk of row.checks) {
-        if (chk.status === "pending" || chk.status === "blocked") {
-          for (const r of chk.reqs ?? []) {
-            const norm = r.trim().toUpperCase();
-            if (norm) reqHasOpenChecks.add(norm);
-          }
-        }
+    const failures = new Set<string>(), outside = new Set<string>();
+    for (const check of row.checks ?? []) {
+      for (const req of check.reqs ?? []) {
+        const norm = req.trim().toUpperCase();
+        if (!mapped.includes(norm)) outside.add(norm);
+        else if (check.status === "fail") failures.add(norm);
+        else if (check.status === "pending" || check.status === "blocked") reqHasOpenChecks.add(norm);
       }
     }
+    // Correct only the effective matrix. Keep the operator's original annotations for review.
+    const contradicted = row.verifiedReqs?.filter(req => failures.has(req)) ?? [];
+    if (contradicted.length) {
+      issues.push(id + " 的 " + contradicted.join("、") + " 标为通过但有效断言失败，请核对标注");
+      row.verifiedReqs = row.verifiedReqs!.filter(req => !failures.has(req));
+      row.failedReqs = [...new Set([...row.failedReqs ?? [], ...contradicted])];
+    }
+    if (outside.size) issues.push(id + " 的断言绑定与清单不符：" + [...outside].join("、"));
+    if (contradicted.length || outside.size) conflictingCases.push(id);
+    const complete = row.verifiedReqs ?? [], bad = row.failedReqs ?? [], some = row.partialReqs ?? [];
     const claims = [...complete, ...bad, ...some];
     const tested = ["pass", "fail", "partial"].includes(row.normalizedStatus);
+    const backed = evidenced?.has(row) ?? row.evidenceLinks.some(link => localEvidenceFile(realpathSync(runDir), link.target));
+    if (tested && backed) failures.forEach(req => failed.add(req));
     if (seen.has(id)) issues.push(id + " 用例重复");
     seen.add(id);
     if (!claims.length) {
@@ -154,8 +165,7 @@ export function requirementCoverage(runDir: string, charter: CharterLintResult, 
       some.some(req => complete.includes(req) || bad.includes(req)) ||
       bad.some(req => complete.includes(req));
     const conflicting = claims.some(req => !mapped.includes(req)) || overlap;
-    if (conflicting) conflictingCases.push(id);
-    const backed = evidenced?.has(row) ?? row.evidenceLinks.some(link => localEvidenceFile(realpathSync(runDir), link.target));
+    if (conflicting && !conflictingCases.includes(id)) conflictingCases.push(id);
     if (!tested || !backed) {
       issues.push(id + " 的 REQ 标注缺少有效结果或本地证据");
     } else if (row.normalizedStatus === "pass" && bad.length > 0) {
@@ -225,7 +235,7 @@ export function coverageText(c: ReturnType<typeof requirementCoverage>) {
     ? (c.validVerified ? show(c.validVerified) + passFailSuffix + "（含 " + c.issues.length + " 项标注异常）" : "标注无效")
     : show(c.verified) + passFailSuffix;
   return "REQ 计划 " + show(c.planned) + " · 核心计划 " + show(c.corePlanned) +
-    " · 实际完整验证 " + actual +
+    " · 有明确结论的需求点 " + actual +
     (summary ? " · 部分验证 " + summary.partialIds.length : "");
 }
 
@@ -294,11 +304,13 @@ export function reviewCore(runDir: string, round: string, reportPath = join(runD
     }
   }
   const reqCoverage = lint && requirementCoverage(runDir, lint, matrix.rows, evidenced);
+  const failures = linkFailures(matrix.rows, defects);
+  if (reqCoverage && defectSource === "defects-json") reqCoverage.warnings.push(...bindingWarnings(failures));
   const coreGaps: CoreGap[] = [];
   const namedCases: string[] = [], namedChecks: string[] = [], partialChecks: string[] = [];
   const summary = { matrix, reqCoverage, assertionCoverage, coreGaps, evidencedCount: evidenced.size,
     verifiedScope: undefined as string | undefined,
-    plan, reportMarkdown, defects, defectSource, defectConflict, invalidReferences,
+    plan, reportMarkdown, defects, defectSource, defectConflict, failures, invalidReferences,
     charterPresent: charter !== null, charterValid: lint?.ok ?? false, testedCoreCount: 0 };
   if (!plan?.coreCases.length) return { ...summary, coreCoverage: undefined };
 

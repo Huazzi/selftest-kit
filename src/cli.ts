@@ -881,17 +881,17 @@ export function buildProgram(): Command {
     .option("--layer <layer>", "Optional layer (ui | api | db | other)")
     .option("--dimensions <list>", "Optional comma-separated product dimensions (FUNC,RULE,ERR,VIEW,CONS)")
     .option("--source <source>", "Independent expectation source (e.g. PRD §2.1 | EXP-xxx | 待确认)")
-    .option("--plan <assertions>", "Semicolon-separated assertion checklist to initialize/append as pending (e.g. '来源范围;去重;再次发布')")
-    .option("--check <expr>", "Update/add an assertion result ('断言=pass|fail|pending|blocked' or 'pass:断言'; repeatable)", collectOption, [])
+    .option("--plan <assertions>", "Declare pending assertions, e.g. '来源范围;去重;再次发布' (repeatable)", collectOption, [])
+    .option("--check <expr>", "Record '@A01=pass|fail|pending|blocked' or 'pass:断言' (repeatable). Omit --req to keep bindings", collectOption, [])
     .option("--for-check <@id>", "Target one existing assertion (e.g. @A02). With --check use only one matching result", collectOption, [])
     .option("--blocked-by <id>", "Link a blocked --for-check target to an active defect in this round instead of --reason and --next", collectOption, [])
     .option("--require-evidence <selector=list>", "Set all rules for one assertion, e.g. '@A01=array:data.list,role:student,page:after@student'. Rules: http, json:path, array:path, page[:label[@role]], db:label. Response constraints: role:name, path:/tasks/42, request:id, action:id. Omit to keep existing rules", collectOption, [])
     .option("--rename-check <@id=text>", "Reword an assertion without changing its ID, requirements or bindings")
-    .option("--bind <text=REQs>", "Bind exact assertions (repeatable). Preview with --dry-run, save, then run --check separately", collectOption, [])
+    .option("--bind <selector=REQs>", "Bind each target once: --bind '日期=REQ-19' --bind '打卡=REQ-28'. Correct with --bind '@A01=REQ-19' --binding-reason <reason>. Preview with --dry-run, save, then run --check separately", collectOption, [])
     .option("--dry-run", "Preview case changes without saving")
-    .option("--rebind <text>", "Replace one existing assertion’s REQs using --req (use - to clear)")
+    .option("--rebind <selector>", "Replace one existing assertion’s REQs using --req and --binding-reason (use --req - to clear)")
     .option("--binding-reason <reason>", "Required for REQ corrections or replacing/removing evidence rules after any pass/fail, including the implicit file rule. Submit these corrections separately. Reordering and adding to explicit rules are exempt")
-    .option("--req <list>", "REQ ID(s) bound to the assertions declared/updated by --plan or --check (e.g. REQ-28,REQ-29)")
+    .option("--req <list>", "Bind one assertion to one or more REQs, or several assertions to one REQ. Use --bind for multiple targets with multiple REQs", collectOption, [])
     .option("--verified-reqs <list>", "Comma/ideographic-comma separated fully evidenced passed REQ IDs")
     .option("--passed-reqs <list>", "Alias of --verified-reqs (fully evidenced passed REQ IDs)")
     .option("--failed-reqs <list>", "Comma/ideographic-comma separated fully evidenced failed REQ IDs")
@@ -919,13 +919,13 @@ export function buildProgram(): Command {
         dimensions: opts.dimensions,
         status: opts.status,
         source: opts.source,
-        plan: opts.plan,
+        plan: opts.plan.join(";"),
         checks: opts.check,
         forCheck: opts.forCheck[0],
         blockedBy: opts.blockedBy[0],
         requirements: opts.requireEvidence,
         renameCheck: opts.renameCheck,
-        reqs: opts.req,
+        reqs: opts.req.length ? opts.req.join(",") : undefined,
         bindings: opts.bind, dryRun: opts.dryRun,
         rebind: opts.rebind,
         bindingReason: opts.bindingReason,
@@ -955,6 +955,7 @@ export function buildProgram(): Command {
               (c.blockedBy ? " 受阻于 " + c.blockedBy : c.followUp ? " " + c.followUp.reason + " → " + c.followUp.next : "")),
             ...(r.rederivedReqs.length ? ["  Recalculated: " + r.rederivedReqs.join(", ")] : []),
             ...(r.reqCoverage?.issues ?? []).map(w => "  [WARN] " + w),
+            ...(r.reqCoverage?.warnings ?? []).map(w => "  [覆盖复核] " + w),
           ].join("\n"),
         g.json,
       );
@@ -1841,7 +1842,7 @@ export function buildProgram(): Command {
             ...r.sanitize.findings.map(f => `  [脱敏] ${f.file}:L${f.line} [${f.rule}]`),
             ...(r.sanitize.skippedBinaryFiles ? ["  图片和二进制附件未做文本脱敏扫描，外发前请人工复核。"] : []),
             ...r.warnings.filter(w => !r.gates.report.issues.includes(w) && !r.gates.assertions.issues.includes(w) &&
-              w !== r.coreCoverage?.warning && !r.reqCoverage?.warnings.includes(w) &&
+              w !== r.coreCoverage?.warning &&
               !w.includes("未替换模板占位符")).map(w => "  [WARN] " + w),
             ...(r.groupedActions ? [r.groupedActions.markdownTable] : []),
           ].join("\n"),
