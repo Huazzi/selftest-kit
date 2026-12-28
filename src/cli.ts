@@ -125,42 +125,70 @@ function collectOption(value: string, previous: string[]): string[] {
 
 export function buildProgram(): Command {
   const program = new Command();
+  const titles: Record<string, string> = {
+    "Usage:": "用法",
+    "Arguments:": "参数",
+    "Options:": "选项",
+    "Global Options:": "全局选项",
+    "Commands:": "子命令",
+  };
 
   program
     .name("selftest")
-    .description(
-      "Deterministic CLI for AI local self-testing (selftest-kit for Codex)",
-    )
-    .version("0.1.0")
-    .option("--json", "Output machine-readable JSON")
-    .option("--cwd <dir>", "Working directory of the target repository")
-    .option("--config <path>", "Explicit path to selftest config.yaml")
-    .option("--workspace <path>", "Explicit path to selftest workspace root");
+    .description("供 Codex 使用的本地自测工具包")
+    .configureHelp({
+      styleTitle: title => titles[title] ?? title,
+      styleOptionDescription: text => text.replace(/ \(default: (.+)\)$/, " （默认值为$1）"),
+      // 汉字和全角标点在终端中占两列。
+      displayWidth: text => text.replace(/[\p{Script=Han}、。‘’“”【】《》\uFF01-\uFF60]/gu, "  ").length,
+    })
+    .helpOption("-h, --help", "显示帮助信息")
+    .helpCommand("help [command]", "查看指定命令的帮助")
+    .version("0.1.0", "-V, --version", "输出版本号")
+    .option("--json", "输出便于程序读取的 JSON")
+    .option("--cwd <dir>", "指定目标仓库的工作目录")
+    .option("--config <path>", "指定自测配置文件 config.yaml 的路径")
+    .option("--workspace <path>", "指定自测工作区根目录");
 
-  const assets = program.command("assets").description("Local project assets. Navigation only, never product expectations.");
-  assets.command("bootstrap").option("--repo-scan").option("--from-runs").option("--dry-run")
+  const assets = program.command("assets").description("管理本地项目资产，仅供定位，不作为验收依据");
+  assets.command("bootstrap")
+    .description("从本地配置、仓库或历史记录中整理候选资产")
+    .option("--repo-scan", "扫描项目仓库，提取页面和接口等线索")
+    .option("--from-runs", "从历史自测任务中提取候选资产")
+    .option("--dry-run", "仅预览整理结果，不写入文件")
     .action((opts,cmd)=>{
       const g=getGlobalOpts(cmd);
       emitResult(bootstrap(loadConfig(g.cwd,g),opts), r=>JSON.stringify(r,null,2),g.json);
     });
-  assets.command("find").option("--api <path>").option("--route <path>").option("--role <role>").option("--text <keyword>")
+  assets.command("find")
+    .description("按接口、页面、角色或关键词查找资产")
+    .option("--api <path>", "接口路径")
+    .option("--route <path>", "页面路由")
+    .option("--role <role>", "角色别名")
+    .option("--text <keyword>", "搜索关键词")
     .action((opts,cmd)=>{
       const g=getGlobalOpts(cmd);
       emitResult(findAssets(loadConfig(g.cwd,g).workspaceRoot,opts), rows=>rows.map(a=>[a.id,a.kind,a.status,a.note,a.lastVerified].join(" ")).join("\n"),g.json);
     });
   for (const name of ["capture","review"]) {
-    const action = assets.command(name).requiredOption("--run <id>").requiredOption("--round <round>")
-      .requiredOption("--id <asset>").option("--evidence <path>", "File relative to evidence/<round>");
-    if (name==="capture") action.requiredOption("--kind <kind>","fixture, flow, knowledge or probe")
-      .option("--from-label <label>","Successful api batch --label").option("--file <path>")
-      .option("--note <text>").option("--role <role>");
-    else action.requiredOption("--outcome <outcome>","contract, product, or verified for knowledge/probe");
+    const action = assets.command(name)
+      .description(name === "capture" ? "从本轮记录提取候选资产" : "依据本轮证据复核已有资产")
+      .requiredOption("--run <id>", "自测任务 ID")
+      .requiredOption("--round <round>", "目标轮次，例如 R1")
+      .requiredOption("--id <asset>", "资产编号")
+      .option("--evidence <path>", "证据文件路径，相对于 evidence/<round>");
+    if (name==="capture") action.requiredOption("--kind <kind>","资产类型，可选 fixture、flow、knowledge 或 probe")
+      .option("--from-label <label>", "已成功执行的 api batch 所用的 --label")
+      .option("--file <path>", "流程、查询或知识条目的来源文件")
+      .option("--note <text>", "脱敏后的资产说明")
+      .option("--role <role>", "资产关联的角色别名");
+    else action.requiredOption("--outcome <outcome>","复核结果，可选 contract、product 或 verified（fixture 需通过回放验证）");
     action.action((opts,cmd)=>{
       const g=getGlobalOpts(cmd);
       emitResult(assetCommand(loadConfig(g.cwd,g),opts),r=>JSON.stringify(r),g.json);
     });
   }
-  assets.command("index").action((_opts,cmd)=>{
+  assets.command("index").description("更新资产索引 assets/catalog.md").action((_opts,cmd)=>{
     const g=getGlobalOpts(cmd);
     catalog(loadConfig(g.cwd,g).workspaceRoot);
     emitResult({ok:true},()=>"Updated assets/catalog.md",g.json);
@@ -169,18 +197,18 @@ export function buildProgram(): Command {
   // --- init ---
   program
     .command("init")
-    .description("Initialize local selftest workspace (supports single-repo or split backend+frontend parent dir)")
-    .option("--name <projectName>", "Project name for config.yaml")
-    .option("--workspace-root <path>", "Workspace directory (default: ./selftest)")
-    .option("--backend-repo <path>", "Optional backend git repo path (multi-repo mode)")
-    .option("--frontend-repo <path>", "Optional frontend git repo path (multi-repo mode)")
-    .option("--blackbox", "Pure black-box mode with no local code repository (repo_mode=none)")
-    .option("--no-repo", "Alias for --blackbox (repo_mode=none)")
+    .description("初始化自测工作区，支持单仓库、前后端分仓和纯黑盒模式")
+    .option("--name <projectName>", "写入 config.yaml 的项目名称")
+    .option("--workspace-root <path>", "工作区目录，默认为 ./selftest")
+    .option("--backend-repo <path>", "多仓库模式下的后端 Git 仓库路径")
+    .option("--frontend-repo <path>", "多仓库模式下的前端 Git 仓库路径")
+    .option("--blackbox", "启用纯黑盒模式，无需本地代码仓库（repo_mode=none）")
+    .option("--no-repo", "等同于 --blackbox（repo_mode=none）")
     .option(
       "--local-skill",
-      "Install Codex skill into ./.agents/skills/selftest/ as well",
+      "同时将 Codex Skill 安装到 ./.agents/skills/selftest/",
     )
-    .option("--force", "Overwrite existing template files")
+    .option("--force", "覆盖已有的模板文件")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = runInit({
@@ -222,10 +250,10 @@ export function buildProgram(): Command {
   // --- install-skill ---
   program
     .command("install-skill")
-    .description("Install selftest Codex skill globally (~/.agents/skills) or locally")
-    .option("--global", "Install into ~/.agents/skills/selftest", true)
-    .option("--local", "Install into ./.agents/skills/selftest")
-    .option("--target <dir>", "Custom installation directory")
+    .description("将自测 Skill 安装到全局或当前项目")
+    .option("--global", "安装到 ~/.agents/skills/selftest", true)
+    .option("--local", "安装到 ./.agents/skills/selftest")
+    .option("--target <dir>", "自定义安装目录")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = installSkill({
@@ -243,13 +271,13 @@ export function buildProgram(): Command {
   // --- config ---
   const configCmd = program
     .command("config")
-    .description("Safe helpers to update selftest/config.yaml while preserving comments");
+    .description("更新 selftest/config.yaml 并保留注释");
   configCmd
     .command("set-ego-profile")
-    .description("Set browser.ego.profile_id (or role ego_profile_id) in selftest/config.yaml")
-    .requiredOption("--profile <profileId>", "Ego Lite profile ID to use")
-    .option("--role <roleName>", "Optional role name under browser.roles")
-    .option("--set-driver", "Also set browser.enabled=true and browser.driver=ego-browser")
+    .description("设置 browser.ego.profile_id 或指定角色的 ego_profile_id")
+    .requiredOption("--profile <profileId>", "要使用的 Ego Lite 配置 ID")
+    .option("--role <roleName>", "指定 browser.roles 中的角色名")
+    .option("--set-driver", "同时设置 browser.enabled=true 和 browser.driver=ego-browser")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = setEgoProfileCommand({
@@ -275,20 +303,20 @@ export function buildProgram(): Command {
     });
 
   // --- mcp render ---
-  const mcpCmd = program.command("mcp").description("Codex MCP configuration helpers");
+  const mcpCmd = program.command("mcp").description("生成 Codex 的 MCP 配置");
   mcpCmd
     .command("render")
-    .description("Render Codex .codex/config.toml MCP blocks (DBHub / Playwright)")
-    .option("--db", "Include DBHub stdio readonly MCP server")
-    .option("--playwright", "Include Playwright MCP server (defaults to --headless --isolated)")
-    .option("--headless", "Force headless mode for Playwright MCP (no window popup)")
-    .option("--headed", "Force headed mode for Playwright MCP (interactive debugging)")
-    .option("--no-isolated", "Disable --isolated flag for Playwright MCP")
-    .option("--browser <engine>", "Playwright browser engine (chromium | chrome | msedge | firefox | webkit)")
-    .option("--viewport <WxH>", "Playwright viewport size (e.g. 1280x800)")
-    .option("--storage-state <path>", "Playwright --storage-state JSON path (resolved to absolute path)")
-    .option("--output-dir <path>", "Playwright --output-dir path (resolved to absolute path)")
-    .option("--write <path>", "Append rendered blocks into target TOML file")
+    .description("生成 .codex/config.toml 中的 DBHub 或 Playwright 配置段")
+    .option("--db", "包含通过标准输入输出通信的只读 DBHub 服务")
+    .option("--playwright", "包含 Playwright MCP 服务，默认启用 --headless --isolated")
+    .option("--headless", "强制 Playwright MCP 在无界面模式下运行")
+    .option("--headed", "显示 Playwright MCP 浏览器窗口，便于交互调试")
+    .option("--no-isolated", "禁用 Playwright MCP 的 --isolated 选项")
+    .option("--browser <engine>", "浏览器引擎，可选 chromium、chrome、msedge、firefox 或 webkit")
+    .option("--viewport <WxH>", "浏览器视口大小，例如 1280x800")
+    .option("--storage-state <path>", "Playwright --storage-state 的 JSON 文件路径，自动转为绝对路径")
+    .option("--output-dir <path>", "Playwright --output-dir 的目录路径，自动转为绝对路径")
+    .option("--write <path>", "将生成的配置段追加到指定 TOML 文件")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       if (opts.headless && opts.headed) {
@@ -328,19 +356,19 @@ export function buildProgram(): Command {
   // --- preflight ---
   program
     .command("preflight")
-    .description("Stage 0 capability preflight (only checks requested capabilities)")
+    .description("执行阶段 0 预检，只检查指定能力")
     .option(
       "--capabilities <list>",
-      "Comma-separated capabilities: api,db,ui",
+      "要检查的能力，可选 api、db、ui，多项用逗号分隔",
       "api",
     )
-    .option("--roles <list>", "Comma-separated browser role names to validate")
-    .option("--run <runId>", "Exclude the current run when checking for shared resources")
-    .option("--driver <driver>", "Override browser driver (agent-browser | playwright-mcp | ego-browser)")
-    .option("--ego-profile <profileId>", "Override ego-browser profile ID for this check")
-    .option("--allow-headed-mismatch", "Explicitly allow Playwright MCP headless/headed mismatch (only for approved CAPTCHA/debugging)")
-    .option("--prd-url <url>", "Optional PRD URL(s) (e.g. Feishu/Lark doc link) to check access before Stage 1", collectOption, [])
-    .option("--skip-http", "Skip live HTTP health check probe")
+    .option("--roles <list>", "要验证的浏览器角色名，多个用逗号分隔")
+    .option("--run <runId>", "检查资源冲突时排除当前自测任务")
+    .option("--driver <driver>", "指定浏览器驱动，可选 agent-browser、playwright-mcp 或 ego-browser")
+    .option("--ego-profile <profileId>", "仅为本次预检指定 ego-browser 配置 ID")
+    .option("--allow-headed-mismatch", "允许 Playwright MCP 窗口模式与配置不符，仅限已获准的验证码处理或调试")
+    .option("--prd-url <url>", "在阶段 1 前检查 PRD 链接是否可访问，可重复指定", collectOption, [])
+    .option("--skip-http", "跳过在线 HTTP 健康检查")
     .action(async (opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const capabilities = String(opts.capabilities || "")
@@ -382,11 +410,11 @@ export function buildProgram(): Command {
   // --- dispatch analyze ---
   const dispatchCmd = program
     .command("dispatch")
-    .description("Stage 1 diff analysis and conservative escalation helper");
+    .description("根据阶段 1 的代码差异建议测试范围");
   dispatchCmd
     .command("analyze")
-    .description("Analyze git diff and recommend test dispatch & escalation")
-    .option("--base <ref>", "Git base ref to diff against (default from config.yaml)")
+    .description("分析 Git 差异，建议测试分工及是否扩大范围")
+    .option("--base <ref>", "用于比较的 Git 基准，默认读取 config.yaml")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = runDispatchAnalyze({
@@ -424,18 +452,18 @@ export function buildProgram(): Command {
   // --- run ---
   const runCmd = program
     .command("run")
-    .description("Manage requirement run directories, rounds, metrics, and A/B comparisons");
+    .description("管理自测任务、轮次、执行指标和对比结果");
 
   runCmd
     .command("start")
-    .description("Create a new requirement run directory (<runId>-<slug>) with R1")
-    .requiredOption("--slug <slug>", "Short English feature slug (e.g. order-submit)")
-    .option("--title <title>", "Human-readable requirement title for charter.md")
-    .option("--branch <branch>", "Override detected git branch")
-    .option("--target-ref <ref>", "User-specified target branch/commit under test (kept separate from local workspace branch)")
-    .option("--deployed-version <ver>", "Verified test-server deployed version/commit (or '未知')")
-    .option("--driver <driver>", "Browser driver for R1 (agent-browser | playwright-mcp | ego-browser)")
-    .option("--prd <path>", "Local PRD file/directory path(s) to fingerprint in run.json", collectOption, [])
+    .description("创建自测任务目录 <runId>-<slug> 并开启首轮 R1")
+    .requiredOption("--slug <slug>", "功能的英文短标识，例如 order-submit")
+    .option("--title <title>", "写入 charter.md 的需求标题")
+    .option("--branch <branch>", "覆盖自动检测到的 Git 分支")
+    .option("--target-ref <ref>", "指定待测分支或提交，单独记录，不改变本地工作分支")
+    .option("--deployed-version <ver>", "已核实的测试服部署版本或提交，无法确认时填“未知”")
+    .option("--driver <driver>", "首轮浏览器驱动，可选 agent-browser、playwright-mcp 或 ego-browser")
+    .option("--prd <path>", "本地 PRD 文件或目录，指纹写入 run.json，可重复指定", collectOption, [])
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = runStartCommand({
@@ -460,12 +488,12 @@ export function buildProgram(): Command {
 
   runCmd
     .command("next-round")
-    .description("Open next round (R2, R3...) under an existing runId")
-    .requiredOption("--run <runId>", "Existing runId")
-    .option("--driver <driver>", "Browser driver for this round (useful for A/B bake-off)")
-    .option("--target-ref <ref>", "User-specified target branch/commit under test")
-    .option("--deployed-version <ver>", "Verified test-server deployed version/commit (or '未知')")
-    .option("--prd <path>", "Local PRD file/directory path(s) to fingerprint for this round", collectOption, [])
+    .description("为已有任务开启下一轮自测（R2、R3 等）")
+    .requiredOption("--run <runId>", "已有自测任务的 ID")
+    .option("--driver <driver>", "本轮浏览器驱动，可用于跨轮对比")
+    .option("--target-ref <ref>", "指定待测分支或提交")
+    .option("--deployed-version <ver>", "已核实的测试服部署版本或提交，无法确认时填“未知”")
+    .option("--prd <path>", "本轮要计算指纹的本地 PRD 文件或目录，可重复指定", collectOption, [])
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = runNextRoundCommand({
@@ -487,8 +515,8 @@ export function buildProgram(): Command {
 
   runCmd
     .command("status")
-    .description("Show run.json status summary for a runId")
-    .requiredOption("--run <runId>", "Target runId")
+    .description("查看指定任务在 run.json 中的状态摘要")
+    .requiredOption("--run <runId>", "自测任务 ID")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = runStatusCommand({
@@ -514,8 +542,8 @@ export function buildProgram(): Command {
   runCmd
     .command("review")
     .description("查看核证与审核版本，或记录用户对指定版本的明确确认")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次")
     .option("--gate <gate>", "charter 确认执行清单 | report 审阅报告")
     .option("--revision <revision>", "本次预览显示的完整清单或报告版本")
     .option("--by <name>", "实际审核人")
@@ -540,9 +568,9 @@ export function buildProgram(): Command {
     .command("pace")
     .description("只读查看执行预算、核心验证优先级和随缺陷复测的分支")
     .option("--all", "另列可选探索、暂缓项、已有结果、REQ 统计和证据诊断（--json 始终保留明细）")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round")
-    .option("--target-min <n>", "Target minutes (5-120; defaults to start marker or 30)")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次")
+    .option("--target-min <n>", "目标时长（5–120 分钟），默认沿用开始时的设置，未设置时为 30 分钟")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const targetMin =
@@ -567,13 +595,13 @@ export function buildProgram(): Command {
 
   runCmd
     .command("resume")
-    .description("开启独立计时段，默认续测核心缺口与已指定的复测，排除段间等待")
+    .description("分段计时，默认续测核心缺口和指定复测项，不计段间等待")
     .option("--all", "另列可选探索、暂缓项、已有结果、REQ 统计和证据诊断（--json 始终保留明细）")
-    .option("--roles <list>", "Comma-separated configured role aliases for conflict checks")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
-    .option("--target-min <n>", "Target budget minutes for this follow-up segment (5-120, default: 30)", "30")
-    .option("--note <text>", "Optional note describing follow-up scope")
+    .option("--roles <list>", "用于检查冲突的角色别名，多个用逗号分隔")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
+    .option("--target-min <n>", "本段续测预算（5–120 分钟）", "30")
+    .option("--note <text>", "补充说明本段续测范围")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = runResumeCommand({
@@ -601,17 +629,17 @@ export function buildProgram(): Command {
 
   runCmd
     .command("metrics")
-    .description("Record execution metrics for a round (supports --from-log auto aggregation)")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
-    .option("--from-log", "Auto-aggregate duration, steps, failures, retries & phase breakdown from step-log-R<n>.jsonl")
-    .option("--driver <driver>", "Browser driver used")
-    .option("--duration-sec <n>", "Total execution duration in seconds")
-    .option("--auth-failures <n>", "Count of login/session failures")
-    .option("--steps-total <n>", "Total UI steps attempted")
-    .option("--steps-failed <n>", "Failed UI steps count")
-    .option("--steps-retries <n>", "Retried UI steps count")
-    .option("--notes <text>", "Notes on stability or anomalies")
+    .description("记录本轮执行指标，可用 --from-log 自动汇总")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
+    .option("--from-log", "从 step-log-R<n>.jsonl 汇总耗时、步骤、失败、重试和各阶段用时")
+    .option("--driver <driver>", "实际使用的浏览器驱动")
+    .option("--duration-sec <n>", "执行总时长（秒）")
+    .option("--auth-failures <n>", "登录或会话失败次数")
+    .option("--steps-total <n>", "尝试执行的 UI 步骤总数")
+    .option("--steps-failed <n>", "失败的 UI 步骤数")
+    .option("--steps-retries <n>", "重试的 UI 步骤数")
+    .option("--notes <text>", "稳定性或异常情况说明")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = runMetricsCommand({
@@ -662,25 +690,25 @@ export function buildProgram(): Command {
 
   runCmd
     .command("log-step")
-    .option("--case <id>", "Timing case ID")
-    .option("--worker <id>", "Timing attribution only")
-    .option("--group <id>", "Timing group")
-    .option("--category <name>", "Timing category: plan|data|db|env|analysis|report")
-    .description("Append a structured step entry to step-log-R<n>.jsonl (for MCP tools like playwright-mcp)")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
-    .option("--phase <phase>", "Step phase: prep | exec | evidence | recover", "exec")
-    .requiredOption("--action <summary>", "Short action summary")
-    .option("--activity", "Non-UI interval: --action start|plan|data|env|db|db-down|db-probe|db-ready|fixture|recovery|external|analysis|report")
-    .option("--event <event>", "Begin or end a measured activity (begin|end)")
-    .option("--operation-id <id>", "Unique activity ID within this round")
-    .option("--target-min <n>", "With --activity --action start: persist round target budget (5-120 min) for automatic pace hints")
-    .option("--roles <list>", "With --activity --action start: configured role aliases for conflict checks")
-    .option("--ok <bool>", "Whether the step succeeded (true|false; required for db-probe)")
-    .option("--duration-ms <n>", "Duration in milliseconds", "0")
-    .option("--driver <driver>", "Browser driver (agent-browser | playwright-mcp | ego-browser)")
-    .option("--retry", "Mark step as a retry")
-    .option("--note <text>", "Optional note")
+    .option("--case <id>", "用于计时的用例 ID")
+    .option("--worker <id>", "执行者 ID，仅用于统计耗时")
+    .option("--group <id>", "计时分组")
+    .option("--category <name>", "计时类别，可选 plan、data、db、env、analysis 或 report")
+    .description("向 step-log-R<n>.jsonl 追加步骤，适用于 playwright-mcp 等工具")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
+    .option("--phase <phase>", "步骤阶段，可选 prep、exec、evidence 或 recover", "exec")
+    .requiredOption("--action <summary>", "简要描述本次操作")
+    .option("--activity", "记录非 UI 活动，--action 可选 start | plan | data | env | db | db-down | db-probe | db-ready | fixture | recovery | external | analysis | report")
+    .option("--event <event>", "标记计时活动开始（begin）或结束（end）")
+    .option("--operation-id <id>", "本轮内唯一的活动 ID")
+    .option("--target-min <n>", "配合 --activity --action start 保存本轮预算（5–120 分钟），用于进度提醒")
+    .option("--roles <list>", "配合 --activity --action start 指定要检查冲突的角色别名")
+    .option("--ok <bool>", "步骤是否成功（true 或 false），db-probe 必填")
+    .option("--duration-ms <n>", "耗时（毫秒）", "0")
+    .option("--driver <driver>", "浏览器驱动，可选 agent-browser、playwright-mcp 或 ego-browser")
+    .option("--retry", "将此步骤标记为重试")
+    .option("--note <text>", "备注")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       if ((opts.activity && opts.action === "db-probe" || opts.ok !== undefined) && !/^(true|false)$/i.test(opts.ok)) {
@@ -721,14 +749,14 @@ export function buildProgram(): Command {
 
   runCmd
     .command("amend")
-    .description("Record a same-round addendum/correction and auto-refresh report-R<n>.md top status block")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .description("登记同轮补充说明或更正，更新报告顶部的状态提示")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
     .requiredOption("--conclusion <text>", "Updated conclusion (e.g. 建议提测 | 有条件提测 | 不建议提测)")
-    .requiredOption("--note <text>", "Summary of the correction or re-verification")
-    .option("--resolve <ids>", "Comma-separated resolved blocker/defect IDs (e.g. ENV-01)")
-    .option("--remaining-risk <list>", "Comma-separated remaining risks")
-    .option("--ref <file>", "Relative link to addendum document (e.g. report-R1-unit-addendum.md)")
+    .requiredOption("--note <text>", "更正或复核结果摘要")
+    .option("--resolve <ids>", "已解决的阻塞项或缺陷 ID，例如 ENV-01，多个用逗号分隔")
+    .option("--remaining-risk <list>", "剩余风险，多项用逗号分隔")
+    .option("--ref <file>", "补充文档的相对路径，例如 report-R1-unit-addendum.md")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const splitCsv = (val?: string) =>
@@ -764,35 +792,35 @@ export function buildProgram(): Command {
 
   runCmd
     .command("bug")
-    .description("Upsert or list structured defects in defects-R<n>.json (source of truth for reports and bug handoff exports)")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
-    .option("--list", "List defects for this round")
-    .option("--file <jsonPath>", "Load full defect object from a JSON file")
-    .option("--id <bugId>", "Defect ID (e.g. BUG-01)")
-    .option("--title <title>", "Short defect headline")
-    .option("--severity <sev>", "P0 | P1 | P2 | P3 (or 阻断/高/中/低)")
-    .option("--status <status>", "open | fixed | reopened | not_retested | wontfix")
-    .option("--side <side>", "frontend | backend | fullstack | unknown")
-    .option("--cases <list>", "Related scenario IDs (e.g. SC-06,SC-19)")
-    .option("--reqs <list>", "Related REQ IDs (e.g. REQ-07,REQ-14)")
-    .option("--dimensions <list>", "Dimensions (FUNC,RULE,ERR,VIEW,CONS)")
-    .option("--impact <text>", "User/business impact summary")
-    .option("--impact-kind <kind>", "Optional business impact for card order: outcome, interaction, presentation, advice")
-    .option("--prd-ref <text>", "PRD / EXP reference (e.g. PRD §1.1.3)")
-    .option("--prd-excerpt <text>", "Key PRD / EXP excerpt")
-    .option("--preconditions <text>", "Preconditions before reproducing")
-    .option("--roles <list>", "Desensitized role aliases involved")
-    .option("--route <path>", "Frontend route (repeatable)", collectOption, [])
-    .option("--api <methodAndPath>", "Key API endpoint (repeatable)", collectOption, [])
-    .option("--step <text>", "Minimal repro step (repeatable)", collectOption, [])
-    .option("--data-note <text>", "Data setup note for retesting")
-    .option("--expected <text>", "Expected behavior per PRD/EXP")
-    .option("--actual <text>", "Observed actual behavior")
-    .option("--acceptance <text>", "Fix acceptance check (repeatable)", collectOption, [])
-    .option("--evidence <label=path>", "Evidence link (repeatable)", collectOption, [])
-    .option("--code-hint <text>", "Optional read-only source inspection hint (reference only)")
-    .option("--code-file <ref>", "Optional source file reference (repeatable)", collectOption, [])
+    .description("登记、更新或列出本轮缺陷，报告和缺陷包共用 defects-R<n>.json")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
+    .option("--list", "列出本轮缺陷")
+    .option("--file <jsonPath>", "从 JSON 文件读取完整缺陷信息")
+    .option("--id <bugId>", "缺陷编号，例如 BUG-01")
+    .option("--title <title>", "缺陷短标题")
+    .option("--severity <sev>", "严重程度，可选 P0、P1、P2、P3 或阻断、高、中、低")
+    .option("--status <status>", "缺陷状态，可选 open、fixed、reopened、not_retested 或 wontfix")
+    .option("--side <side>", "归属端，可选 frontend、backend、fullstack 或 unknown")
+    .option("--cases <list>", "关联的场景编号，例如 SC-06,SC-19")
+    .option("--reqs <list>", "关联的需求点编号，例如 REQ-07,REQ-14")
+    .option("--dimensions <list>", "测试维度（FUNC,RULE,ERR,VIEW,CONS）")
+    .option("--impact <text>", "对用户或业务的影响")
+    .option("--impact-kind <kind>", "影响类别，用于缺陷卡排序，可选 outcome、interaction、presentation 或 advice")
+    .option("--prd-ref <text>", "需求或预期出处，例如 PRD §1.1.3 或 EXP 编号")
+    .option("--prd-excerpt <text>", "PRD 或已确认预期的关键原文")
+    .option("--preconditions <text>", "复现前提")
+    .option("--roles <list>", "涉及的角色别名，需脱敏")
+    .option("--route <path>", "前端路由，可重复指定", collectOption, [])
+    .option("--api <methodAndPath>", "关键接口，可重复指定", collectOption, [])
+    .option("--step <text>", "最小复现步骤，按顺序重复指定", collectOption, [])
+    .option("--data-note <text>", "复测所需的数据准备说明")
+    .option("--expected <text>", "依据 PRD 或已确认预期应出现的行为")
+    .option("--actual <text>", "实际观察到的行为")
+    .option("--acceptance <text>", "修复验收点，可重复指定", collectOption, [])
+    .option("--evidence <label=path>", "证据链接，可重复指定", collectOption, [])
+    .option("--code-hint <text>", "只读查阅源码得到的排查线索，仅供参考")
+    .option("--code-file <ref>", "相关源码文件，可重复指定", collectOption, [])
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = runBugCommand({
@@ -847,12 +875,12 @@ export function buildProgram(): Command {
 
   runCmd
     .command("verdict")
-    .description("Record structured round release verdict (separated from internal tool notes)")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
-    .requiredOption("--recommendation <rec>", "pass | conditional | block")
-    .requiredOption("--headline <text>", "Concise product release conclusion")
-    .option("--reason <text>", "Supporting reason (repeatable)", collectOption, [])
+    .description("记录本轮提测建议，单独保留内部备注")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
+    .requiredOption("--recommendation <rec>", "提测建议，可选 pass（建议）、conditional（有条件）或 block（不建议）")
+    .requiredOption("--headline <text>", "面向研发的简短提测结论")
+    .option("--reason <text>", "判定依据，可重复指定", collectOption, [])
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = runVerdictCommand({
@@ -874,36 +902,36 @@ export function buildProgram(): Command {
 
   runCmd
     .command("case")
-    .description("Incrementally upsert a scenario result or assertion checklist into case-results-R<n>.json and auto-derive status/REQ coverage")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
-    .requiredOption("--id <caseId>", "Scenario / case ID (e.g. SC-01)")
-    .option("--status <status>", "Canonical 6-state status (optional when --plan or --check is provided; auto-derived from assertions)")
-    .option("--title <title>", "Optional short scenario title")
-    .option("--layer <layer>", "Optional layer (ui | api | db | other)")
-    .option("--dimensions <list>", "Optional comma-separated product dimensions (FUNC,RULE,ERR,VIEW,CONS)")
-    .option("--source <source>", "Independent expectation source (e.g. PRD §2.1 | EXP-xxx | 待确认)")
-    .option("--plan <assertions>", "Declare pending assertions, e.g. '来源范围;去重;再次发布' (repeatable)", collectOption, [])
-    .option("--check <expr>", "Record '@A01=pass|fail|pending|blocked' or 'pass:断言' (repeatable). Omit --req to keep bindings", collectOption, [])
-    .option("--for-check <@id>", "Target one existing assertion (e.g. @A02). With --check use only one matching result", collectOption, [])
-    .option("--blocked-by <id>", "Link a blocked --for-check target to an active defect in this round (excludes advice). Omit --reason and --next", collectOption, [])
-    .option("--require-evidence <selector=list>", "Set all rules for one assertion, e.g. '@A01=array:data.list,role:student,page:after@student'. Rules: http, json:path, array:path, page[:label[@role]], db:label. Response constraints: role:name, path:/tasks/42, request:id, action:id. Omit to keep existing rules", collectOption, [])
-    .option("--rename-check <@id=text>", "Reword an assertion without changing its ID, requirements or bindings")
-    .option("--bind <selector=REQs>", "Bind each target once: --bind '日期=REQ-19' --bind '打卡=REQ-28'. Correct with --bind '@A01=REQ-19' --binding-reason <reason>. Preview with --dry-run, save, then run --check separately", collectOption, [])
-    .option("--dry-run", "Preview case changes without saving")
-    .option("--rebind <selector>", "Replace one existing assertion’s REQs using --req and --binding-reason (use --req - to clear)")
-    .option("--binding-reason <reason>", "Required for REQ corrections or replacing/removing evidence rules after any pass/fail, including the implicit file rule. Submit these corrections separately. Reordering and adding to explicit rules are exempt")
-    .option("--req <list>", "Bind one assertion to one or more REQs, or several assertions to one REQ. Use --bind for multiple targets with multiple REQs", collectOption, [])
-    .option("--verified-reqs <list>", "Comma/ideographic-comma separated fully evidenced passed REQ IDs")
-    .option("--passed-reqs <list>", "Alias of --verified-reqs (fully evidenced passed REQ IDs)")
-    .option("--failed-reqs <list>", "Comma/ideographic-comma separated fully evidenced failed REQ IDs")
-    .option("--partial-reqs <list>", "Comma/ideographic-comma separated partially evidenced REQ IDs")
-    .option("--summary <text>", "Verified assertions and remaining gaps summary")
-    .option("--evidence <label=path>", "Semantic evidence link (repeatable; e.g. '上传截图=evidence/R1/SC-01.png')", collectOption, [])
-    .option("--reason <text>", "Follow-up gap reason. Supply --reason and --next together")
-    .option("--owner <text>", "Optional follow-up owner")
-    .option("--next <text>", "Follow-up next action. Requires --reason")
-    .option("--done <text>", "Optional follow-up acceptance criteria")
+    .description("更新场景结果或断言清单，自动计算状态与需求覆盖情况")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
+    .requiredOption("--id <caseId>", "场景或用例编号，例如 SC-01")
+    .option("--status <status>", "场景状态（六态），使用 --plan 或 --check 时可省略，由断言推导")
+    .option("--title <title>", "场景短标题")
+    .option("--layer <layer>", "验证层级，可选 ui、api、db 或 other")
+    .option("--dimensions <list>", "测试维度，用逗号分隔 FUNC,RULE,ERR,VIEW,CONS")
+    .option("--source <source>", "独立预期来源，例如 PRD §2.1、EXP-xxx 或待确认")
+    .option("--plan <assertions>", "声明待验证断言，例如 '来源范围;去重;再次发布'，可重复指定", collectOption, [])
+    .option("--check <expr>", "记录 '@A01=pass|fail|pending|blocked' 或 'pass:断言'，可重复指定。省略 --req 时保留原绑定", collectOption, [])
+    .option("--for-check <@id>", "指定已有断言，例如 @A02。与 --check 同用时只能提交该断言的一条结果", collectOption, [])
+    .option("--blocked-by <id>", "将 --for-check 指定的受阻断言关联到本轮活动缺陷。\n排除体验建议，不与 --reason 或 --next 同用", collectOption, [])
+    .option("--require-evidence <selector=list>", "设置断言的全部证据规则，省略则保留。\n例如 '@A01=array:data.list,role:student'。\n可选 http | json:path | array:path | page[:label[@role]] | db:label。\n可用 role:name、path:/tasks/42、request:id 或 action:id 限定响应", collectOption, [])
+    .option("--rename-check <@id=text>", "改写断言文字，保留编号、证据要求和需求绑定")
+    .option("--bind <selector=REQs>", "逐条绑定，每个目标只写一次，例如 --bind '日期=REQ-19' --bind '打卡=REQ-28'。更正时用 --bind '@A01=REQ-19' --binding-reason <reason>。先用 --dry-run 预览，保存后另用 --check 记录结果", collectOption, [])
+    .option("--dry-run", "预览用例变更，不保存")
+    .option("--rebind <selector>", "用 --req 和 --binding-reason 更正一条已有断言的需求绑定，--req - 表示清空")
+    .option("--binding-reason <reason>", "更正需求绑定时必填。断言曾通过或失败后，\n替换或删除证据规则（含隐式规则）也必填。\n两类更正分开提交。\n仅调整顺序或追加显式规则时可省略")
+    .option("--req <list>", "绑定断言和需求点，支持一对多或多对一。\n多对多时使用 --bind", collectOption, [])
+    .option("--verified-reqs <list>", "已验证通过的需求点编号，用逗号或顿号分隔")
+    .option("--passed-reqs <list>", "等同于 --verified-reqs，填写通过的需求点编号")
+    .option("--failed-reqs <list>", "已证实失败的需求点编号，用逗号或顿号分隔")
+    .option("--partial-reqs <list>", "部分验证的需求点编号，用逗号或顿号分隔")
+    .option("--summary <text>", "已验证的内容和剩余缺口")
+    .option("--evidence <label=path>", "带标签的证据链接，可重复指定，例如 '上传截图=evidence/R1/SC-01.png'", collectOption, [])
+    .option("--reason <text>", "未完成验证的原因，需与 --next 一起填写")
+    .option("--owner <text>", "跟进人")
+    .option("--next <text>", "下一步行动，需与 --reason 一起填写")
+    .option("--done <text>", "完成跟进的验收条件")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       if (opts.forCheck.length > 1 || opts.blockedBy.length > 1) {
@@ -966,16 +994,16 @@ export function buildProgram(): Command {
   // --- report ---
   const reportCmd = program
     .command("report")
-    .description("Deterministically render report-R<n>.md and details-R<n>.md data sections from structured run artifacts");
+    .description("根据自测记录生成主报告和执行明细");
 
   reportCmd
     .command("render")
-    .description("Render the release recommendation, defects and core risks. Coverage and ledgers go in execution details")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
-    .option("--write", "Write generated report-R<n>.md and details-R<n>.md (skips existing files unless --force)")
-    .option("--timing-only", "Refresh only the generated timing block, preserving manual edits")
-    .option("--force", "Refresh both files with --write. Only notes in paired selftest:narrative blocks are preserved")
+    .description("生成提测建议、缺陷和核心风险，覆盖情况及账本写入执行明细")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
+    .option("--write", "写入 report-R<n>.md 和 details-R<n>.md，默认跳过已有文件，覆盖需加 --force")
+    .option("--timing-only", "仅刷新自动生成的计时区块，保留手写内容")
+    .option("--force", "配合 --write 覆盖两份文件，仅保留成对 selftest:narrative 标记内的手写说明")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = reportRenderCommand({
@@ -1008,32 +1036,32 @@ export function buildProgram(): Command {
   // --- exec ---
   program
     .command("exec")
-    .option("--save-network", "Archive matched --wait-api JSON before navigation (act, wait-ready, act-seq)")
-    .option("--asset <id>", "Run a project flow with act-seq")
-    .option("--file <file>", "act-seq JSON array. click/fill/select require one visible CSS match. Use standalone act for @ref.")
-    .option("--params <name=value>", "act-seq parameter (repeatable)", collectOption, [])
-    .option("--screenshot-dir <name>", "New act-seq evidence folder name")
-    .option("--request-pick <keys>", "JSON request body fields to show with --brief")
-    .option("--brief", "Save redacted network evidence or errors/console counts and return a summary")
-    .option("--label <label>", "Browser evidence name")
-    .option("--rows <path>", "Network response array")
-    .option("--fields <keys>", "Row fields, comma separated")
-    .option("--pick <keys>", "Network response properties")
-    .option("--max-items <n>", "Rows or requests to return")
-    .option("--write-table <table>", "Track a role act write before dispatch; requires --case and --wait-api")
-    .option("--case <id>", "Timing case ID")
-    .option("--worker <id>", "Timing attribution only")
-    .option("--group <id>", "Timing group")
-    .option("--category <name>", "Timing category: plan|data|db|env|analysis|report")
-    .description("Run a CLI command (e.g. agent-browser) transparently while auto-logging step metrics")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
-    .option("--phase <phase>", "Step phase: prep | exec | evidence | recover", "exec")
-    .option("--driver <driver>", "Browser driver (agent-browser | playwright-mcp | ego-browser)")
-    .option("--retry", "Mark this command as a retry")
-    .option("--role <role>", "Bind agent-browser to the round's role session and state. Supports verify <text>, wait-ready, batch, and discover")
-    .option("--note <text>", "Optional note for step-log")
-    .argument("<cmd...>", "Command and arguments to execute (place after --)")
+    .option("--save-network", "在页面跳转前归档 --wait-api 匹配的 JSON，适用于 act、wait-ready 和 act-seq")
+    .option("--asset <id>", "通过 act-seq 执行项目中已有的流程")
+    .option("--file <file>", "act-seq 的 JSON 步骤数组。click、fill、select 须各匹配一个可见的 CSS 元素。使用 @ref 时请单独运行 act")
+    .option("--params <name=value>", "act-seq 的参数，可重复指定", collectOption, [])
+    .option("--screenshot-dir <name>", "为 act-seq 新建的证据目录名")
+    .option("--request-pick <keys>", "使用 --brief 时展示的 JSON 请求体字段")
+    .option("--brief", "保存脱敏网络证据或统计错误和控制台消息，返回摘要")
+    .option("--label <label>", "浏览器证据名称")
+    .option("--rows <path>", "网络响应中的数组路径")
+    .option("--fields <keys>", "每行保留的字段，多个用逗号分隔")
+    .option("--pick <keys>", "要提取的网络响应字段")
+    .option("--max-items <n>", "最多返回的行数或请求数")
+    .option("--write-table <table>", "发送角色的 act 写请求前登记目标表，必须同时指定 --case 和 --wait-api")
+    .option("--case <id>", "用于计时的用例 ID")
+    .option("--worker <id>", "执行者 ID，仅用于统计耗时")
+    .option("--group <id>", "计时分组")
+    .option("--category <name>", "计时类别，可选 plan、data、db、env、analysis 或 report")
+    .description("执行外部命令并自动记录步骤和耗时")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
+    .option("--phase <phase>", "步骤阶段，可选 prep、exec、evidence 或 recover", "exec")
+    .option("--driver <driver>", "浏览器驱动，可选 agent-browser、playwright-mcp 或 ego-browser")
+    .option("--retry", "将本次命令标记为重试")
+    .option("--role <role>", "让 agent-browser 使用本轮指定角色的会话和登录状态。支持 verify <text>、wait-ready、batch 和 discover")
+    .option("--note <text>", "写入步骤日志的备注")
+    .argument("<cmd...>", "要执行的命令和参数，放在 -- 之后")
     .action(async (cmdArgs: string[], opts, cmd) => {
       const g = getGlobalOpts(cmd);
       if (cmdArgs[0] === "act-seq") {
@@ -1074,9 +1102,9 @@ export function buildProgram(): Command {
 
   runCmd
     .command("compare")
-    .description("Compare rounds (e.g. Week 1 agent-browser vs playwright-mcp vs ego-browser bake-off)")
-    .requiredOption("--run <runId>", "Target runId")
-    .option("--rounds <list>", "Comma-separated rounds (default: all rounds)")
+    .description("对比多轮测试结果，例如不同浏览器驱动的执行表现")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .option("--rounds <list>", "要对比的轮次，多个用逗号分隔，默认为全部轮次")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const rounds = opts.rounds
@@ -1098,20 +1126,20 @@ export function buildProgram(): Command {
   // --- record ---
   const recordCmd = program
     .command("record")
-    .description("Atomically register write-operation record IDs in run.json");
+    .description("管理写入账本，登记新增记录的主键");
 
   recordCmd
     .command("add")
-    .description("Register an actual created record ID (including child/cascade records)")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
-    .requiredOption("--table <table>", "Database table name")
-    .option("--resolve-entry <number>", "Register a tracked write in the same case. For an existing ID updated across cases, review record correct --resolve-entry --reason")
-    .requiredOption("--record-id <id>", "Actual primary key value")
-    .requiredOption("--case <caseId>", "Test case ID (e.g. TC-01)")
-    .requiredOption("--created-by <source>", "Origin (e.g. api:POST /orders or cascade)")
-    .option("--parent <table:id>", "Parent record pointer (e.g. orders:10086)")
-    .option("--marker <text>", "Marker note (e.g. 'name contains runId')")
+    .description("登记实际新增记录的主键，包括子记录和级联新增记录")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
+    .requiredOption("--table <table>", "数据库表名")
+    .option("--resolve-entry <number>", "登记同一用例跟踪的写入。跨用例更新已有记录时，请核对 record correct --resolve-entry --reason")
+    .requiredOption("--record-id <id>", "实际主键值")
+    .requiredOption("--case <caseId>", "测试用例编号，例如 TC-01")
+    .requiredOption("--created-by <source>", "写入来源，例如 api:POST /orders 或 cascade")
+    .option("--parent <table:id>", "父记录标识，例如 orders:10086")
+    .option("--marker <text>", "定位记录的标记，例如名称中包含 runId")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = recordAddCommand({
@@ -1138,17 +1166,17 @@ export function buildProgram(): Command {
 
   recordCmd
     .command("add-batch")
-    .description("Atomically register multiple created record IDs in one write (via --table/--ids shortcut or --file/--stdin JSON)")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
-    .option("--file <jsonPath>", "JSON file containing an array of records or { records: [...] }")
-    .option("--stdin", "Read batch JSON from stdin")
-    .option("--table <table>", "Table name (required for --ids shortcut, or default for JSON items)")
-    .option("--ids <csv>", "Comma-separated record IDs for single-table shortcut registration")
-    .option("--case <caseId>", "Test case ID (required for --ids shortcut, or default for JSON items)")
-    .option("--created-by <source>", "Origin (required for --ids shortcut, or default for JSON items)")
-    .option("--parent <table:id>", "Optional default parent pointer")
-    .option("--marker <text>", "Optional default marker note")
+    .description("一次登记多条新增记录，可用 --table 和 --ids，或从 --file、--stdin 读取 JSON")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
+    .option("--file <jsonPath>", "包含记录数组或 { records: [...] } 的 JSON 文件")
+    .option("--stdin", "从标准输入读取批量登记的 JSON")
+    .option("--table <table>", "使用 --ids 时必填的表名，也可作为 JSON 各项的默认表名")
+    .option("--ids <csv>", "同一张表的记录 ID，多个用逗号分隔")
+    .option("--case <caseId>", "使用 --ids 时必填的用例编号，也可作为 JSON 各项的默认值")
+    .option("--created-by <source>", "使用 --ids 时必填的写入来源，也可作为 JSON 各项的默认值")
+    .option("--parent <table:id>", "默认父记录标识")
+    .option("--marker <text>", "默认记录标记")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const ids = opts.ids
@@ -1188,16 +1216,16 @@ export function buildProgram(): Command {
 
   recordCmd
     .command("correct")
-    .description("Audit a ledger correction or resolve one manually reviewed exception")
-    .requiredOption("--run <runId>")
-    .requiredOption("--round <round>")
-    .requiredOption("--table <table>")
-    .requiredOption("--reason <reason>", "Review outcome and supporting evidence")
-    .option("--record-id <id>", "Current registered primary key")
-    .option("--exclude", "Remove wrong or consumed row from cleanup scope")
-    .option("--new-id <id>", "Correct primary key")
-    .option("--new-case <case>", "Correct case attribution")
-    .option("--resolve-entry <number>", "Reviewed exception number in record list --round (1-based)")
+    .description("更正账本并记录依据，或核销一项已人工复核的例外")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
+    .requiredOption("--table <table>", "数据库表名")
+    .requiredOption("--reason <reason>", "复核结论和依据")
+    .option("--record-id <id>", "当前登记的主键")
+    .option("--exclude", "将误登记或已消耗的记录排除出清理范围")
+    .option("--new-id <id>", "更正后的主键")
+    .option("--new-case <case>", "更正后的用例编号")
+    .option("--resolve-entry <number>", "已复核的例外在 record list --round 中的序号，从 1 开始")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const result = recordCorrectCommand({ ...g, ...opts, runId: opts.run });
@@ -1206,14 +1234,14 @@ export function buildProgram(): Command {
 
   recordCmd
     .command("unregistered")
-    .description("Record a write operation whose ID could not be retrieved")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round")
-    .requiredOption("--table <table>", "Database table name")
-    .requiredOption("--case <caseId>", "Test case ID")
-    .requiredOption("--created-by <source>", "Origin API or action")
-    .requiredOption("--reason <reason>", "Why the ID could not be retrieved")
-    .option("--hint <hint>", "Optional lookup hint (business key / runId marker)")
+    .description("登记未能取得记录 ID 的写入操作")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次")
+    .requiredOption("--table <table>", "数据库表名")
+    .requiredOption("--case <caseId>", "测试用例编号")
+    .requiredOption("--created-by <source>", "触发写入的接口或操作")
+    .requiredOption("--reason <reason>", "未能取得记录 ID 的原因")
+    .option("--hint <hint>", "查询线索，例如业务键或 runId 标记")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = recordUnregisteredCommand({
@@ -1238,9 +1266,9 @@ export function buildProgram(): Command {
 
   recordCmd
     .command("list")
-    .description("List registered and unregistered write records")
-    .requiredOption("--run <runId>", "Target runId")
-    .option("--round <round>", "Filter by round")
+    .description("列出已登记的记录及未取得 ID 的写入")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .option("--round <round>", "按轮次筛选")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = recordListCommand({
@@ -1269,13 +1297,13 @@ export function buildProgram(): Command {
   // --- charter ---
   const charterCmd = program
     .command("charter")
-    .description("Validate PRD-driven charter.md traceability and expectation sources");
+    .description("检查自测清单的需求追溯和预期来源");
 
   charterCmd
     .command("lint")
-    .description("Mechanically lint charter.md before Human Gate 1 (checks REQ coverage, forbids empty/source-code expectations)")
-    .requiredOption("--run <runId>", "Target runId")
-    .option("--target-min <n>", "Target budget minutes (5-120) for core-scope budget check")
+    .description("在首次人工确认前检查 charter.md 的需求覆盖情况，禁止留空预期或用源码作为预期")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .option("--target-min <n>", "核对核心场景范围时使用的时间预算（5–120 分钟）")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = charterLintCommand({
@@ -1325,15 +1353,15 @@ export function buildProgram(): Command {
   // --- expect ---
   const expectCmd = program
     .command("expect")
-    .description("Manage local confirmed expectations library (expectations/*.yaml)");
+    .description("管理本地预期库（expectations/*.yaml）");
 
   expectCmd
     .command("check")
-    .description("Check confirmed expectations against git diff, requirement version, and PRD fingerprints")
-    .option("--base <ref>", "Git base ref (default from config.yaml)")
-    .option("--req-version <ver>", "Current requirement version to compare against")
-    .option("--prd <path>", "Local PRD file/directory path(s) to check fingerprint invalidation", collectOption, [])
-    .option("--dry-run", "Do not persist needs_review transitions")
+    .description("依据 Git 差异、需求版本和 PRD 指纹检查已确认的预期")
+    .option("--base <ref>", "Git 比较基准，默认读取 config.yaml")
+    .option("--req-version <ver>", "用于比对的当前需求版本")
+    .option("--prd <path>", "检查指纹变化的本地 PRD 文件或目录，可重复指定", collectOption, [])
+    .option("--dry-run", "不保存变为 needs_review 的状态")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = expectCheckCommand({
@@ -1364,9 +1392,9 @@ export function buildProgram(): Command {
 
   expectCmd
     .command("propose")
-    .description("Add Agent-proposed expectations (forcibly saved as status=proposed)")
-    .requiredOption("--feature <feature>", "Feature file name (writes expectations/<feature>.yaml)")
-    .requiredOption("--file <yamlPath>", "YAML file containing proposed expectation(s)")
+    .description("添加由 Agent 提出的预期，初始状态固定为 proposed")
+    .requiredOption("--feature <feature>", "功能文件名，写入 expectations/<feature>.yaml")
+    .requiredOption("--file <yamlPath>", "包含一条或多条候选预期的 YAML 文件")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = expectProposeCommand({
@@ -1386,10 +1414,10 @@ export function buildProgram(): Command {
 
   expectCmd
     .command("confirm")
-    .description("[HUMAN ONLY] Confirm a proposed or needs_review expectation")
-    .requiredOption("--id <expId>", "Expectation ID (e.g. EXP-order-submit-001)")
-    .requiredOption("--by <reviewer>", "Human reviewer name")
-    .option("--source <source>", "Requirement or confirmation source")
+    .description("仅限人工确认处于 proposed 或 needs_review 状态的预期")
+    .requiredOption("--id <expId>", "预期编号，例如 EXP-order-submit-001")
+    .requiredOption("--by <reviewer>", "人工审核人姓名")
+    .option("--source <source>", "需求或确认依据的来源")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = expectConfirmCommand({
@@ -1410,8 +1438,8 @@ export function buildProgram(): Command {
 
   expectCmd
     .command("retire")
-    .description("[HUMAN ONLY] Retire an obsolete expectation")
-    .requiredOption("--id <expId>", "Expectation ID")
+    .description("仅限人工停用已过时的预期")
+    .requiredOption("--id <expId>", "预期编号")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = expectRetireCommand({
@@ -1429,8 +1457,8 @@ export function buildProgram(): Command {
 
   expectCmd
     .command("list")
-    .description("List expectations in local library")
-    .option("--status <status>", "Filter by status (proposed|confirmed|needs_review|retired)")
+    .description("列出本地预期库中的条目")
+    .option("--status <status>", "按状态筛选，可选 proposed、confirmed、needs_review 或 retired")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = expectListCommand({
@@ -1457,13 +1485,13 @@ export function buildProgram(): Command {
   // --- cleanup ---
   const cleanupCmd = program
     .command("cleanup")
-    .description("Generate child-first WHERE id IN cleanup SQL and track cleanup status");
+    .description("按先子表后父表的顺序生成清理 SQL，跟踪清理状态");
 
   cleanupCmd
     .command("gen")
-    .description("Generate cleanup-R<n>.sql strictly from registered IDs for a round")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .description("仅按本轮已登记的 ID 生成 cleanup-R<n>.sql")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = cleanupGenCommand({
@@ -1492,9 +1520,9 @@ export function buildProgram(): Command {
 
   cleanupCmd
     .command("mark-cleaned")
-    .description("Mark a round as cleaned in run.json after manual SQL execution")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
+    .description("人工执行清理 SQL 后，在 run.json 中将本轮标记为已清理")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = cleanupMarkCleanedCommand({
@@ -1514,25 +1542,25 @@ export function buildProgram(): Command {
   // --- api ---
   const apiCmd = program
     .command("api")
-    .description("Direct HTTP API probe (no browser required; in-memory auth, assertions, lean evidence, auto-record)");
+    .description("直接请求 HTTP 接口，支持鉴权、断言、取证和登记写入");
 
   apiCmd
     .command("batch")
-    .option("--case <id>", "Timing case ID")
-    .option("--worker <id>", "Timing attribution only")
-    .option("--group <id>", "Timing group")
-    .option("--category <name>", "Timing category: plan|data|db|env|analysis|report")
-    .description("Create fixtures sequentially with assertions and immediate registration. Stop on the first failure")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Open round")
-    .option("--role <role>", "Default configured role, overridable per step")
-    .option("--resume", "Skip completed writes after checking journal and ledger")
-    .option("--params <name=value>", "Template parameter (repeatable)", collectOption, [])
-    .option("--asset <id>", "Project fixture instead of --file. Omit --label")
-    .option("--map-role <from=to>", "Explicit fixture role override, repeatable. Keep distinct roles separate", collectOption, [])
-    .option("--dry-run", "Validate batch and preview effective roles, writes and readiness checks without dispatch")
-    .option("--label <label>", "Prepare batch for assets capture")
-    .option("--file <file>", "JSON array of creation or GET steps")
+    .option("--case <id>", "用于计时的用例 ID")
+    .option("--worker <id>", "执行者 ID，仅用于统计耗时")
+    .option("--group <id>", "计时分组")
+    .option("--category <name>", "计时类别，可选 plan、data、db、env、analysis 或 report")
+    .description("按顺序准备测试数据，逐步断言并即时登记，首次失败即停止")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "尚未关闭的轮次")
+    .option("--role <role>", "默认角色，可按步骤覆盖")
+    .option("--resume", "核对执行日志和账本后跳过已完成的写入")
+    .option("--params <name=value>", "模板参数，可重复指定", collectOption, [])
+    .option("--asset <id>", "使用项目中的测试数据模板，替代 --file，省略 --label")
+    .option("--map-role <from=to>", "显式映射模板角色，可重复指定。不同角色须分别映射", collectOption, [])
+    .option("--dry-run", "仅校验批次并预览实际角色、写入和就绪检查，不发送请求")
+    .option("--label <label>", "指定批次标签，供 assets capture 使用")
+    .option("--file <file>", "包含创建或 GET 步骤的 JSON 数组文件")
     .action(async (opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const result = await apiBatchCommand({ ...g, ...stepOptions(opts), runId: opts.run, round: opts.round, role: opts.role, dryRun: opts.dryRun, mapRole: opts.mapRole, file: opts.file, asset: opts.asset, label: opts.label, resume: opts.resume, params: opts.params });
@@ -1542,44 +1570,44 @@ export function buildProgram(): Command {
 
   apiCmd
     .command("request")
-    .option("--worker <id>", "Timing attribution only")
-    .option("--group <id>", "Timing group")
-    .option("--category <name>", "Timing category: plan|data|db|env|analysis|report")
-    .description("Send a direct HTTP API request with in-memory role auth, dual-layer assertions, lean redacted evidence, and optional auto-record")
-    .requiredOption("--path <pathOrUrl>", "Relative API path (joined to env.api_base_url) or full URL")
-    .option("--method <method>", "HTTP method (GET|POST|PUT|DELETE|PATCH)", "GET")
-    .option("--query <query>", "Query string (e.g. page=1&size=10)")
-    .option("--role <role>", "Role name to load auth state from selftest/auth/<role>.json (omit for anonymous)")
-    .option("--bearer-env <envVar>", "Read Bearer token from the named environment variable")
-    .option("--header <k:v>", "Additional HTTP header (repeatable)", collectOption, [])
-    .option("--body <text>", "Inline JSON or text request body (supports {{var:name}})")
-    .option("--body-file <file>", "Read request body from file (supports {{var:name}})")
-    .option("--form", "Send body as application/x-www-form-urlencoded")
-    .option("--timeout-ms <n>", "Request timeout in milliseconds", "15000")
-    .option("--expect-http <code>", "Assert exact HTTP status code")
-    .option("--expect-json <expr>", "Assert JSON path (path=val | != | ~ | #exists | #absent | #empty | #len>=N; repeatable)", collectOption, [])
-    .option("--expect-denied", "Apply project backend.api_denied_assertions template (default: success=false + data#empty)")
-    .option("--no-default-assertions", "Skip backend.api_success_assertions from config.yaml for this request")
-    .option("--run <runId>", "Target runId (enables evidence saving, step-log, --capture, and --record-table)")
-    .option("--round <round>", "Target round (e.g. R1)")
-    .option("--phase <phase>", "Step-log phase: prep | exec | evidence | recover", "exec")
-    .option("--case <caseId>", "Test case ID (e.g. API-01)")
-    .option("--label <label>", "Evidence filename stem (writes evidence/<round>/<label>.json)")
-    .option("--save <path>", "Explicit evidence JSON output path")
-    .option("--record-table <table>", "Auto-register created record ID into run.json table")
-    .option("--record-id-path <jsonPath>", "JSON dot-path to created PK (e.g. data.nodeId)")
-    .option("--record-parent <table:id>", "Parent record pointer (supports {{var:name}})")
-    .option("--record-marker <text>", "Marker note for registered record")
-    .option("--capture <var=jsonPath>", "Capture JSON path into private round variable store (repeatable)", collectOption, [])
-    .option("--request-pick <keys>", "JSON request body fields to show with --brief")
-    .option("--brief", "Save complete redacted JSON and return a projection")
-    .option("--rows <path>", "Response array to project")
-    .option("--fields <keys>", "Row fields, comma separated")
-    .option("--pick <paths>", "Comma-separated JSON paths to keep in lean evidence on success")
-    .option("--filter-run-id", "Filter object arrays in evidence body to entries matching runId")
-    .option("--filter-text <text>", "Filter object arrays in evidence body to entries matching text")
-    .option("--where <expr>", "Filter the --pick array by field=value or field~text (repeatable, AND). Assertions still check the original response", collectOption, [])
-    .option("--max-items <n>", "Max array items kept in lean evidence body on success", "20")
+    .option("--worker <id>", "执行者 ID，仅用于统计耗时")
+    .option("--group <id>", "计时分组")
+    .option("--category <name>", "计时类别，可选 plan、data、db、env、analysis 或 report")
+    .description("直接发送 HTTP 请求，支持内存鉴权、双层断言、精简脱敏证据和自动登记")
+    .requiredOption("--path <pathOrUrl>", "接口相对路径（基于 env.api_base_url）或完整 URL")
+    .option("--method <method>", "请求方法，可选 GET、POST、PUT、DELETE 或 PATCH", "GET")
+    .option("--query <query>", "查询字符串，例如 page=1&size=10")
+    .option("--role <role>", "从 selftest/auth/<role>.json 加载该角色的登录状态，省略时匿名请求")
+    .option("--bearer-env <envVar>", "从指定环境变量读取 Bearer 令牌")
+    .option("--header <k:v>", "附加 HTTP 请求头，可重复指定", collectOption, [])
+    .option("--body <text>", "直接传入 JSON 或文本请求体，支持 {{var:name}}")
+    .option("--body-file <file>", "从文件读取请求体，支持 {{var:name}}")
+    .option("--form", "以 application/x-www-form-urlencoded 格式发送请求体")
+    .option("--timeout-ms <n>", "请求超时时间（毫秒）", "15000")
+    .option("--expect-http <code>", "断言 HTTP 状态码与指定值完全一致")
+    .option("--expect-json <expr>", "断言 JSON 路径，可重复指定。支持 path=val、!=、~、#exists、#absent、#empty 和 #len>=N", collectOption, [])
+    .option("--expect-denied", "应用项目的 backend.api_denied_assertions 模板，默认检查 success=false 和 data#empty")
+    .option("--no-default-assertions", "本次请求跳过 config.yaml 中的 backend.api_success_assertions")
+    .option("--run <runId>", "指定自测任务 ID 后可保存证据、记录步骤并使用 --capture 和 --record-table")
+    .option("--round <round>", "目标轮次，例如 R1")
+    .option("--phase <phase>", "步骤日志阶段，可选 prep、exec、evidence 或 recover", "exec")
+    .option("--case <caseId>", "测试用例编号，例如 API-01")
+    .option("--label <label>", "证据文件名（不含扩展名），写入 evidence/<round>/<label>.json")
+    .option("--save <path>", "指定证据 JSON 的输出路径")
+    .option("--record-table <table>", "指定表名，将新增记录的主键自动登记到 run.json")
+    .option("--record-id-path <jsonPath>", "新增记录主键在 JSON 中的路径，例如 data.nodeId")
+    .option("--record-parent <table:id>", "父记录标识，支持 {{var:name}}")
+    .option("--record-marker <text>", "登记记录时使用的标记")
+    .option("--capture <var=jsonPath>", "将指定 JSON 路径的值保存为本轮私有变量，可重复指定", collectOption, [])
+    .option("--request-pick <keys>", "使用 --brief 时展示的 JSON 请求体字段")
+    .option("--brief", "保存完整脱敏 JSON，仅返回选定字段")
+    .option("--rows <path>", "要提取的响应数组路径")
+    .option("--fields <keys>", "每行保留的字段，多个用逗号分隔")
+    .option("--pick <paths>", "成功时在精简证据中保留的 JSON 路径，多个用逗号分隔")
+    .option("--filter-run-id", "仅保留证据中匹配当前 runId 的数组对象")
+    .option("--filter-text <text>", "仅保留证据中匹配指定文本的数组对象")
+    .option("--where <expr>", "用 field=value 或 field~text 筛选 --pick 数组。多次指定时需同时满足，断言仍检查原始响应", collectOption, [])
+    .option("--max-items <n>", "成功时在精简证据中最多保留的数组元素数", "20")
     .action(async (opts, cmd) => {
       const g = getGlobalOpts(cmd);
 
@@ -1632,18 +1660,18 @@ export function buildProgram(): Command {
   // --- export ---
   const exportCmd = program
     .command("export")
-    .description("Export shareable single-file HTML overview or minimal Dev-Agent bug handoff .zip");
+    .description("导出自测概览、文本摘要或缺陷交接包");
 
   exportCmd
     .command("overview")
-    .description("Export standalone offline HTML testing overview or concise IM text summary")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
-    .option("--format <fmt>", "html | text", "html")
-    .option("--images <mode>", "defects | none", "defects")
+    .description("导出可离线查看的单页 HTML 概览或聊天用文本摘要")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
+    .option("--format <fmt>", "导出格式，可选 html 或 text", "html")
+    .option("--images <mode>", "图片范围，可选 defects（缺陷图片）或 none（不含图片）", "defects")
     .option("--revision <revision>", "仅导出预览时的完整报告版本")
-    .option("--out <path>", "HTML defaults to <runDir>/exports/<name>.html. Text prints to stdout unless --out is specified")
-    .option("--dry-run", "Preview export stats and safety check without writing disk files")
+    .option("--out <path>", "输出路径，HTML 默认写入 <runDir>/exports/<name>.html，文本默认输出到终端")
+    .option("--dry-run", "预览导出统计和安全检查结果，不写入文件")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const fmt = opts.format === "text" ? "text" : "html";
@@ -1679,14 +1707,14 @@ export function buildProgram(): Command {
 
   exportCmd
     .command("bugs")
-    .description("Export minimal Dev-Agent bug handoff .zip (bugs.md + pruned evidence/)")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
-    .option("--bugs <ids>", "Comma-separated bug IDs to include (default: all active defects)")
-    .option("--layout <mode>", "flat | split (default: flat -> bugs.md + evidence/)", "flat")
+    .description("导出供研发使用的 ZIP 包，仅包含缺陷说明和必要证据")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
+    .option("--bugs <ids>", "要导出的缺陷编号，多个用逗号分隔，默认包含全部活动缺陷")
+    .option("--layout <mode>", "目录布局，可选 flat（bugs.md 和 evidence/）或 split（按缺陷分目录）", "flat")
     .option("--revision <revision>", "仅导出预览时的完整报告版本")
-    .option("--out <path>", "Output .zip file path")
-    .option("--dry-run", "Preview pruned evidence closure and safety check without writing .zip")
+    .option("--out <path>", "输出 ZIP 文件的路径")
+    .option("--dry-run", "预览精简后的证据范围和安全检查结果，不生成 ZIP 文件")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const layout = opts.layout === "split" ? "split" : "flat";
@@ -1721,9 +1749,9 @@ export function buildProgram(): Command {
   // --- ui ---
   program
     .command("ui")
-    .description("Launch local companion Web UI on 127.0.0.1 (Reports & Evidence + Config & Diagnostics)")
-    .option("--port <n>", "Local port to listen on", "4318")
-    .option("--no-open", "Do not automatically open the browser")
+    .description("启动本地工作台，查看报告、证据、配置和诊断结果")
+    .option("--port <n>", "本地监听端口", "4318")
+    .option("--no-open", "不自动打开浏览器")
     .action(async (opts, cmd) => {
       const g = getGlobalOpts(cmd);
       await runUiCommand({
@@ -1738,7 +1766,7 @@ export function buildProgram(): Command {
   // --- doctor ---
   program
     .command("doctor")
-    .description("Check local selftest-kit toolchain readiness (no project config.yaml required)")
+    .description("检查本机自测环境，无需项目配置文件")
     .action((_opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = runDoctor();
@@ -1751,12 +1779,12 @@ export function buildProgram(): Command {
   // --- evidence ---
   const evidenceCmd = program
     .command("evidence")
-    .description("Evidence hygiene, link verification, and secret redaction checks");
+    .description("核验证据链接并检查敏感信息");
 
   evidenceCmd
     .command("sanitize")
-    .description("Scan reports/evidence for leaked credentials, tokens, or DSN passwords")
-    .requiredOption("--path <fileOrDir>", "File or directory to scan")
+    .description("扫描报告和证据中的凭据、令牌及数据库连接密码")
+    .requiredOption("--path <fileOrDir>", "要扫描的文件或目录")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = evidenceSanitizeCommand({
@@ -1791,12 +1819,12 @@ export function buildProgram(): Command {
 
   evidenceCmd
     .command("verify")
-    .description("Recursively verify all local evidence links in report-R<n>.md and referenced detail .md files exist, are non-empty, stay inside runDir, and pass sanitize scan")
-    .requiredOption("--run <runId>", "Target runId")
-    .requiredOption("--round <round>", "Target round (e.g. R1)")
-    .option("--report <file>", "Optional report filename inside runDir (default: report-<round>.md)")
-    .option("--require-actions", "Verify the report, evidence and recovery conditions for unresolved core branches")
-    .option("--group-actions", "Preview grouped blockers and independent pending branches without saving verification")
+    .description("递归检查报告和明细的本地链接，核对文件位置、内容和脱敏情况")
+    .requiredOption("--run <runId>", "自测任务 ID")
+    .requiredOption("--round <round>", "目标轮次，例如 R1")
+    .option("--report <file>", "任务目录内的报告文件名，默认为 report-<round>.md")
+    .option("--require-actions", "核对报告、证据和未完成核心分支的续测条件")
+    .option("--group-actions", "仅预览合并后的受阻项和独立待测分支，不保存核证结果")
     .action((opts, cmd) => {
       const g = getGlobalOpts(cmd);
       const res = evidenceVerifyCommand({
