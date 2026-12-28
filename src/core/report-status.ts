@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { atomicWriteFile } from "../utils/fs.js";
+import { decisionHeading, hasGeneratedDecision, legacyDecisionMarker } from "./report-format.js";
 import {
-  DECISION_MARKER, parseRecommendation, readRoundDecision,
+  parseRecommendation, readRoundDecision,
   renderDecision, reportRecommendation, type RoundDecision,
 } from "./round-decision.js";
 import type { RoundAmendment, RunRound } from "./schemas.js";
@@ -19,7 +20,7 @@ export function renderStatusBlock(
 ): string {
   const amendments: RoundAmendment[] = roundObj.amendments ?? [];
   if (amendments.length === 0) {
-    if (mode !== "stale") return [STATUS_START_MARKER, STATUS_END_MARKER].join("\n");
+    if (mode !== "stale") return "";
     return [
       STATUS_START_MARKER,
       `> - **当前最新结论**：**${decision.headline}**`,
@@ -66,8 +67,17 @@ export function renderStatusBlock(
 }
 
 function matchesBody(content: string, decision: RoundDecision): boolean {
-  if (content.includes(DECISION_MARKER)) {
-    return content.includes(renderDecision(decision) + "\n");
+  if (hasGeneratedDecision(content)) {
+    // Check the actual summary, never a matching copy in the notes or a historical card.
+    const sections = content.split("\n" + decisionHeading + "\n");
+    if (sections.length !== 2) return false;
+    let summary = sections[1]!.split(/^## /m, 1)[0]!.trim();
+    if (summary.startsWith(legacyDecisionMarker + "\n")) {
+      // Older renders without an issues section left a notes slot after the decision.
+      summary = summary.slice(legacyDecisionMarker.length + 1)
+        .replace(/<!-- selftest:narrative:defects:start -->[\s\S]*?<!-- selftest:narrative:defects:end -->$/, "").trimEnd();
+    }
+    return summary === renderDecision(decision).trimEnd();
   }
   const recorded = reportRecommendation(content);
   return !recorded || recorded === decision.recommendation;
@@ -94,9 +104,8 @@ export function reportDecisionIssues(markdown: string, round: RunRound, decision
 }
 
 /**
- * Updates the delimited status block at the top of `report-R<n>.md` without modifying
- * any historical report body text. If markers are absent, inserts the block right after
- * the first Markdown heading.
+ * Insert the status only when needed. Preserve the cleanup warning above it and
+ * leave the historical body untouched when updating or removing the notice.
  */
 export function syncReportStatusBlock(
   runDir: string,
@@ -111,20 +120,26 @@ export function syncReportStatusBlock(
   const content = readFileSync(reportPath, "utf8");
   const startIdx = content.indexOf(STATUS_START_MARKER);
   const endIdx = content.indexOf(STATUS_END_MARKER);
-  if (mode === "facts" && (startIdx < 0 || endIdx <= startIdx ||
-      !content.includes(DECISION_MARKER) && !content.includes("<!-- selftest:narrative:verdict:start -->"))) {
+  const hasBlock = startIdx >= 0 && endIdx > startIdx;
+  if (mode === "facts" && !hasGeneratedDecision(content) &&
+      !(hasBlock && content.includes("<!-- selftest:narrative:verdict:start -->"))) {
     return { reportPath, updated: false };
   }
   const decision = readRoundDecision({ runDir, round: roundObj, reportMarkdown: content });
   const block = renderStatusBlock(roundObj, decision, mode === "amend" ? "amend"
     : matchesBody(content.replace(/\r\n/g, "\n"), decision) ? "current" : "stale");
 
+  // Don't rewrite a previously signed empty slot on a no-op facts sync.
+  if (!block && (!hasBlock || !content.slice(startIdx + STATUS_START_MARKER.length, endIdx).trim())) {
+    return { reportPath, updated: false };
+  }
   let nextContent: string;
-  if (startIdx >= 0 && endIdx > startIdx) {
-    nextContent =
-      content.slice(0, startIdx) +
-      block +
-      content.slice(endIdx + STATUS_END_MARKER.length);
+  if (hasBlock) {
+    const after = content.slice(endIdx + STATUS_END_MARKER.length);
+    nextContent = content.slice(0, startIdx) + (block ? block + after : after.replace(/^(?:\r?\n){1,2}/, ""));
+  } else if (hasGeneratedDecision(content) && content.includes("\n" + decisionHeading)) {
+    const offset = content.indexOf("\n" + decisionHeading) + 1;
+    nextContent = content.slice(0, offset) + block + "\n\n" + content.slice(offset);
   } else {
     const lines = content.split("\n");
     const headingIdx = lines.findIndex((l) => l.startsWith("# "));

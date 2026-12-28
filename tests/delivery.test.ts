@@ -9,7 +9,9 @@ import { runInit } from "../src/commands/init.js";
 import { reportRenderCommand, runRecordCaseCommand } from "../src/commands/report.js";
 import { reviewRoundCommand } from "../src/commands/review.js";
 import { runAmendCommand, runStartCommand } from "../src/commands/run.js";
+import { syncReportStatusBlock } from "../src/core/report-status.js";
 import { loadRunFile, saveRunFile } from "../src/core/run-store.js";
+import { parseStructuredReport } from "../src/ui-server/report-parser.js";
 import { createUiServer } from "../src/ui-server/server.js";
 
 let p: { cwd: string; runId: string; round: string };
@@ -198,8 +200,8 @@ it("preserves authored observations without copying old generated defect cards i
   const rendered = render(true);
   const oldCard = rendered.detailsMarkdown.split("## 5. 缺陷与复现依据")[1]!.split("\n## ")[0]!;
   const note = "补充观察，晚班账号可打开历史任务";
-  writeFileSync(rendered.reportPath, rendered.reportMarkdown
-    .replace("<!-- selftest:narrative:defects:start -->", "$&\n" + oldCard + "\n" + note));
+  appendFileSync(rendered.reportPath,
+    "\n<!-- selftest:narrative:defects:start -->\n" + oldCard + "\n" + note + "\n<!-- selftest:narrative:defects:end -->\n");
   for (let i = 0; i < 2; i++) {
     const { reportMarkdown } = reportRenderCommand({ ...p, write: true, force: true });
     expect(reportMarkdown).toContain(note);
@@ -293,17 +295,96 @@ it("keeps operational details off the main page, preserves an observation and om
   expect(r.reportMarkdown).toContain("已验证展示任务，未发现异常");
   expect(r.reportMarkdown).not.toMatch(/## 2\.|## 3\.|REQ-01|覆盖|暂无后续更正|未执行|已闭环|<请用|独立断言|数据库登记/);
   expect(r.reportMarkdown).toContain("[执行明细](details-R1.md)");
+  expect(r.reportMarkdown).not.toMatch(/selftest:(?:status|narrative|decision)|\n\n\n/);
+  expect(r.reportMarkdown.split("## 1. 结论摘要")[0]).not.toContain("<!--");
+  expect(r.detailsMarkdown).not.toMatch(/selftest:narrative|^## [23]\.|\| 表 \| 行数 \|/m);
   expect(r.reportMarkdown).toMatch(/<details>\s*<summary>耗时构成<\/summary>/);
   expect(r.detailsMarkdown).toMatch(/REQ-01[\s\S]*场景统计/);
   expect(r.detailsMarkdown).toContain("独立断言");
   const note = "只观察过到期按钮，未核对截止瞬间";
-  const anchor = "<!-- selftest:narrative:ui-view:start -->";
-  writeFileSync(r.detailsPath, r.detailsMarkdown.replace(anchor, anchor + "\n" + note));
+  appendFileSync(r.detailsPath, "\n<!-- selftest:narrative:ui-view:start -->\n" + note + "\n<!-- selftest:narrative:ui-view:end -->\n");
   const again = reportRenderCommand({ ...p, write: true, force: true });
   expect(again.detailsMarkdown).toContain(note);
+  expect(again.detailsMarkdown).toContain("## 3. UI 与页面展示");
+  expect(again.detailsMarkdown).not.toContain("## 2. 接口");
   expect(again.reportMarkdown).not.toContain(note);
   expect(again.stats.totalCases).toBe(1);
   expect(stamp().ok).toBe(true);
+  appendFileSync(r.detailsPath, "\n<!-- selftest:narrative:ui-view:start -->\n第二次观察\n<!-- selftest:narrative:ui-view:end -->\n");
+  const merged = reportRenderCommand({ ...p, write: true, force: true });
+  expect(merged.detailsMarkdown).toContain(note + "\n\n第二次观察");
+  expect(merged.detailsMarkdown.match(/selftest:narrative:ui-view:start/g)).toHaveLength(1);
+  expect(reportRenderCommand(p).detailsMarkdown).toBe(merged.detailsMarkdown);
+});
+
+it("hides report controls from parsed content and still checks the decision, version and missing facts", () => {
+  approvePlan();
+  const r = render(true);
+  const marker = "<!-- selftest:delivery:v2 -->";
+  expect(r.reportMarkdown.split(marker)).toHaveLength(2);
+  expect(r.reportMarkdown.indexOf(marker)).toBeGreaterThan(r.reportMarkdown.indexOf("## 数据清理"));
+  const old = r.reportMarkdown.replace(marker, "")
+    .replace("## 1. 结论摘要\n\n", "<!-- selftest:status:start -->\n<!-- selftest:status:end -->\n" + marker + "\n\n$&<!-- selftest:decision -->\n")
+    .replace("<!-- selftest:timing:start -->", "<!-- selftest:narrative:verdict:start -->\n\n<!-- selftest:narrative:verdict:end -->\n\n$&");
+  for (const reportMarkdown of [old, r.reportMarkdown]) {
+    const parsed = parseStructuredReport({ reportMarkdown, detailsMarkdown: null, roundName: "R1" });
+    expect(parsed.hasStructuredFormat).toBe(true);
+    expect(parsed.metaLineMarkdown).toBeNull();
+    expect(parsed.statusBlockMarkdown).toBeNull();
+    expect(JSON.stringify(parsed)).not.toContain("<!-- selftest:");
+    writeFileSync(r.reportPath, reportMarkdown);
+    const checked = stamp();
+    expect(checked.ok, checked.gates.report.issues.join()).toBe(true);
+    writeFileSync(r.reportPath, reportMarkdown.replace(/^- \*\*判定依据\*\*：.*$/m, "- **判定依据**：与实际不符"));
+    expect(stamp().gates.report.issues.join()).toContain("判定不一致");
+    writeFileSync(r.reportPath, reportMarkdown.replace("## 2. 待处理问题", "- **提测建议**：**建议提测**\n\n$&"));
+    expect(stamp().gates.report.issues.join()).toContain("判定不一致");
+    writeFileSync(r.reportPath, reportMarkdown.replace(marker, ""));
+    expect(stamp().gates.report.issues.join()).toContain("重新渲染");
+  }
+  writeFileSync(r.reportPath, r.reportMarkdown);
+  rmSync(file("case-results-R1.json"));
+  expect(stamp().ok).toBe(false);
+});
+
+it("inserts a stale notice on demand and restores the exact report when the original decision returns", () => {
+  approvePlan();
+  render();
+  const run = loadRunFile(dir);
+  run.unregistered.push({ round: "R1", table: "jobs", case: "SC-01", createdBy: "API", reason: "待核对" });
+  saveRunFile(dir, run);
+  const first = reportRenderCommand({ ...p, write: true, force: true });
+  expect(first.reportMarkdown).not.toContain("selftest:status");
+  for (let i = 0; i < 2; i++) {
+    runVerdictCommand({ ...p, recommendation: "block", headline: "需复核" });
+    const stale = readFileSync(first.reportPath, "utf8");
+    expect(stale.match(/正文待刷新/g)).toHaveLength(1);
+    expect(stale.indexOf("正文待刷新")).toBeGreaterThan(stale.indexOf("禁止执行清理"));
+    expect(stamp().ok).toBe(false);
+    runVerdictCommand({ ...p, recommendation: "pass", headline: "已核对展示" });
+    expect(readFileSync(first.reportPath, "utf8")).toBe(first.reportMarkdown);
+    expect(stamp().ok).toBe(true);
+  }
+});
+
+it("does not invalidate an older signed report just to remove empty slots", () => {
+  approvePlan();
+  const r = render();
+  const old = r.reportMarkdown.replace("<!-- selftest:delivery:v2 -->", "")
+    .replace("## 1. 结论摘要\n\n",
+      "<!-- selftest:status:start -->\n<!-- selftest:status:end -->\n<!-- selftest:delivery:v2 -->\n\n$&<!-- selftest:decision -->\n")
+    .replace("## 数据清理与附件索引",
+      "<!-- selftest:narrative:defects:start -->\n\n<!-- selftest:narrative:defects:end -->\n\n$&");
+  writeFileSync(r.reportPath, old);
+  const signed = review(stamp().delivery.revision);
+  expect(syncReportStatusBlock(dir, loadRunFile(dir).rounds[0]!, "facts").updated).toBe(false);
+  const preview = reportRenderCommand(p);
+  expect(preview.reportMarkdown).toBe(r.reportMarkdown);
+  expect(readFileSync(r.reportPath, "utf8")).toBe(old);
+  expect(read()).toMatchObject({ revision: signed.revision, reportReview: "current" });
+  reportRenderCommand({ ...p, write: true, force: true });
+  expect(read().reportReview).toBe("stale");
+  expect(stamp()).toMatchObject({ ok: true, delivery: { reportReview: "stale" } });
 });
 
 it("protects the cleanup warning even without generated SQL or after the ledger changes", () => {

@@ -368,18 +368,17 @@ describe("High-leverage efficiency & deterministic reporting upgrades", () => {
     expect(rawVerify.gates.report.ok).toBe(false);
     expect(rawVerify.gates.report.placeholders).toBeGreaterThan(0);
 
-    // Fill narrative placeholders, then re-verify (should PASS) and ensure --force preserves narrative
-    const filledReport = rendered.reportMarkdown.replace(
-      "<!-- selftest:narrative:verdict:start -->",
-      "$&\n核心上传链路通过，SC-02 待补异常场景。",
-    );
-    const filledDetails = rendered.detailsMarkdown
-      .replace(
-        "<!-- selftest:narrative:api-db:start -->", "$&\n- POST /videos 返回 200 且入库 videos:101。",
-      )
-      .replace(
-        "<!-- selftest:narrative:ui-view:start -->", "$&\n- 页面无控制台报错，上传提示清晰。",
-      );
+    // Add notes only when needed. The next render folds them into their own sections.
+    expect(rendered.reportMarkdown).not.toMatch(/selftest:(?:narrative|status|decision)|<summary>人工说明/);
+    const filledReport = [
+      rendered.reportMarkdown,
+      "<!-- selftest:narrative:verdict:start -->", "核心上传链路通过，SC-02 待补异常场景。", "<!-- selftest:narrative:verdict:end -->",
+    ].join("\n");
+    const filledDetails = [
+      rendered.detailsMarkdown,
+      "<!-- selftest:narrative:api-db:start -->", "- POST /videos 返回 200 且入库 videos:101。", "<!-- selftest:narrative:api-db:end -->",
+      "<!-- selftest:narrative:ui-view:start -->", "- 页面无控制台报错，上传提示清晰。", "<!-- selftest:narrative:ui-view:end -->",
+    ].join("\n");
     writeFileSync(rendered.reportPath, filledReport, "utf8");
     writeFileSync(rendered.detailsPath, filledDetails, "utf8");
 
@@ -391,6 +390,8 @@ describe("High-leverage efficiency & deterministic reporting upgrades", () => {
       force: true,
     });
     expect(forcedRender.reportMarkdown).toContain("核心上传链路通过，SC-02 待补异常场景。");
+    expect(forcedRender.reportMarkdown).toContain("<summary>人工说明</summary>");
+    expect(forcedRender.reportMarkdown).not.toContain("selftest:narrative:defects");
     expect(forcedRender.detailsMarkdown).toContain("POST /videos 返回 200 且入库 videos:101。");
 
     const verify = evidenceVerifyCommand({

@@ -19,7 +19,7 @@ import { loadConfig, resolveEffectiveRepoMode } from "../core/config.js";
 import { reportAssets } from "../core/assets.js";
 import { coverageText, reviewCore } from "../core/core-coverage.js";
 import { renderStatusBlock, syncReportStatusBlock } from "../core/report-status.js";
-import { deliveryMarker } from "../core/round-revision.js";
+import { decisionHeading, deliveryMarker } from "../core/report-format.js";
 import { blockedRetestNote, coreRiskTable, decideRound, renderDecision, reportRecommendation } from "../core/round-decision.js";
 import {
   isActiveDefect,
@@ -494,7 +494,8 @@ export function extractNarrativeBlocks(markdown: string | null): Record<string, 
     const name = m[1]!;
     const body = m[2]!.trim();
     if (body && !isPlaceholderNarrative(body)) {
-      blocks[name] = body;
+      // Authors may append a second observation before refreshing the document.
+      blocks[name] = blocks[name] ? blocks[name] + "\n\n" + body : body;
     }
   }
   // Fallback for legacy single-tag anchors without `:start`/`:end`
@@ -512,13 +513,9 @@ export function extractNarrativeBlocks(markdown: string | null): Record<string, 
   return blocks;
 }
 
-function wrapNarrative(name: string, preserved: Record<string, string>, fallback: string): string[] {
-  const body = preserved[name] ?? fallback;
-  return [
-    `<!-- selftest:narrative:${name}:start -->`,
-    body,
-    `<!-- selftest:narrative:${name}:end -->`,
-  ];
+function wrapNarrative(name: string, body?: string): string {
+  if (!body?.trim()) return "";
+  return `<!-- selftest:narrative:${name}:start -->\n${body}\n<!-- selftest:narrative:${name}:end -->`;
 }
 
 function escapeCell(s: string): string {
@@ -684,13 +681,8 @@ export function reportRenderCommand(params: {
         })
       : ["| — | — | — | — | 未执行 | 尚未通过 `selftest run case` 录入场景结果 | — | — | — | — |"];
 
-  const dbTableRowsMd =
-    recordsByTable.size > 0
-      ? Array.from(recordsByTable.entries()).map(
-          ([table, ids]) =>
-            `| ${escapeCell(table)} | ${ids.length} | ${escapeCell(ids.join(", "))} |`,
-        )
-      : ["| — | 0 | 无 |"];
+  const dbTableRowsMd = Array.from(recordsByTable, ([table, ids]) =>
+    `| ${escapeCell(table)} | ${ids.length} | ${escapeCell(ids.join(", "))} |`);
 
   const timingSummaryLine = pace
     ? pace.segments.length > 1
@@ -725,7 +717,8 @@ export function reportRenderCommand(params: {
 
   const cleanup = readCleanupScript(runDir, runFile, roundObj, loaded.config.database.cleanup_table_order);
   const cleanupFile = cleanup.fileName;
-  const structuredDefects = review.defectSource === "defects-json" ? review.defects.map(defect => {
+  const structured = review.defectSource === "defects-json";
+  const structuredDefects = structured ? review.defects.map(defect => {
     const active = decision.activeDefects.find(card => card.id === defect.id);
     const note = active && blockedRetestNote(active);
     return note ? { ...defect, acceptance: [...defect.acceptance, note] } : defect;
@@ -765,7 +758,7 @@ export function reportRenderCommand(params: {
     "",
     `- 判定记录　${decision.reason}`,
     "",
-    ...(review.assertionCoverage ? [
+    ...(review.assertionCoverage?.observations.length ? [
       "### 1.1 断言证据核查",
       "",
       ...review.assertionCoverage.observations.map(o =>
@@ -773,23 +766,18 @@ export function reportRenderCommand(params: {
         (o.target ? ` [证据](${o.target})` : "")),
       "",
     ] : []),
-    "## 2. 接口与数据对账明细",
-    "",
-    ...wrapNarrative("api-db", preservedDetails, ""),
-    "",
-    "## 3. UI 与页面展示（VIEW）明细",
-    "",
-    ...wrapNarrative("ui-view", preservedDetails, ""),
-    "",
+    ...(preservedDetails["api-db"] ? [
+      "## 2. 接口与数据对账明细", "", wrapNarrative("api-db", preservedDetails["api-db"]), "",
+    ] : []),
+    ...(preservedDetails["ui-view"] ? [
+      "## 3. UI 与页面展示（VIEW）明细", "", wrapNarrative("ui-view", preservedDetails["ui-view"]), "",
+    ] : []),
     "## 4. 数据明细与执行过程记录",
     "",
     "### 4.1 已登记数据库记录明细",
     `共 ${recordsByTable.size} 张表 ${roundRecords.length} 行，未核销例外 ${roundUnregistered.length} 项。`,
     "",
-    "| 表 | 行数 | 精确 ID |",
-    "| --- | --- | --- |",
-    ...dbTableRowsMd,
-    "",
+    ...(dbTableRowsMd.length ? ["| 表 | 行数 | 精确 ID |", "| --- | --- | --- |", ...dbTableRowsMd, ""] : []),
     ...(roundUnregistered.length > 0
       ? [
           "### 4.2 未登记 / 共享副作用记录",
@@ -816,58 +804,52 @@ export function reportRenderCommand(params: {
     ?.replace(/^(?:本轮无已证实违反 PRD \/ 已确认预期的独立产品缺陷。|暂无有效实测结果。)$/gm, "").trim();
   // Previously, generated full cards shared the defects anchor with handwritten notes.
   // Remove only that renderer's known fields, including cards since closed or renamed.
-  const structured = review.defectSource === "defects-json";
-  const observations = structured && riskNotes
-    ? riskNotes.replace(/^### \[[^\]\n]+\] [^\n]+\r?\n- \*\*严重度 \/ 状态\*\*：[^\n]*(?:\r?\n- \*\*(?:对应需求与维度|影响范围|预期依据|最小复现|预期与实际|核心证据|修复验收|源码排查线索（仅供参考）)\*\*：[^\n]*)*/gm, "").trim()
-    : "";
-  const generatedCards = structuredDefects.filter(isActiveDefect).map(renderDefectBrief);
-  const handCards = review.defectSource === "report-md-legacy" && (riskNotes ||
-    parseStructuredReport({ reportMarkdown: existingReportMd, detailsMarkdown: null, roundName: params.round })
-      .defects.map(card => card.rawMarkdown).join("\n\n"));
-  const missingCards = decision.uncardedFailures.length > 0;
-  const needsCards = missingCards && !handCards;
+  let observations = riskNotes;
+  let handCards = "";
+  if (structured && riskNotes) {
+    observations = riskNotes.replace(/^### \[[^\]\n]+\] [^\n]+\r?\n- \*\*严重度 \/ 状态\*\*：[^\n]*(?:\r?\n- \*\*(?:对应需求与维度|影响范围|预期依据|最小复现|预期与实际|核心证据|修复验收|源码排查线索（仅供参考）)\*\*：[^\n]*)*/gm, "").trim();
+  } else if (review.defectSource === "report-md-legacy") {
+    if (riskNotes && /^### \[/m.test(riskNotes)) {
+      handCards = wrapNarrative("defects", riskNotes);
+      observations = undefined;
+    } else {
+      handCards = parseStructuredReport({ reportMarkdown: existingReportMd, detailsMarkdown: null, roundName: params.round })
+        .defects.map(card => card.rawMarkdown).join("\n\n");
+    }
+  }
+  const cards = [
+    ...structuredDefects.filter(isActiveDefect).map(renderDefectBrief),
+    ...decision.uncardedFailures.map(({ caseId, observation }) =>
+      ["- 失败场景 " + caseId, observation, "待归并为缺陷"].filter(Boolean).join(" · ")),
+    handCards,
+    !structured && !handCards && decision.uncardedFailures.length &&
+      "<存在失败场景，请在此按产品短卡片格式逐项列出独立缺陷 [BUG-01] 及核心证据链接>",
+  ].filter(Boolean);
   const explanations = [
     ...(!manualCondition && roundObj.verdict ? [roundObj.verdict.headline, ...roundObj.verdict.reasons] : []),
     ...(narrative && superseded ? ["> 以下保留原报告说明，以最新判定为准。"] : []),
-    ...wrapNarrative("verdict", {}, narrative || ""),
-    ...(structured ? wrapNarrative("defects", {}, observations) : []),
-  ];
+    wrapNarrative("verdict", narrative),
+    wrapNarrative("defects", observations),
+  ].filter(Boolean);
   const cleanupLink = cleanup.blocked
     ? (cleanup.warning ? "" : "尚未生成清理脚本")
     : `[清理脚本](${cleanupFile})（${roundObj.cleanup.executedAt ? "已登记清理" : "执行前需另行授权"}）`;
   const reportMarkdown = params.timingOnly ? replaceTimingBlock(existingReportMd!, timing) : [
     `# 自测报告：${title} · ${params.round}`,
-    "",
-    ...(cleanup.warning ? ["> **清理提示**　" + cleanup.warning, ""] : []),
+    cleanup.warning && "> **清理提示**　" + cleanup.warning,
     renderStatusBlock(roundObj, decision),
-    deliveryMarker,
-    "",
-    "## 1. 结论摘要",
-    "",
+    decisionHeading,
     renderDecision(decision),
-    "",
-    ...(generatedCards.length || needsCards || handCards ? [
-      "## 2. 待处理问题（产品视角）", "",
-      ...generatedCards.flatMap(card => [card, ""]),
-      ...decision.uncardedFailures.map(({ caseId, observation }) =>
-        ["- 失败场景 " + caseId, observation, "待归并为缺陷"].filter(Boolean).join(" · ")),
-    ] : []),
-    ...(structured ? [] : wrapNarrative("defects", {}, handCards || (needsCards
-      ? "<存在失败场景，请在此按产品短卡片格式逐项列出独立缺陷 [BUG-01] 及核心证据链接>"
-      : riskNotes ?? ""))),
-    "",
+    ...(cards.length ? ["## 2. 待处理问题（产品视角）", ...cards] : []),
     ...(decision.coreRisks.length ? [
-      "## 3. 核心验证受阻", "", coreRiskTable(decision).markdownTable, "",
+      "## 3. 核心验证受阻", coreRiskTable(decision).markdownTable,
     ] : []),
-    "## 数据清理与附件索引", "",
+    "## 数据清理与附件索引",
     [`[执行明细](details-${params.round}.md)`, "[自测清单](charter.md)", cleanupLink].filter(Boolean).join(" · "),
-    "",
-    ...(narrative || observations || (!manualCondition && roundObj.verdict)
-      ? ["<details>", "<summary>人工说明</summary>", "", ...explanations, "", "</details>"]
-      : explanations),
-    "",
-    ...(timing ? [timing] : []),
-  ].join("\n");
+    explanations.length && ["<details>", "<summary>人工说明</summary>", "", ...explanations, "", "</details>"].join("\n"),
+    timing.trimEnd(),
+    deliveryMarker,
+  ].filter(Boolean).join("\n\n") + "\n";
 
   const written: string[] = [];
   const skipped: string[] = [];

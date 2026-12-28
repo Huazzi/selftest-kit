@@ -142,7 +142,7 @@ describe("Batches 1-4: reliability fixes, assertion-driven coverage, act/API pri
     expect(rendered.reportMarkdown).toContain("SC-02");
     expect(rendered.reportMarkdown).toContain("SC-15");
     expect(rendered.reportMarkdown).toContain("不建议提测");
-    const risks = rendered.reportMarkdown.split("## 3. 核心验证受阻")[1]!.split("## 4.")[0]!;
+    const risks = rendered.reportMarkdown.split("## 3. 核心验证受阻")[1]!.split("## 数据清理与附件索引")[0]!;
     expect(risks).toContain("SC-06");
     expect(risks).toContain("SC-10");
     expect(risks).not.toMatch(/SC-02|SC-15/);
@@ -166,18 +166,14 @@ describe("Batches 1-4: reliability fixes, assertion-driven coverage, act/API pri
     // 3. Fill narratives + defect cards, then verify --force preserves them while refreshing data sections
     const completedReport = rendered.reportMarkdown
       .replace(
-        "<!-- selftest:narrative:verdict:start -->",
-        "$&\n发现 2 个 P1 权限缺陷（班主任全科菜单缺失、特定在班学生画像被拒），不建议提测。",
-      )
-      .replace(
         "<存在失败场景，请在此按产品短卡片格式逐项列出独立缺陷 [BUG-01] 及核心证据链接>",
         "### [BUG-01] 班主任跨科学科菜单缺失\n- 证据：[班主任学科菜单截图](evidence/R1/sc15-menu.png)\n\n### [BUG-02] 特定在班学生画像被拒\n- 证据：[受影响学生拒绝响应](evidence/R1/sc02-rejected.json)",
-      );
-    const completedDetails = rendered.detailsMarkdown
-      .replace("<!-- selftest:narrative:api-db:start -->", "$&\n- 已核对权限接口返回。")
-      .replace(
-        "<!-- selftest:narrative:ui-view:start -->", "$&\n- 页面无控制台报错。",
-      );
+      ) + "\n<!-- selftest:narrative:verdict:start -->\n发现 2 个 P1 权限缺陷（班主任全科菜单缺失、特定在班学生画像被拒），不建议提测。\n<!-- selftest:narrative:verdict:end -->\n";
+    const completedDetails = [
+      rendered.detailsMarkdown,
+      "<!-- selftest:narrative:api-db:start -->", "- 已核对权限接口返回。", "<!-- selftest:narrative:api-db:end -->",
+      "<!-- selftest:narrative:ui-view:start -->", "- 页面无控制台报错。", "<!-- selftest:narrative:ui-view:end -->",
+    ].join("\n");
     writeFileSync(rendered.reportPath, completedReport, "utf8");
     writeFileSync(rendered.detailsPath, completedDetails, "utf8");
 

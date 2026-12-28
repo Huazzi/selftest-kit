@@ -1,5 +1,6 @@
 import { reviewCore, type CoreGap } from "./core-coverage.js";
 import { isActiveDefect, type StoredDefect } from "./defect-store.js";
+import { hasGeneratedDecision } from "./report-format.js";
 import type { RoundVerdict, RunRound } from "./schemas.js";
 
 export type Recommendation = RoundVerdict["recommendation"] | "pending" | "review";
@@ -48,8 +49,6 @@ export function coreRiskTable(decision: RoundDecision) {
     after: rows.length, table: { headers, rows }, markdownTable };
 }
 
-export const DECISION_MARKER = "<!-- selftest:decision -->";
-
 export function roundHeadline(decision: RoundDecision): string {
   const missing = decision.uncardedFailures.map(f => f.caseId);
   return [decision.headline, decision.businessReason, missing.join("、"), decision.conflict, decision.reviewNote].filter(Boolean).join(" · ");
@@ -57,7 +56,6 @@ export function roundHeadline(decision: RoundDecision): string {
 
 export function renderDecision(decision: RoundDecision): string {
   return [
-    DECISION_MARKER,
     `- **提测建议**：**${decision.headline}**`,
     `- **判定依据**：${decision.businessReason}`,
     ...(decision.conflict ? [`- **需复核**　${decision.conflict}`] : []),
@@ -208,7 +206,7 @@ export function decideRound({ round, review }: DecisionInput): RoundDecision {
     return result(manual, explanation ? "" : "历史报告尚未给出明确建议");
   }
   if (matrix.source !== "case-results-json" &&
-      (reportMarkdown?.includes(DECISION_MARKER) || reportMarkdown?.includes(`](case-results-${round.round}.json)`))) {
+      (hasGeneratedDecision(reportMarkdown ?? "") || reportMarkdown?.includes(`](case-results-${round.round}.json)`))) {
     return result("review", "", "报告引用的结构化结果缺失，请复核");
   }
   if (!matrix.rows.length && !defectConflict) {

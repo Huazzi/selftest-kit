@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { CaseFollowUpSchema, type CaseFollowUp } from "../core/case-store.js";
+import { hasGeneratedDecision } from "../core/report-format.js";
 
 export type NormalizedCaseStatus =
   | "pass"
@@ -803,30 +804,22 @@ export function parseStructuredReport(params: {
   };
 
   if (!params.reportMarkdown) return empty;
-  const timing = params.reportMarkdown.match(/<!-- selftest:timing:start -->([\s\S]*?)<!-- selftest:timing:end -->/);
-  const md = timing ? params.reportMarkdown.replace(timing[0], "") : params.reportMarkdown;
-
-  // Extract <!-- selftest:status:start --> ... <!-- selftest:status:end -->
-  let statusBlockMarkdown: string | null = null;
-  const statusMatch = md.match(
+  const report = params.reportMarkdown;
+  const timing = report.match(/<!-- selftest:timing:start -->([\s\S]*?)<!-- selftest:timing:end -->/);
+  const statusMatch = report.match(
     /<!--\s*selftest:status:start\s*-->([\s\S]*?)<!--\s*selftest:status:end\s*-->/,
   );
-  if (statusMatch?.[1]) {
-    statusBlockMarkdown = statusMatch[1]
-      .split(/\r?\n/)
-      .map((l) => l.replace(/^>\s?/, ""))
-      .join("\n")
-      .trim();
-  }
+  const statusBlockMarkdown = statusMatch?.[1]?.replace(/^> ?/gm, "").trim() || null;
+  // Parse machine metadata before stripping its delimiters from the displayed Markdown.
+  const stripControls = (s: string) => s.replace(/^[ \t]*<!--\s*selftest:[^\r\n]*?-->[ \t]*\r?\n?/gm, "");
+  let body = timing ? report.replace(timing[0], "") : report;
+  if (statusMatch) body = body.replace(statusMatch[0], "");
+  const md = stripControls(body);
 
   const { preamble, sections } = splitTopLevelSections(md);
 
   // Extract concise meta line from preamble (removing heading & status block)
   const preambleClean = preamble
-    .replace(
-      /<!--\s*selftest:status:start\s*-->[\s\S]*?<!--\s*selftest:status:end\s*-->/,
-      "",
-    )
     .split(/\r?\n/)
     .filter((l) => !/^#\s+/.test(l.trim()) && l.trim().length > 0)
     .join("\n")
@@ -891,7 +884,7 @@ export function parseStructuredReport(params: {
   }
 
   return {
-    hasStructuredFormat: matchedCount >= 2 || (!!secSummary && md.includes("<!-- selftest:decision -->")),
+    hasStructuredFormat: matchedCount >= 2 || (!!secSummary && hasGeneratedDecision(report)),
     isDualFile: Boolean(params.detailsMarkdown),
     statusBlockMarkdown,
     metaLineMarkdown,
@@ -904,7 +897,7 @@ export function parseStructuredReport(params: {
     validationRows: validationParsed.rows,
     expectationStatusMarkdown: validationParsed.expectationStatusMarkdown,
     cleanupProseMarkdown,
-    timingMarkdown: timing?.[1]?.trim() || null,
+    timingMarkdown: timing?.[1] ? stripControls(timing[1]).trim() || null : null,
     scopeNoteMarkdown,
   };
 }

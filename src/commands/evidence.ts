@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { parseStructuredReport } from "../ui-server/report-parser.js";
-import { deliveryMarker } from "../core/round-revision.js";
+import { deliveryMarker } from "../core/report-format.js";
 import { reviewCore } from "../core/core-coverage.js";
 import { describeEvidenceAction, invalidEvidenceReference } from "../core/assertion-evidence.js";
 import { blockedRetestNote, coreRiskTable, decideRound } from "../core/round-decision.js";

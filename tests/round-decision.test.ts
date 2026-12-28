@@ -475,9 +475,11 @@ it("keeps manually written risk notes and the historical explanation after amend
   planList();
   recordList(2);
   const first = reportRenderCommand({ ...params, write: true });
-  writeFileSync(first.reportPath, first.reportMarkdown
-    .replace("<!-- selftest:narrative:verdict:start -->", "$&\n初测时任务均可见")
-    .replace("<!-- selftest:narrative:defects:start -->", "$&\n### 环境与执行可信度\n切换账号耗时较长"));
+  writeFileSync(first.reportPath, [
+    first.reportMarkdown,
+    "<!-- selftest:narrative:verdict:start -->", "初测时任务均可见", "<!-- selftest:narrative:verdict:end -->",
+    "<!-- selftest:narrative:defects:start -->", "### 环境与执行可信度\n切换账号耗时较长", "<!-- selftest:narrative:defects:end -->",
+  ].join("\n"));
   runAmendCommand({ ...params, conclusion: "不建议提测", note: "需要补充测试" });
   const second = reportRenderCommand({ ...params, write: true, force: true });
   expect(second.reportMarkdown).toContain("初测时任务均可见");
