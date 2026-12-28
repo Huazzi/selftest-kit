@@ -51,7 +51,7 @@
 
 ### 2.1 先确定实测证明了什么
 
-[清单校验](../src/core/charter-linter.ts)的 `caseReqs` 表示该场景计划涉及的范围。[结果记录](../src/commands/report.ts)的 `checks[].reqs` 表示这条断言直接检验的要求。多条断言可以复用一次操作或同一份材料，各自独立判定。只有同一个结果不可分割地同时证明多条要求时，才给一条断言绑定多个 REQ。
+[清单校验](../../src/core/charter-linter.ts)的 `caseReqs` 表示该场景计划涉及的范围。[结果记录](../../src/commands/report.ts)的 `checks[].reqs` 表示这条断言直接检验的要求。多条断言可以复用一次操作或同一份材料，各自独立判定。只有同一个结果不可分割地同时证明多条要求时，才给一条断言绑定多个 REQ。
 
 判断时做一次反向核对。假设只有这个观察失败，列出的每个需求都被违反了吗？假设观察通过，每个结论都有对应前提和材料吗？只要有一项回答为否，就拆开判断或缩小绑定。日期缺失与同日刷新后谚语是否稳定也能分别成败，新清单应拆开。本轮归属演算仅修正绑定，不补造另外一次观察。
 
@@ -98,10 +98,10 @@ selftest run case --run "$COPY_RUN_ID" --round R1 --id SC-25 \
 
 ### 2.3 找出存量误绑，保护独立结论
 
-1. 在 [reviewCore](../src/core/core-coverage.ts) 核对有效证据后，检查有多个 REQ 的失败断言。若该场景有明确关联的活动失败卡，且这些卡均填写了 REQ，列出断言绑定超出卡片 REQ 并集的部分。按场景和断言去重，例为「SC-25/A02 另关联 REQ-22、REQ-28，请核对日期缺失是否影响这两项」。
+1. 在 [reviewCore](../../src/core/core-coverage.ts) 核对有效证据后，检查有多个 REQ 的失败断言。若该场景有明确关联的活动失败卡，且这些卡均填写了 REQ，列出断言绑定超出卡片 REQ 并集的部分。按场景和断言去重，例为「SC-25/A02 另关联 REQ-22、REQ-28，请核对日期缺失是否影响这两项」。
 2. 提示进入 `reqCoverage.warnings`，供录入回执、进度和核证查看。卡片可能尚未补齐，不能据此自动修改结果或增加研发待办。无卡、只关联场景、仅有旧 Markdown 时不推测归属。清单外编号、标注冲突、缺证、缺卡等已有错误仍按原规则处理。
 3. 对通过结论，Agent 在确认前核对样本是否触发目标条件。CLI 无法仅凭同一张截图、重复绑定或需求标题推断业务语义。优先抽查跨状态、去重、权限和恢复等难以从正常样本直接得出的结论。缺条件保留真实缺口，无需给已证实的普通路径重复补证。
-4. [按需求汇总](../src/core/case-store.ts)保持有效失败优先。其他场景的通过不能抵消失败，仍有绑定的未决断言时不能报完整通过。只存在未决记录时不算已验证。证据失效的已记失败保留阻断信号，禁止用解绑或关闭卡片消除失败。
+4. [按需求汇总](../../src/core/case-store.ts)保持有效失败优先。其他场景的通过不能抵消失败，仍有绑定的未决断言时不能报完整通过。只存在未决记录时不算已验证。证据失效的已记失败保留阻断信号，禁止用解绑或关闭卡片消除失败。
 
 明细把「实际完整验证」改为更准确的「有明确结论的需求点」，分别列通过与已证实失败。分母仍取清单全部 REQ。断言闭环率只表示已登记断言中有可靠结论的比例。附件用例有独立编号时，除非建立逐条对应关系，不宣称已覆盖附件的相同比例。
 
@@ -131,13 +131,13 @@ selftest run case --run "$COPY_RUN_ID" --round R1 --id SC-25 \
 
 **执行优先级。** 先看会被后续操作消耗的样例，如仅剩一个词的旧任务、首次领取、同日到期池。先验证最可能造成错误结果的路径，再扩展变体。发现失败立即留最小复现、记录并提示，不等到写报告。收尾时用 `run pace` 查看尚可独立完成的核心分支，包括已失败场景中的其他分支。
 
-本轮 25 条核心、5 个执行组，数量刚好没有超过现有大需求提示线。数量无法反映一个场景内有多少独立前态。首批在 [清单模板](../templates/charter.md.tmpl) 和[规划指引](../skills/selftest/stages/01-plan.md)落实上述选择规则，保留原校验，不引入核心占比或按标点拆分的硬阈值。
+本轮 25 条核心、5 个执行组，数量刚好没有超过现有大需求提示线。数量无法反映一个场景内有多少独立前态。首批在 [清单模板](../../templates/charter.md.tmpl) 和[规划指引](../../skills/selftest/stages/01-plan.md)落实上述选择规则，保留原校验，不引入核心占比或按标点拆分的硬阈值。
 
 ## 4. ③ 研发看客观条件，测试侧保留续测任务
 
 ### 4.1 按已有事实分流
 
-[reviewCore](../src/core/core-coverage.ts) 仍返回每个必要缺口 `coreGaps[]`。[decideRound](../src/core/round-decision.ts) 先处理明确的缺陷关联，再把独立缺口按下表呈现。所有出口共享这一计算。不得从「未执行」「预算」「缺账号」等字样猜测分类，也不根据运行时长批量改状态。
+[reviewCore](../../src/core/core-coverage.ts) 仍返回每个必要缺口 `coreGaps[]`。[decideRound](../../src/core/round-decision.ts) 先处理明确的缺陷关联，再把独立缺口按下表呈现。所有出口共享这一计算。不得从「未执行」「预算」「缺账号」等字样猜测分类，也不根据运行时长批量改状态。
 
 | 事实 | 主报告与工作台概览 | 明细和续测 | 对判定的影响 |
 | --- | --- | --- | --- |
@@ -178,7 +178,7 @@ selftest run case --run "$COPY_RUN_ID" --round R1 --id SC-25 \
 
 ### 5.1 用一个可选字段表达影响
 
-在 [StoredDefect](../src/core/defect-store.ts) 增加可选 `impactKind`，由测试 Agent 在已有 `run bug` 命令中用 `--impact-kind` 指定。每张卡的 `impact` 继续用一句话说明谁在什么操作中遇到什么后果，存在已验证的绕行方式时一起说明。业务影响用于卡片排序，不参与判定依据的选词，不自动设置严重度、改变实测结果或增加产品状态。
+在 [StoredDefect](../../src/core/defect-store.ts) 增加可选 `impactKind`，由测试 Agent 在已有 `run bug` 命令中用 `--impact-kind` 指定。每张卡的 `impact` 继续用一句话说明谁在什么操作中遇到什么后果，存在已验证的绕行方式时一起说明。业务影响用于卡片排序，不参与判定依据的选词，不自动设置严重度、改变实测结果或增加产品状态。
 
 | 取值 | 使用条件 | 示例 |
 | --- | --- | --- |
@@ -200,7 +200,7 @@ selftest run case --run "$COPY_RUN_ID" --round R1 --id SC-25 \
 
 先列活动产品缺陷，再列其他需要单独追踪的问题。组内先按严重度 P0 至 P3 排列，同级依次为业务结果错误、交互差异、未标注、展示差异、体验建议。相同条件按原始登记顺序稳定排列。只排读取结果，不重写文件或重新编号。
 
-[判定模块](../src/core/round-decision.ts) 分别提供按第 1.2 节生成的 `businessReason` 和有序的 `activeDefects`。调整同级卡序不改变判定依据。主报告、工作台、HTML、简报和默认缺陷包按同一顺序取卡，明细最后保留非活动卡的历史顺序。指定子集沿用统一顺序，不扩大导出范围。简报保留前五张，另保留有下游复测要求的卡，按编号去重。
+[判定模块](../../src/core/round-decision.ts) 分别提供按第 1.2 节生成的 `businessReason` 和有序的 `activeDefects`。调整同级卡序不改变判定依据。主报告、工作台、HTML、简报和默认缺陷包按同一顺序取卡，明细最后保留非活动卡的历史顺序。指定子集沿用统一顺序，不扩大导出范围。简报保留前五张，另保留有下游复测要求的卡，按编号去重。
 
 按第 5.1 节补入示例影响后，预期顺序为 **BUG-02 → BUG-01 → BUG-03 → BUG-04 → BUG-05**。原始背单词归档没有该分类，不能声称旧卡会自动重排。定向班的 P1 点名错位即使比 P2 批阅率错误晚登记也排在前面。
 
@@ -243,20 +243,20 @@ selftest run case --run "$COPY_RUN_ID" --round R1 --id SC-25 \
 
 | 位置 | 必须同步的行为 |
 | --- | --- |
-| [录入](../src/commands/report.ts)、[断言结构](../src/core/case-store.ts)、[CLI](../src/cli.ts) | 在任何落盘与状态同步前校验整次归属变更，保留局部更新、证据要求和两种更正历史。帮助与错误给出精准绑定示例 |
-| [覆盖](../src/core/core-coverage.ts)、[缺陷命令](../src/commands/export.ts)、[缺陷存储](../src/core/defect-store.ts) | 只在有具体冲突线索时提示，支持可选影响分类。变更后重读当前事实，保留原存储顺序 |
-| [判定](../src/core/round-decision.ts)、[续测](../src/commands/run.ts)、[节奏](../src/core/step-log.ts) | 分离原始缺口与展示结果。进度和续测仍保留可执行、受阻、随卡复测的所有原编号，明细提示可按需展开 |
-| [报告生成](../src/commands/report.ts)、[状态同步](../src/core/report-status.ts)、[核证](../src/commands/evidence.ts) | 主报告和更正后的当前依据共用同一汇总。核对摘要整段、卡片顺序与正文、受阻表及执行明细。`--group-actions` 分别预览受阻归并和续测分支，保留只读行为 |
-| [解析](../src/ui-server/report-parser.ts)、[工作台服务](../src/ui-server/server.ts)、[界面类型](../ui/src/api.ts) | 概览读取统一的判定依据和受阻表。六态和待续测分支只供明细与续测使用。结构化数据可用时不从 Markdown 倒推待办或重新匹配缺陷 |
-| [列表](../ui/src/pages/ReportsPage.vue)、[概览](../ui/src/components/DecisionOverviewTab.vue)、[明细](../ui/src/components/ExecutionDetailsTab.vue)、[导出预览](../ui/src/components/ExportModal.vue) | 概览与主报告同序。筛选只裁剪有序列表，不重算全轮汇总。无受阻项不显示空表。过期、清理和仅供预览提示继续显著显示 |
-| [HTML 与简报](../src/core/export-overview.ts)、[缺陷包](../src/core/export-bugs.ts) | 建议、依据、卡序和受阻项与主报告一致，简报不重复列出相同统计。外发不包含测试侧续测清单、内部链接、原始跟进备注、日志、清理 SQL 与审阅信息。缺陷包只包含所选卡和必要材料 |
-| [Skill](../skills/selftest/SKILL.md)、[规划](../skills/selftest/stages/01-plan.md)、[接口](../skills/selftest/stages/02-api-db.md)、[页面](../skills/selftest/stages/03-ui.md)、[报告](../skills/selftest/stages/04-report.md) | 最终回复沿用第 1 节判定依据，具体缺陷留在问题区，不追加测试侧续测提示。同步清单、录入示例、验收边界、[调用模板](../templates/codex/qa-selftest-prompt.md)及[使用说明](../README.md) |
+| [录入](../../src/commands/report.ts)、[断言结构](../../src/core/case-store.ts)、[CLI](../../src/cli.ts) | 在任何落盘与状态同步前校验整次归属变更，保留局部更新、证据要求和两种更正历史。帮助与错误给出精准绑定示例 |
+| [覆盖](../../src/core/core-coverage.ts)、[缺陷命令](../../src/commands/export.ts)、[缺陷存储](../../src/core/defect-store.ts) | 只在有具体冲突线索时提示，支持可选影响分类。变更后重读当前事实，保留原存储顺序 |
+| [判定](../../src/core/round-decision.ts)、[续测](../../src/commands/run.ts)、[节奏](../../src/core/step-log.ts) | 分离原始缺口与展示结果。进度和续测仍保留可执行、受阻、随卡复测的所有原编号，明细提示可按需展开 |
+| [报告生成](../../src/commands/report.ts)、[状态同步](../../src/core/report-status.ts)、[核证](../../src/commands/evidence.ts) | 主报告和更正后的当前依据共用同一汇总。核对摘要整段、卡片顺序与正文、受阻表及执行明细。`--group-actions` 分别预览受阻归并和续测分支，保留只读行为 |
+| [解析](../../src/ui-server/report-parser.ts)、[工作台服务](../../src/ui-server/server.ts)、[界面类型](../../ui/src/api.ts) | 概览读取统一的判定依据和受阻表。六态和待续测分支只供明细与续测使用。结构化数据可用时不从 Markdown 倒推待办或重新匹配缺陷 |
+| [列表](../../ui/src/pages/ReportsPage.vue)、[概览](../../ui/src/components/DecisionOverviewTab.vue)、[明细](../../ui/src/components/ExecutionDetailsTab.vue)、[导出预览](../../ui/src/components/ExportModal.vue) | 概览与主报告同序。筛选只裁剪有序列表，不重算全轮汇总。无受阻项不显示空表。过期、清理和仅供预览提示继续显著显示 |
+| [HTML 与简报](../../src/core/export-overview.ts)、[缺陷包](../../src/core/export-bugs.ts) | 建议、依据、卡序和受阻项与主报告一致，简报不重复列出相同统计。外发不包含测试侧续测清单、内部链接、原始跟进备注、日志、清理 SQL 与审阅信息。缺陷包只包含所选卡和必要材料 |
+| [Skill](../../skills/selftest/SKILL.md)、[规划](../../skills/selftest/stages/01-plan.md)、[接口](../../skills/selftest/stages/02-api-db.md)、[页面](../../skills/selftest/stages/03-ui.md)、[报告](../../skills/selftest/stages/04-report.md) | 最终回复沿用第 1 节判定依据，具体缺陷留在问题区，不追加测试侧续测提示。同步清单、录入示例、验收边界、[调用模板](../../templates/codex/qa-selftest-prompt.md)及[使用说明](../../README.md) |
 
 ### 7.2 核证、历史与版本
 
 1. 继续核对文件、报告、断言、脱敏四项。严格核证按全部独立缺口检查原因与解除条件，包括移到明细的待续测项。受阻表为空不能使受限版变成正式版。已记失败缺材料、明确失败缺卡、整条核心记录缺失等问题照常报错。
 2. 结构化报告按生成顺序核对摘要、每张活动短卡及其复测说明、受阻表和续测明细。检查重复、遗漏、换序及内容被改写，不能只检查某个编号是否出现。手写说明、历史更正和自动计时仍按原职责处理。保持无内容不生成状态块和手写区的规则。
-3. 新的分流和排序可能改变同一组事实生成的外发内容。[交付版本](../src/core/delivery.ts) 依赖核证策略、事实与文档摘要。**当前策略为 `strict-v3`，主报告页尾只保留一个 `delivery:v3` 格式标识。** [格式识别](../src/core/report-format.ts)、[版本计算](../src/core/round-revision.ts)与[导出校验](../src/core/export-delivery.ts)共用当前版本。无旧版开关，不添加第二套确认记录。
+3. 新的分流和排序可能改变同一组事实生成的外发内容。[交付版本](../../src/core/delivery.ts) 依赖核证策略、事实与文档摘要。**当前策略为 `strict-v3`，主报告页尾只保留一个 `delivery:v3` 格式标识。** [格式识别](../../src/core/report-format.ts)、[版本计算](../../src/core/round-revision.ts)与[导出校验](../../src/core/export-delivery.ts)共用当前版本。无旧版开关，不添加第二套确认记录。
 4. 代价是旧策略下的签收只作历史查阅，新版工具会把它标为不适用于当前交付。无需批量重跑、改档或补签。若确需按新版重新交付，先核对原清单有效性，再刷新报告、重新严格核证及人审。不能让旧签收授权重排后的新内容。清单范围未变时无需重新确认清单。原始归档只读查看不写入。
 5. 新版同一内容重复核证，或仅更新合规计时区，仍可保留有效审阅。改归属、分类、验收点、缺口、材料或正文会改变版本。导出前后校验相同完整版本，拒绝过期预览。任何人审均不授权清理或外发。
 
@@ -300,20 +300,20 @@ REQ-22 没有实播结论。REQ-28 在 SC-25 的展示通过，SC-23/A02 仍绑�
 
 | 范围 | 提交与验证 |
 | --- | --- |
-| Q01–Q05 | `ed995dd`。[录入回归](../tests/case-bindings.test.ts)与[归属复核](../tests/req-attribution.test.ts)覆盖混合输入、无效请求、预览、重复写入、局部更正和人工标注冲突。背单词隔离副本的更正前后数值与第 7.3 节一致 |
+| Q01–Q05 | `ed995dd`。[录入回归](../../tests/case-bindings.test.ts)与[归属复核](../../tests/req-attribution.test.ts)覆盖混合输入、无效请求、预览、重复写入、局部更正和人工标注冲突。背单词隔离副本的更正前后数值与第 7.3 节一致 |
 | Q06–Q09 | `8538728`。[标准轮与全量演练](p1b-7-planning-check.md)覆盖预算预警、审核失效、探索失败与规则卡修复范围。Q09 按样本和需求逐条复核 |
 | Q10–Q15 | `bde64cc`。三份隔离副本均通过四项严格核证，均为受限版且不建议提测。背单词原三行摘要只改判定依据，12 条缺口逐号对齐，受阻表 2 行，8 条只留测试侧。补入影响分类后 BUG-02 排第一。清空分类后恢复原序，判定依据不变 |
-| Q16–Q19 | 同一构建。[工作台](../tests/ui-server.test.ts)、[简报与 HTML](../tests/overview-brief.test.ts)、[两种 ZIP 布局](../tests/export-and-handoff.test.ts)按相同样本比对。另用本地浏览器核对筛选、随卡跳转和子集预览。[核证回归](../tests/delivery.test.ts)覆盖正文、卡序、明细、签收与过期预览。两个已审旧轮仅在副本重新核证，未继承旧审阅，纯计时刷新版本不变 |
+| Q16–Q19 | 同一构建。[工作台](../../tests/ui-server.test.ts)、[简报与 HTML](../../tests/overview-brief.test.ts)、[两种 ZIP 布局](../../tests/export-and-handoff.test.ts)按相同样本比对。另用本地浏览器核对筛选、随卡跳转和子集预览。[核证回归](../../tests/delivery.test.ts)覆盖正文、卡序、明细、签收与过期预览。两个已审旧轮仅在副本重新核证，未继承旧审阅，纯计时刷新版本不变 |
 
 补充提交 `4fadaf9` 验证第 4.3 节的复测边界，并修复体验建议仍会承接受阻分支的问题。类型检查、工作台类型检查、构建和全量测试均通过（36 个测试文件、314 项）。编译后 CLI 在临时工作区验证重复参数、无效分类、报告生成、只读跟进预览、严格核证及改为建议后的独立续测。全局 Skill 已同步，14 个文件逐一比对一致。三份原始归档没有变更，未代签、清理或外发。
 
 #### 第四批独立试用
 
-Q20 选用「学生端自主练习」，以 2026-11-02 交付版 v1.1 为依据。首次[预检](../skills/selftest/stages/00-preflight.md)因测试库连接超时暂停。网络恢复后从阶段 0 重新检查，DBHub 首次只读探针成功，数据源与库身份已核实。预检不计入业务实测。
+Q20 选用「学生端自主练习」，以 2026-11-02 交付版 v1.1 为依据。首次[预检](../../skills/selftest/stages/00-preflight.md)因测试库连接超时暂停。网络恢复后从阶段 0 重新检查，DBHub 首次只读探针成功，数据源与库身份已核实。预检不计入业务实测。
 
 独立轮次 `261228jpnn/R1` 采用测试服黑盒模式，未核实当前部署版本号。PRD 和附件共 119 个文件，已逐一核对指纹。两个学生账号经不同浏览器会话验证，身份不同、单位和班级相同。预检使用任务校验页和只读查询，未进入可能生成推荐的练习首页。
 
-试用时发现，预检摘要最初把角色信息写在 `profiles` 下，[清单版本](../src/core/charter-review.ts)和[跨轮冲突检测](../src/core/run-conflicts.ts)都读取 `roles`。本轮已在送审前修正。后续生成 `auth-preflight-summary.json` 时保留 `runId`、`round` 和 `roles`，以配置中的角色别名为键保存脱敏身份及组织信息。
+试用时发现，预检摘要最初把角色信息写在 `profiles` 下，[清单版本](../../src/core/charter-review.ts)和[跨轮冲突检测](../../src/core/run-conflicts.ts)都读取 `roles`。本轮已在送审前修正。后续生成 `auth-preflight-summary.json` 时保留 `runId`、`round` 和 `roles`，以配置中的角色别名为键保存脱敏身份及组织信息。
 
 清单 `c495285485f4` 已通过校验，35 个需求点均有场景对应，25 条核心、4 条条件探索。计划 42 分钟执行、8 分钟对账与报告。优先打通每日推荐、知识点和随堂练习，核对同班隔离与评分回流。只有主测学生的 19 个场景可能写入，另一名学生只读。当前缺少昨日未完成推荐，跨日续作仍为核心。
 

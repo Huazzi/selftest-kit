@@ -8,7 +8,7 @@
 
 ### 1.1 分组输入和产物
 
-复用 [charter-linter.ts](../src/core/charter-linter.ts) 的 `plan.allCases`、`caseReqs` 和 `caseMeta`，读取场景 ID、原执行组、优先级、条件、数据安排、可独立验证项、标题和预期来源。原清单按业务展示，执行组按可共享状态组织，保留两者映射。附加规划数据写入轮次独立的 plan，避免给旧清单新增必填列。
+复用 [charter-linter.ts](../../src/core/charter-linter.ts) 的 `plan.allCases`、`caseReqs` 和 `caseMeta`，读取场景 ID、原执行组、优先级、条件、数据安排、可独立验证项、标题和预期来源。原清单按业务展示，执行组按可共享状态组织，保留两者映射。附加规划数据写入轮次独立的 plan，避免给旧清单新增必填列。
 
 阶段 0 只做所需的基础环境检查。1A 根据 PRD 和已确认预期编制清单，1B 先按业务时序与复用价值预分组，推导每组的最低资源需求。1C 完成真实能力核验，1D 按可用资源重新分组和排队，1E 仅在需用户决策时沟通。1F 生成待审版本并完成校验。闸门 1 确认同一版本后才允许冻结和派发。规划全过程保留原始清单与每个场景的唯一归属。
 
@@ -53,7 +53,7 @@
 
 ### 1.4 账号和其他资源核验
 
-1C 复用[能力预检](../skills/selftest/stages/00-preflight.md)和[角色会话规范](../skills/selftest/drivers/agent-browser.md)。主 Agent 在业务预分组完成后立即核验本次涉及的能力。只读预览与在线预检分开，禁止在预览中隐式登录。基础环境或测试目标校验失败遵循现有预检规则，修复后再继续。不得将错误环境当作资源不足处理。
+1C 复用[能力预检](../../skills/selftest/stages/00-preflight.md)和[角色会话规范](../../skills/selftest/drivers/agent-browser.md)。主 Agent 在业务预分组完成后立即核验本次涉及的能力。只读预览与在线预检分开，禁止在预览中隐式登录。基础环境或测试目标校验失败遵循现有预检规则，修复后再继续。不得将错误环境当作资源不足处理。
 
 **分别记录资源需求和可用资源。** 每项能力标记为已核实、不可用或待执行验证，记录核验时间、来源与适用条件。可复用项目经验指导探查，每轮仍需核实动态状态。计划和报告只使用脱敏代号。
 
@@ -89,7 +89,7 @@
 
 ### 1.6 定稿、审核与冻结
 
-1F 先同步清单及分组映射，运行 `selftest charter lint` 与计划校验。完成 [阶段 1 原有审核材料](../skills/selftest/stages/01-plan.md)，追加独立用户数与角色、两种并行度、队列和依赖、资源缺口处理意见、待执行验证项及失败时的降级路径。执行以下校验。
+1F 先同步清单及分组映射，运行 `selftest charter lint` 与计划校验。完成 [阶段 1 原有审核材料](../../skills/selftest/stages/01-plan.md)，追加独立用户数与角色、两种并行度、队列和依赖、资源缺口处理意见、待执行验证项及失败时的降级路径。执行以下校验。
 
 - 目标场景集合恰好等于执行组、暂缓、待确认三者的无重叠并集。范围外场景可从全量清单还原。每个已选场景关联的原 REQ、预期和优先级可追溯。
 - 每个阶段只引用组内场景，阶段覆盖全部组内场景。无阶段时按 cases 顺序。检查依赖不存在自引、悬空或循环。
@@ -208,11 +208,11 @@ selftest/
     evidence/R1/W1/D/1/            API、UI、DB 证据
 ```
 
-- [role-browser.ts](../src/core/role-browser.ts) 会话前缀增加 worker 和 generation，组内多标签页继续可用。原始登录态在闸门 1 后为获派 Worker 创建私有副本，浏览器和 [api-client.ts](../src/core/api-client.ts) 同取相应副本。副本最小权限保存，结束后清理本轮私有副本。真实身份改变时暂停该账号的相关任务。
-- [api.ts](../src/commands/api.ts) 与 [api-batch.ts](../src/commands/api-batch.ts) 统一解析变量、标签、重复证据判断和路径。组间只交换允许导出的业务字段。禁止凭据、请求头或完整响应进入任务包。证据文件不允许覆盖，显式保存路径、截图和批处理也校验归属，拒绝目录穿越与符号链接逃逸。
-- [run-store.ts](../src/core/run-store.ts) 现有原子替换只保护完整写文件。新增跨进程短锁覆盖**读最新版本、校验、修改、原子替换**全过程，包括单条和批量登记、例外、轮次状态、metrics、修订等所有写入口。按轮次、表和主键去重，相同主键不同归属保留冲突证据并复核。
-- [case-store.ts](../src/core/case-store.ts) 先落盘 Worker 结果，主 Agent 在每组回执到达时增量合并，让 pace 及时看到覆盖率。最终按全量清单校验。超时重试保留所有尝试，后一次成功不得静默覆盖先前失败。
-- [step-log.ts](../src/core/step-log.ts) 记录 worker、group、attempt、case、事件 ID 与操作 ID。追加操作受短锁保护，重试检测按执行者和操作范围隔离。时间区间仍用现有合并算法，禁止把并行时长相加当作墙钟时间。
+- [role-browser.ts](../../src/core/role-browser.ts) 会话前缀增加 worker 和 generation，组内多标签页继续可用。原始登录态在闸门 1 后为获派 Worker 创建私有副本，浏览器和 [api-client.ts](../../src/core/api-client.ts) 同取相应副本。副本最小权限保存，结束后清理本轮私有副本。真实身份改变时暂停该账号的相关任务。
+- [api.ts](../../src/commands/api.ts) 与 [api-batch.ts](../../src/commands/api-batch.ts) 统一解析变量、标签、重复证据判断和路径。组间只交换允许导出的业务字段。禁止凭据、请求头或完整响应进入任务包。证据文件不允许覆盖，显式保存路径、截图和批处理也校验归属，拒绝目录穿越与符号链接逃逸。
+- [run-store.ts](../../src/core/run-store.ts) 现有原子替换只保护完整写文件。新增跨进程短锁覆盖**读最新版本、校验、修改、原子替换**全过程，包括单条和批量登记、例外、轮次状态、metrics、修订等所有写入口。按轮次、表和主键去重，相同主键不同归属保留冲突证据并复核。
+- [case-store.ts](../../src/core/case-store.ts) 先落盘 Worker 结果，主 Agent 在每组回执到达时增量合并，让 pace 及时看到覆盖率。最终按全量清单校验。超时重试保留所有尝试，后一次成功不得静默覆盖先前失败。
+- [step-log.ts](../../src/core/step-log.ts) 记录 worker、group、attempt、case、事件 ID 与操作 ID。追加操作受短锁保护，重试检测按执行者和操作范围隔离。时间区间仍用现有合并算法，禁止把并行时长相加当作墙钟时间。
 
 ### 3.3 短锁与长时业务占用
 
@@ -224,7 +224,7 @@ selftest/
 
 ## 4. CLI 接口与配置草案
 
-配置置于项目 `selftest/config.yaml`。新增字段由 [schemas.ts](../src/core/schemas.ts) 校验，CLI 能力清单需显式返回支持的协议版本。旧 CLI 未识别配置时，Skill 保持单 Agent。
+配置置于项目 `selftest/config.yaml`。新增字段由 [schemas.ts](../../src/core/schemas.ts) 校验，CLI 能力清单需显式返回支持的协议版本。旧 CLI 未识别配置时，Skill 保持单 Agent。
 
 ```yaml
 execution:
@@ -276,7 +276,7 @@ execution:
 | 用户要求停止 | 关闭新认领并通知运行中的成员，停止额外业务请求，记录已发出的请求与未决风险，保留安全检查点 |
 | 进程中断后恢复 | 读已有 plan、账本、回执、检查点和认领状态。按既有同轮恢复规则接续全局预算。不得重新派发已结案组 |
 
-全轮只有 MAIN 维护一次执行起点和恢复段。遵循 [step-log.ts](../src/core/step-log.ts) 的实际 pace 行为，50% 聚焦核心，85% 默认收尾，超限按现有规则处理，用户指定全量或时间时遵循其约定。README 目前提及 80%，实施时统一文档并补边界测试。Worker 不得自行重启计时器。只有全部可执行工作因外部等待暂停时，MAIN 才能登记全局 external。局部资源等待、并行调度和模型耗时均计入总时间。
+全轮只有 MAIN 维护一次执行起点和恢复段。遵循 [step-log.ts](../../src/core/step-log.ts) 的实际 pace 行为，50% 聚焦核心，85% 默认收尾，超限按现有规则处理，用户指定全量或时间时遵循其约定。README 目前提及 80%，实施时统一文档并补边界测试。Worker 不得自行重启计时器。只有全部可执行工作因外部等待暂停时，MAIN 才能登记全局 external。局部资源等待、并行调度和模型耗时均计入总时间。
 
 ## 6. 结果合并和人工闸门
 
@@ -290,13 +290,13 @@ execution:
 
 | 模块 | 建议改动 |
 |---|---|
-| [Skill 入口](../skills/selftest/SKILL.md)、[预检](../skills/selftest/stages/00-preflight.md)、[计划](../skills/selftest/stages/01-plan.md)、[UI](../skills/selftest/stages/03-ui.md) | 明确 1C 真实预检、1E 按需沟通和 1F 定稿时点，增加主 Agent 分组协议、子 Agent 简版执行说明、红线、原生接续和串行降级。同步 API、报告、收尾及驱动文档 |
-| [cli.ts](../src/cli.ts)、[配置模板](../templates/config.yaml.tmpl) | 新增 parallel 命令和能力探测，旧配置默认行为不变 |
+| [Skill 入口](../../skills/selftest/SKILL.md)、[预检](../../skills/selftest/stages/00-preflight.md)、[计划](../../skills/selftest/stages/01-plan.md)、[UI](../../skills/selftest/stages/03-ui.md) | 明确 1C 真实预检、1E 按需沟通和 1F 定稿时点，增加主 Agent 分组协议、子 Agent 简版执行说明、红线、原生接续和串行降级。同步 API、报告、收尾及驱动文档 |
+| [cli.ts](../../src/cli.ts)、[配置模板](../../templates/config.yaml.tmpl) | 新增 parallel 命令和能力探测，旧配置默认行为不变 |
 | 新增 core/resource-assessment、parallel-plan、parallel-state、worker-context | 角色槽位匹配、分组校验、审核绑定、兼容性检查、占用、派发上下文与恢复，CLI 不内置模型推理 |
-| [fs.ts](../src/utils/fs.ts)、run-store、case-store、step-log | 短锁、幂等更新、执行上下文、合并和时间统计 |
-| [exec.ts](../src/commands/exec.ts)、role-browser、api、api-batch、api-client | 会话及登录态、变量、目录隔离，命令前校验并拦截过期上下文 |
-| [报告](../src/commands/report.ts)、[覆盖率](../src/core/core-coverage.ts)、[证据](../src/core/evidence-verifier.ts) | 全量分母、并行指标、引用校验与扫描，保持原报告可读 |
-| [Codex 桥接](../src/ui-server/codex-bridge.ts) | 核验宿主能力和已有消息兼容性。不支持时说明串行原因，首版不依赖新 UI |
+| [fs.ts](../../src/utils/fs.ts)、run-store、case-store、step-log | 短锁、幂等更新、执行上下文、合并和时间统计 |
+| [exec.ts](../../src/commands/exec.ts)、role-browser、api、api-batch、api-client | 会话及登录态、变量、目录隔离，命令前校验并拦截过期上下文 |
+| [报告](../../src/commands/report.ts)、[覆盖率](../../src/core/core-coverage.ts)、[证据](../../src/core/evidence-verifier.ts) | 全量分母、并行指标、引用校验与扫描，保持原报告可读 |
+| [Codex 桥接](../../src/ui-server/codex-bridge.ts) | 核验宿主能力和已有消息兼容性。不支持时说明串行原因，首版不依赖新 UI |
 
 ## 8. 实施与验收
 

@@ -41,7 +41,7 @@
 1. 主 Agent 在等待子 Agent、组交接、预算检查等时点触发短批消费。宿主可在测试任务运行时调用确定性 CLI。首版单消费者，使用短锁认领、批量处理、原子提交，命令退出后队列保留，无需常驻服务。
 2. 消费顺序为路径与归属校验 → 脱敏和文件可用性复查 → 断言与证据关联 → 单场景结果 → 覆盖和缺陷草稿。只读取完成落盘的不可变证据。读证据前检查根路径、符号链接、文件大小与摘要。
 3. 处理完成写入 done 和当前进度。以 eventId 与内容摘要去重。同 ID 不同内容、不同有效尝试冲突、缺失依赖或摘要改变时发出异常。修订必须产生新事件并指向原事件，保留所有失败记录。
-4. 单场景通过或失败需有原始有效依据。主 Agent 通过 [case-store](../src/core/case-store.ts) 的统一合并入口更新已核实记录。积压期间展示待核验计数。报告草稿从已接收结果生成，不直接改正式报告或覆盖手写说明。
+4. 单场景通过或失败需有原始有效依据。主 Agent 通过 [case-store](../../src/core/case-store.ts) 的统一合并入口更新已核实记录。积压期间展示待核验计数。报告草稿从已接收结果生成，不直接改正式报告或覆盖手写说明。
 
 ## 3. 恢复、积压和隐私
 
@@ -56,7 +56,7 @@
 
 停止新派发 → 等待在途操作确认 → 对照每个生产者末序号与证据清单 → 消费至无待处理依赖 → 对账及校验全量场景 → 主 Agent 合并并复核同类缺陷 → report render 与 cleanup 生成 → evidence verify → 人工闸门 2。验证后内容有变化必须重新验证。若仍有未处理的必需证据，只输出带缺口的草稿。归属不明的记录不能进入可执行清理范围。
 
-复用 [evidence-verifier](../src/core/evidence-verifier.ts)、[report](../src/commands/report.ts)、[core-coverage](../src/core/core-coverage.ts)。拟新增 `src/core/evidence-queue.ts` 与 `report-projection.ts`。关键指标为最后一次业务操作到可审核报告的时长、事件等待分布、失败数、重复消费数和证据缺口数。
+复用 [evidence-verifier](../../src/core/evidence-verifier.ts)、[report](../../src/commands/report.ts)、[core-coverage](../../src/core/core-coverage.ts)。拟新增 `src/core/evidence-queue.ts` 与 `report-projection.ts`。关键指标为最后一次业务操作到可审核报告的时长、事件等待分布、失败数、重复消费数和证据缺口数。
 
 ## 5. 验收
 

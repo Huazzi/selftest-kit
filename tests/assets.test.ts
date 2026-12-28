@@ -184,7 +184,7 @@ it("records evidence-backed knowledge reviews and keeps product failures out of 
 });
 
 it("executes the example fixture through both roles with a typed parent and a verified read", async () => {
-  cpSync(join(process.cwd(), "dev-plan/examples/p1b"), join(root, "assets"), { recursive: true });
+  cpSync(join(process.cwd(), "docs/dev-plan/examples/p1b"), join(root, "assets"), { recursive: true });
   expect(readAssets(root)).toHaveLength(4);
   const config = join(root, "config.yaml");
   writeFileSync(config, readFileSync(config, "utf8").replace("teacher: {", "student: { state_file: './selftest/auth/teacher.json' }, teacher: {"));
@@ -207,7 +207,7 @@ it("previews effective fixture roles, checks membership before publishing and re
   const config = join(root,"config.yaml");
   writeFileSync(config, readFileSync(config,"utf8").replace("teacher: {",
     "publisher: { state_file: './selftest/auth/teacher.json' }, student: { state_file: './selftest/auth/teacher.json' }, teacher: {"));
-  const demo = JSON.parse(readFileSync("dev-plan/examples/p1b/fixtures/class.create.json","utf8"));
+  const demo = JSON.parse(readFileSync("docs/dev-plan/examples/p1b/fixtures/class.create.json","utf8"));
   demo.steps.splice(1,0,{label:"members",method:"GET",role:"teacher",ready:"members",
     path:"/demo/classes/{{step:room.data.id}}/members", expectHttp:200,expectJson:["code=200","data#len=2"]});
   demo.steps[3].ready="received";

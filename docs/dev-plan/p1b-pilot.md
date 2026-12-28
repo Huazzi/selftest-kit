@@ -19,7 +19,7 @@ selftest assets find --text 重练 --json
 selftest assets index
 ```
 
-- [阶段 0b 操作说明](../skills/selftest/stages/00b-bootstrap.md) 涵盖捕获、按需加载、复用、证据和状态复核。明确允许扫描本地代码时再用 `--repo-scan`。源码导航只识别常见静态 Java Mapping 和 Vue 路由、菜单字面量，动态生成部分须人工补全。扫描到 14 分钟时停止，留出收尾余量。
+- [阶段 0b 操作说明](../../skills/selftest/stages/00b-bootstrap.md) 涵盖捕获、按需加载、复用、证据和状态复核。明确允许扫描本地代码时再用 `--repo-scan`。源码导航只识别常见静态 Java Mapping 和 Vue 路由、菜单字面量，动态生成部分须人工补全。扫描到 14 分钟时停止，留出收尾余量。
 - [造数](examples/p1b/fixtures/class.create.json)、[页面](examples/p1b/flows/tasks.open.json)、[知识](examples/p1b/knowledge/tasks.md)、[查询](examples/p1b/probes/tasks.rows.sql) 均为隔离模拟契约，禁止发往业务站点。JSON 使用 meta 和 steps，Markdown 首行 HTML 注释、SQL 首行双连字符注释中为含 meta 的 JSON。早期 YAML 属于规划草案。
 - CLI 写入本机 selftest/assets。catalog.md 可重新生成。按类别、角色、参数和正文摘要去重。同名异内容不覆盖，检查 bootstrap-report.json 的 skipped。候选捕获与执行状态记录在当轮 asset-changes-Rn.json，普通 report render 汇总至“资产变更”。已有报告使用原有强制重渲染流程，timing-only 不更新正文。
 - 历史抽取只接受可匹配同轮成功请求、成功断言、响应主键与登记来源的写入。请求体按顶层字段重建为 JSON 参数，输入新值时保留 JSON 类型。一次历史写入生成一个候选，跨请求关联由已验证批次的显式 step 引用保留。不得仅凭相等的数值推断父子关系。

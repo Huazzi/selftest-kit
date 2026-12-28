@@ -77,7 +77,7 @@ id 在项目内唯一，格式为小写字母开头、后接小写字母、数�
 | invalidate / retire | --ref、--reason。返回受影响依赖及停用范围，保留证据 |
 | rebuild-index | 从完整资产文件和历史记录重建。无验证记录的文件只能恢复为候选 |
 
-建议新增 `src/core/asset-schema.ts`、`asset-store.ts`、`asset-extractor.ts` 与 `src/commands/asset.ts`，复用 [expectation-store](../src/core/expectation-store.ts) 的预期有效性及 [sanitizer](../src/core/sanitizer.ts) 的脱敏能力。
+建议新增 `src/core/asset-schema.ts`、`asset-store.ts`、`asset-extractor.ts` 与 `src/commands/asset.ts`，复用 [expectation-store](../../src/core/expectation-store.ts) 的预期有效性及 [sanitizer](../../src/core/sanitizer.ts) 的脱敏能力。
 
 - A01 第一次探索，第二次使用新数据验证，第三次直接复用。未获准持久化时下一轮不得命中。
 - A02 两名 Worker 同时提取同一动作，产生一个内容版本和两份来源。不同语义不能相互覆盖。

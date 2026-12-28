@@ -23,8 +23,8 @@ expect.http 为实际 HTTP 码，expect.code 为业务码，expect.fields 为响
 
 1. 解析 [资源计划](resource-assessment.md)，将 owner、publisher、learner 等绑定到当前角色。确认目标、开放轮次、资源占用、预算、DB 恢复状态和资产版本。按运行、轮次、组、尝试与调用序号生成唯一 marker，字段长度有限时保留可反查短标记。
 2. 校验所有依赖可解、每步允许的方法和对应角色。保留变量类型，路径参数编码为单段。对早先已完成的步骤只复核结果，不重新发写请求。
-3. 将同角色、单请求单主键、无需中间人工核验的相邻创建步骤编译给 [api batch](../src/commands/api-batch.ts)。label 使用组内唯一值，expect 转为 expectHttp 与 expectJson，record 转为 recordTable、recordIdPath、recordParent 和 recordMarker。capture 仅在当前尝试可见。当前 batch 使用字符串模板，类型不兼容时拆成单步传入类型明确的请求体。
-4. 遇到角色切换、GET、更新、非单主键、需等待页面或 DB 核验，切到 [api request](../src/commands/api.ts) 或明确的接管点。API 只在配置测试目标上执行。即使要拆成三个角色的三次请求，CLI 仍可以一次调用返回摘要。
+3. 将同角色、单请求单主键、无需中间人工核验的相邻创建步骤编译给 [api batch](../../src/commands/api-batch.ts)。label 使用组内唯一值，expect 转为 expectHttp 与 expectJson，record 转为 recordTable、recordIdPath、recordParent 和 recordMarker。capture 仅在当前尝试可见。当前 batch 使用字符串模板，类型不兼容时拆成单步传入类型明确的请求体。
+4. 遇到角色切换、GET、更新、非单主键、需等待页面或 DB 核验，切到 [api request](../../src/commands/api.ts) 或明确的接管点。API 只在配置测试目标上执行。即使要拆成三个角色的三次请求，CLI 仍可以一次调用返回摘要。
 5. 每步写前保存意图、操作 ID、标记与请求摘要。请求成功先登记可确认主键，保存最小证据，再核查级联行、关系表和外部资源，补录到全局账本。未核清前不向下一步发布输出。对同一表主键的修改保存前后态引用，不能当成新增主键重复登记。
 6. 按契约检查后置事实，例如正确班级、学生、任务关系及答卷初始空分。仅发布声明的 outputs。跨组传递使用调度协议的已核实 exports，默认只读，其他组合成新样例。
 

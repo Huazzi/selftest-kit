@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 338" width="920" height="338" role="img" aria-labelledby="rm-title rm-desc">
+  <title id="rm-title">selftest-kit 三种项目接入模式与工作区边界</title>
+  <desc id="rm-desc">横向对比前后端分离双仓库、单仓库与零仓库纯黑盒三种模式，说明 selftest 目录的位置、对业务仓库的零侵入特性与适用场景。</desc>
+
+  <style>
+    .rm-bg { fill: #FAF9F6; }
+    .rm-font { font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #232A2B; }
+    .rm-mono { font-family: Menlo, Consolas, monospace; font-size: 11.5px; fill: #1E3A52; }
+    .rm-mono-muted { font-family: Menlo, Consolas, monospace; font-size: 11.5px; fill: #535957; }
+    .rm-h1 { font-size: 20px; font-weight: 600; fill: #232A2B; }
+    .rm-sub { font-size: 13px; fill: #535957; }
+    .rm-card { fill: #FFFEFA; stroke: #D8D9D1; stroke-width: 1.4; }
+    .rm-card-rec { fill: #FFFEFA; stroke: #315570; stroke-width: 1.6; }
+    .rm-hd-blue { fill: #E6EEF5; }
+    .rm-hd-gray { fill: #EFECE6; }
+    .rm-hd-green { fill: #E4F2EA; }
+    .rm-hd-txt-blue { font-size: 14px; font-weight: 600; fill: #1E3A52; }
+    .rm-hd-txt-gray { font-size: 14px; font-weight: 600; fill: #232A2B; }
+    .rm-hd-txt-green { font-size: 14px; font-weight: 600; fill: #22543D; }
+    .rm-dir { fill: #FAF9F6; stroke: #D8D9D1; stroke-width: 1.1; stroke-dasharray: 4 3; }
+    .rm-repo { fill: #F4F3EE; stroke: #C9CAC2; stroke-width: 1.1; }
+    .rm-st { fill: #EFF6FA; stroke: #315570; stroke-width: 1.4; }
+    .rm-st-green { fill: #EFF7F2; stroke: #2D6A4F; stroke-width: 1.4; }
+    .rm-t { font-size: 13px; font-weight: 600; fill: #232A2B; }
+    .rm-b { font-size: 12px; fill: #535957; }
+    .rm-key-blue { font-size: 13px; font-weight: 600; fill: #1E3A52; }
+    .rm-key-green { font-size: 13px; font-weight: 600; fill: #22543D; }
+    .rm-footer { fill: #F2F6F9; stroke: #C4D6E4; stroke-width: 1.1; }
+    .rm-footer-txt { font-size: 12.5px; fill: #1E3A52; }
+  </style>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="920" height="338" rx="10" class="rm-bg" data-node="false"/>
+
+  <!-- Header -->
+  <text x="24" y="34" class="rm-font rm-h1">三种项目接入模式与工作区边界</text>
+  <text x="24" y="54" class="rm-font rm-sub" data-text-role="aux">测试配置、登录态、报告与证据全部收口在 selftest/，不修改业务代码与团队 .gitignore</text>
+
+  <!-- Column 1: Multi-repo (Recommended) -->
+  <g id="rm-col-multi">
+    <rect id="rm-multi" x="24" y="72" width="276" height="204" rx="8" class="rm-card-rec" data-node="true"/>
+    <path d="M 25 80 Q 25 73 32 73 L 292 73 Q 299 73 299 80 L 299 105 L 25 105 Z" class="rm-hd-blue" data-node="false"/>
+    <text x="38" y="94" class="rm-font rm-hd-txt-blue">场景 A · 前后端双仓库（推荐）</text>
+    <text x="38" y="122" class="rm-mono">repo_mode: multi</text>
+
+    <!-- Parent dir diagram -->
+    <rect x="38" y="132" width="248" height="106" rx="6" class="rm-dir" data-node="false"/>
+    <text x="48" y="149" class="rm-mono-muted">my-system/  (共同父目录执行 init)</text>
+
+    <rect x="48" y="157" width="110" height="26" rx="5" class="rm-repo" data-node="false"/>
+    <text x="103" y="174" text-anchor="middle" class="rm-mono-muted">backend/ 只读</text>
+
+    <rect x="166" y="157" width="110" height="26" rx="5" class="rm-repo" data-node="false"/>
+    <text x="221" y="174" text-anchor="middle" class="rm-mono-muted">frontend/ 只读</text>
+
+    <rect x="48" y="191" width="228" height="38" rx="5" class="rm-st" data-node="false"/>
+    <text x="58" y="207" class="rm-mono" style="font-weight:600;">selftest/</text>
+    <text x="134" y="207" class="rm-font rm-b">独立于双仓之外</text>
+    <text x="58" y="223" class="rm-font rm-b">config.yaml · auth/ · runs/</text>
+
+    <text x="38" y="261" class="rm-font rm-key-blue" data-text-role="key">零侵入双仓，一份清单统筹全栈</text>
+  </g>
+
+  <!-- Column 2: Single-repo -->
+  <g id="rm-col-single">
+    <rect id="rm-single" x="322" y="72" width="276" height="204" rx="8" class="rm-card" data-node="true"/>
+    <path d="M 323 80 Q 323 73 330 73 L 590 73 Q 597 73 597 80 L 597 105 L 323 105 Z" class="rm-hd-gray" data-node="false"/>
+    <text x="336" y="94" class="rm-font rm-hd-txt-gray">场景 B · 单仓库</text>
+    <text x="336" y="122" class="rm-mono">repo_mode: single</text>
+
+    <!-- Single repo diagram -->
+    <rect x="336" y="132" width="248" height="106" rx="6" class="rm-dir" data-node="false"/>
+    <text x="346" y="149" class="rm-mono-muted">my-repo/  (仓库根目录执行 init)</text>
+
+    <rect x="346" y="157" width="228" height="26" rx="5" class="rm-repo" data-node="false"/>
+    <text x="460" y="174" text-anchor="middle" class="rm-mono-muted">src/ 业务代码（阶段 0–4 不修改）</text>
+
+    <rect x="346" y="191" width="228" height="38" rx="5" class="rm-st" data-node="false"/>
+    <text x="356" y="207" class="rm-mono" style="font-weight:600;">selftest/</text>
+    <text x="432" y="207" class="rm-font rm-b">本机自动忽略</text>
+    <text x="356" y="223" class="rm-font rm-b">自动写入 .git/info/exclude</text>
+
+    <text x="336" y="261" class="rm-font rm-key-blue" data-text-role="key">不改团队 .gitignore，本地隔离</text>
+  </g>
+
+  <!-- Column 3: Zero-repo blackbox -->
+  <g id="rm-col-blackbox">
+    <rect id="rm-blackbox" x="620" y="72" width="276" height="204" rx="8" class="rm-card" data-node="true"/>
+    <path d="M 621 80 Q 621 73 628 73 L 888 73 Q 895 73 895 80 L 895 105 L 621 105 Z" class="rm-hd-green" data-node="false"/>
+    <text x="634" y="94" class="rm-font rm-hd-txt-green">场景 C · 零仓库纯黑盒</text>
+    <text x="634" y="122" class="rm-mono" style="fill:#22543D;">repo_mode: none (--blackbox)</text>
+
+    <!-- Plain folder diagram -->
+    <rect x="634" y="132" width="248" height="106" rx="6" class="rm-dir" data-node="false"/>
+    <text x="644" y="149" class="rm-mono-muted">my-feature-test/  (任意普通文件夹)</text>
+
+    <rect x="644" y="157" width="228" height="26" rx="5" class="rm-repo" data-node="false"/>
+    <text x="758" y="174" text-anchor="middle" class="rm-font rm-b">仅需 PRD + 测试服地址（免 Git / 源码）</text>
+
+    <rect x="644" y="191" width="228" height="38" rx="5" class="rm-st-green" data-node="false"/>
+    <text x="654" y="207" class="rm-mono" style="font-weight:600;fill:#22543D;">selftest/</text>
+    <text x="730" y="207" class="rm-font rm-b">纯黑盒工作区</text>
+    <text x="654" y="223" class="rm-font rm-b">支持 UI · API · 只读 DB · 清理 SQL</text>
+
+    <text x="634" y="261" class="rm-font rm-key-green" data-text-role="key">开箱即测，适合回归已有旧功能</text>
+  </g>
+
+  <!-- Unified bottom strip -->
+  <rect x="24" y="290" width="872" height="34" rx="6" class="rm-footer" data-node="false"/>
+  <text x="460" y="311" text-anchor="middle" class="rm-font rm-footer-txt">三种模式共用统一产物结构 selftest/runs/&lt;runId&gt;-&lt;slug&gt;/ ，均可启动 selftest ui 可视化配置与审阅</text>
+</svg>

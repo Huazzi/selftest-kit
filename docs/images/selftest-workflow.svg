@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 352" width="920" height="352" role="img" aria-labelledby="wf-title wf-desc">
+  <title id="wf-title">selftest-kit 一轮 AI 本地自测闭环与两道人工闸门</title>
+  <desc id="wf-desc">从左向右展示阶段 0–1 预检与 PRD 清单规划、人工闸门 1 确认清单、阶段 2–3 黑盒执行与取证、人工闸门 2 审阅报告，以及阶段 4–5 多场景交付；下方展示写入账本与人工核对清理 SQL 的数据安全闭环。</desc>
+
+  <defs>
+    <marker id="wf-arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#315570"/>
+    </marker>
+    <marker id="wf-arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#B7791F"/>
+    </marker>
+    <marker id="wf-arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#2D6A4F"/>
+    </marker>
+  </defs>
+
+  <style>
+    .wf-bg { fill: #FAF9F6; }
+    .wf-font { font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #232A2B; }
+    .wf-mono { font-family: Menlo, Consolas, monospace; font-size: 11.5px; fill: #1E3A52; }
+    .wf-h1 { font-size: 20px; font-weight: 600; fill: #232A2B; }
+    .wf-sub { font-size: 13px; fill: #535957; }
+    .wf-box-blue { fill: #FFFEFA; stroke: #315570; stroke-width: 1.5; }
+    .wf-box-amber { fill: #FEF8EC; stroke: #C98A2E; stroke-width: 1.8; }
+    .wf-box-green { fill: #F1F8F4; stroke: #2D6A4F; stroke-width: 1.6; }
+    .wf-box-guard { fill: #FFFBF9; stroke: #DFB5AD; stroke-width: 1.3; }
+    .wf-box-ledger { fill: #F4F8FB; stroke: #315570; stroke-width: 1.4; }
+    .wf-lane { fill: #F4F2EC; stroke: #D8D9D1; stroke-width: 1.1; stroke-dasharray: 5 4; }
+    .wf-pill-blue { fill: #E6EEF5; }
+    .wf-pill-amber { fill: #F9E5BE; }
+    .wf-pill-green { fill: #DCEFE3; }
+    .wf-pill-txt-blue { font-size: 11.5px; font-weight: 600; fill: #1E3A52; }
+    .wf-pill-txt-amber { font-size: 12px; font-weight: 600; fill: #8C5A0B; }
+    .wf-pill-txt-green { font-size: 11.5px; font-weight: 600; fill: #22543D; }
+    .wf-t { font-size: 14.5px; font-weight: 600; fill: #232A2B; }
+    .wf-t-key { font-size: 15.5px; font-weight: 600; fill: #7A4B06; }
+    .wf-t-green { font-size: 14.5px; font-weight: 600; fill: #22543D; }
+    .wf-t-red { font-size: 13.5px; font-weight: 600; fill: #9E3A2B; }
+    .wf-b { font-size: 12.5px; fill: #535957; }
+    .wf-b-amber { font-size: 12px; fill: #6B4C1A; }
+    .wf-conn-lbl { font-size: 11.5px; font-weight: 600; fill: #315570; }
+  </style>
+
+  <!-- Canvas background -->
+  <rect x="0" y="0" width="920" height="352" rx="10" class="wf-bg" data-node="false"/>
+
+  <!-- Header -->
+  <text x="24" y="34" class="wf-font wf-h1">一轮 AI 本地自测闭环与两道人工闸门</text>
+  <text x="24" y="54" class="wf-font wf-sub" data-text-role="aux">PRD 为唯一预期来源 · 阶段 0–4 不修改业务源码 · 测试写入实时记账并由人工核对清理</text>
+
+  <!-- Stage 0-1: Preflight & Plan -->
+  <g id="wf-g-plan">
+    <rect id="wf-plan" x="24" y="76" width="166" height="134" rx="8" class="wf-box-blue" data-node="true"/>
+    <rect x="36" y="88" width="66" height="20" rx="10" class="wf-pill-blue" data-node="false"/>
+    <text x="69" y="102" text-anchor="middle" class="wf-font wf-pill-txt-blue">阶段 0–1</text>
+    <text x="36" y="129" class="wf-font wf-t">预检与清单规划</text>
+    <text x="36" y="151" class="wf-font wf-b">读 PRD 拆 REQ 需求点</text>
+    <text x="36" y="170" class="wf-font wf-b">环境与账号冲突预检</text>
+    <text x="36" y="191" class="wf-mono">charter lint 查预期</text>
+  </g>
+
+  <!-- Human Gate 1 -->
+  <g id="wf-g-gate1">
+    <rect id="wf-gate1" x="216" y="76" width="120" height="134" rx="8" class="wf-box-amber" data-node="true"/>
+    <rect x="232" y="88" width="88" height="22" rx="11" class="wf-pill-amber" data-node="false"/>
+    <text x="276" y="103" text-anchor="middle" class="wf-font wf-pill-txt-amber">人工闸门 1</text>
+    <text x="276" y="133" text-anchor="middle" class="wf-font wf-t-key" data-text-role="key">确认清单</text>
+    <text x="276" y="155" text-anchor="middle" class="wf-font wf-b-amber">核对核心范围</text>
+    <text x="276" y="174" text-anchor="middle" class="wf-font wf-b-amber">角色与拟写入</text>
+    <text x="276" y="193" text-anchor="middle" class="wf-font wf-b-amber">确认后才开测</text>
+  </g>
+
+  <!-- Stage 2-3: Blackbox Execution -->
+  <g id="wf-g-exec">
+    <rect id="wf-exec" x="362" y="76" width="184" height="134" rx="8" class="wf-box-blue" data-node="true"/>
+    <rect x="374" y="88" width="66" height="20" rx="10" class="wf-pill-blue" data-node="false"/>
+    <text x="407" y="102" text-anchor="middle" class="wf-font wf-pill-txt-blue">阶段 2–3</text>
+    <text x="374" y="129" class="wf-font wf-t">黑盒执行与取证</text>
+    <text x="374" y="151" class="wf-font wf-b">三浏览器驱动 UI 实测</text>
+    <text x="374" y="170" class="wf-font wf-b">接口验证 + 只读 DB 对账</text>
+    <text x="374" y="190" class="wf-font wf-b">断言绑定本轮脱敏证据</text>
+  </g>
+
+  <!-- Human Gate 2 -->
+  <g id="wf-g-gate2">
+    <rect id="wf-gate2" x="572" y="76" width="120" height="134" rx="8" class="wf-box-amber" data-node="true"/>
+    <rect x="588" y="88" width="88" height="22" rx="11" class="wf-pill-amber" data-node="false"/>
+    <text x="632" y="103" text-anchor="middle" class="wf-font wf-pill-txt-amber">人工闸门 2</text>
+    <text x="632" y="133" text-anchor="middle" class="wf-font wf-t-key" data-text-role="key">审阅报告</text>
+    <text x="632" y="155" text-anchor="middle" class="wf-font wf-b-amber">严格核证通过</text>
+    <text x="632" y="174" text-anchor="middle" class="wf-font wf-b-amber">文本脱敏扫描</text>
+    <text x="632" y="193" text-anchor="middle" class="wf-font wf-b-amber">审阅后才外发</text>
+  </g>
+
+  <!-- Stage 4-5: Delivery -->
+  <g id="wf-g-deliver">
+    <rect id="wf-deliver" x="718" y="76" width="178" height="134" rx="8" class="wf-box-green" data-node="true"/>
+    <rect x="730" y="88" width="66" height="20" rx="10" class="wf-pill-green" data-node="false"/>
+    <text x="763" y="102" text-anchor="middle" class="wf-font wf-pill-txt-green">阶段 4–5</text>
+    <text x="730" y="129" class="wf-font wf-t-green" data-text-role="key">按场景交付结果</text>
+    <text x="730" y="151" class="wf-font wf-b">工作台看结论 · 修 Bug</text>
+    <text x="730" y="170" class="wf-font wf-b">导出离线 HTML · 群简报</text>
+    <text x="730" y="190" class="wf-font wf-b">导出精简缺陷交接 ZIP</text>
+  </g>
+
+  <!-- Top pipeline connectors -->
+  <path id="wf-c1" d="M 190 143 L 214 143" stroke="#315570" stroke-width="1.7" fill="none" marker-end="url(#wf-arrow-blue)" data-connector="true" data-from="wf-plan" data-to="wf-gate1"/>
+  <path id="wf-c2" d="M 336 143 L 360 143" stroke="#B7791F" stroke-width="1.7" fill="none" marker-end="url(#wf-arrow-amber)" data-connector="true" data-from="wf-gate1" data-to="wf-exec"/>
+  <path id="wf-c3" d="M 546 143 L 570 143" stroke="#315570" stroke-width="1.7" fill="none" marker-end="url(#wf-arrow-blue)" data-connector="true" data-from="wf-exec" data-to="wf-gate2"/>
+  <path id="wf-c4" d="M 692 143 L 716 143" stroke="#2D6A4F" stroke-width="1.7" fill="none" marker-end="url(#wf-arrow-green)" data-connector="true" data-from="wf-gate2" data-to="wf-deliver"/>
+
+  <!-- Bottom Safety & Cleanup Lane -->
+  <rect x="24" y="244" width="872" height="88" rx="8" class="wf-lane" data-node="false"/>
+
+  <g id="wf-g-guard">
+    <rect id="wf-guard" x="38" y="258" width="296" height="60" rx="7" class="wf-box-guard" data-node="true"/>
+    <text x="52" y="281" class="wf-font wf-t-red">底线红线（全程守卫）</text>
+    <text x="52" y="303" class="wf-font wf-b">只测测试服 · DB 严格只读 · 绝不改业务源码</text>
+  </g>
+
+  <g id="wf-g-ledger">
+    <rect id="wf-ledger" x="362" y="258" width="222" height="60" rx="7" class="wf-box-ledger" data-node="true"/>
+    <text x="376" y="281" class="wf-font wf-t">写入账本（run.json）</text>
+    <text x="376" y="303" class="wf-font wf-b">写操作即时 record add 登记主键</text>
+  </g>
+
+  <g id="wf-g-cleanup">
+    <rect id="wf-cleanup" x="616" y="258" width="266" height="60" rx="7" class="wf-box-green" data-node="true"/>
+    <text x="630" y="281" class="wf-font wf-t-green" data-text-role="key">人工核对执行 cleanup-R1.sql</text>
+    <text x="630" y="303" class="wf-font wf-b">子表优先生成 · 冲突自动阻断 · 标记已清理</text>
+  </g>
+
+  <!-- Vertical connector from exec to ledger + horizontal from ledger to cleanup -->
+  <path id="wf-c5" d="M 454 210 L 454 256" stroke="#315570" stroke-width="1.6" fill="none" marker-end="url(#wf-arrow-blue)" data-connector="true" data-from="wf-exec" data-to="wf-ledger"/>
+  <text x="464" y="236" class="wf-font wf-conn-lbl">写操作实时记账</text>
+
+  <path id="wf-c6" d="M 584 288 L 614 288" stroke="#2D6A4F" stroke-width="1.6" fill="none" marker-end="url(#wf-arrow-green)" data-connector="true" data-from="wf-ledger" data-to="wf-cleanup"/>
+</svg>

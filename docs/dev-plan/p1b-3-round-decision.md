@@ -31,11 +31,11 @@
 
 ## 实现与复验
 
-共享判定与核证见 `3cc44db`，工作台接入见 `102f612`。没有新增持久化结论副本。[判定函数](../src/core/round-decision.ts)返回建议、理由、含失败的场景数和可选冲突说明。原始 `run verdict` 支持的三个值不变。工作台 API 的 `recommendation` 新增 `pending` 与 `review`，执行进度和上轮提示分别用 `executionStatus` 与 `previousConclusion`。
+共享判定与核证见 `3cc44db`，工作台接入见 `102f612`。没有新增持久化结论副本。[判定函数](../../src/core/round-decision.ts)返回建议、理由、含失败的场景数和可选冲突说明。原始 `run verdict` 支持的三个值不变。工作台 API 的 `recommendation` 新增 `pending` 与 `review`，执行进度和上轮提示分别用 `executionStatus` 与 `previousConclusion`。
 
 录入场景、缺陷或初始建议时，仅在已有自动管理区块的报告中同步顶部状态。判定与已保存正文不一致时提示“正文待刷新”。`run amend` 允许保留历史正文，严格核证核对当前建议、更正编号和理由。缺少结构化结果时能阅读历史报告，但空或损坏的结果文件不能借旧矩阵放行。已导出的 HTML 和短文需重新生成。
 
-可用以下命令复验。[跨入口测试](../tests/round-decision.test.ts)使用临时工作区、合成证据和本机 HTTP 服务。
+可用以下命令复验。[跨入口测试](../../tests/round-decision.test.ts)使用临时工作区、合成证据和本机 HTTP 服务。
 
 ```sh
 npm test -- tests/round-decision.test.ts tests/ui-server.test.ts

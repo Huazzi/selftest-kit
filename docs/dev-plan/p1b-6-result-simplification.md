@@ -36,7 +36,7 @@
 
 ## 2. 从规划阶段控制工作量
 
-沿用 [清单模板](../templates/charter.md.tmpl) 和 [清单校验](../src/core/charter-linter.ts) 的「安排」列。提交闸门 1 时只讲本轮必须回答的问题、最重要的探索方向、外部依赖和写入范围。完整 PRD 仍逐项登记。
+沿用 [清单模板](../../templates/charter.md.tmpl) 和 [清单校验](../../src/core/charter-linter.ts) 的「安排」列。提交闸门 1 时只讲本轮必须回答的问题、最重要的探索方向、外部依赖和写入范围。完整 PRD 仍逐项登记。
 
 | 现有安排 | 新的使用方式 | 对收尾的影响 |
 | --- | --- | --- |
@@ -127,7 +127,7 @@
 
 ### 4.3 收尾免填什么
 
-- **仅有探索观察。** 可按[阶段 4 示例](../skills/selftest/stages/04-report.md)在明细追加 `ui-view` 或 `api-db` 手写说明，如「SC-12 只看到截止前的按钮，未比对截止瞬间」。不为这行文字调用 `run case`，不用「未执行」代填，不新增状态或 `--observe`。清单分母不变，明细只显示清单与结果的差集，不从自由文本推断执行状态。不计通过或已验证 REQ，不触发补证和跟进。作出通过或失败判断后按正常流程登记，不能用备注藏失败。
+- **仅有探索观察。** 可按[阶段 4 示例](../../skills/selftest/stages/04-report.md)在明细追加 `ui-view` 或 `api-db` 手写说明，如「SC-12 只看到截止前的按钮，未比对截止瞬间」。不为这行文字调用 `run case`，不用「未执行」代填，不新增状态或 `--observe`。清单分母不变，明细只显示清单与结果的差集，不从自由文本推断执行状态。不计通过或已验证 REQ，不触发补证和跟进。作出通过或失败判断后按正常流程登记，不能用备注藏失败。
 - **普通核心缺口。** 沿用 `run case --reason` 和 `--next` 记录真实原因与解除条件，业务影响取场景或断言标题。同场景共享前置只填一次。取消逐项补四列的要求，`--owner`、`--done` 可省略，缺省不指派。独立原因和缺陷归因见第 6.1 节。
 - **跨场景同因。** Skill 提示同一前置复用相同措辞。分别对原因和解除条件去首尾空白、去末尾中文句号并再次去首尾空白，两项均非空且一致才合并。保留原文、对象编号、所有受影响分支和各自状态。不同账号、版本号、解除条件不模糊合并。某一分支恢复后只移除该分支。
 - **核证只追问尚未说明的必要风险。** 已归因的分支复用缺陷影响和复测条件。其余缺口缺少具体原因或解除条件时，提示 Agent 补充实际情况，禁止自动填「研发/测试」「补齐证据后通过」等空泛文案。旧记录不能反向生成新风险。
@@ -151,7 +151,7 @@
 
 ### 6.1 一份事实，一次判定
 
-保留 [六态场景与断言存储](../src/core/case-store.ts)。[reviewCore](../src/core/core-coverage.ts) 从已审清单逐项查找必要缺口，包括整条未录入的场景、失败场景内未决的必要断言。[decideRound](../src/core/round-decision.ts) 统一处理失败、活动缺陷、必要缺口、人工决定和更正。报告、工作台、续测和导出使用同一份判定，不再各自累加六态计数。
+保留 [六态场景与断言存储](../../src/core/case-store.ts)。[reviewCore](../../src/core/core-coverage.ts) 从已审清单逐项查找必要缺口，包括整条未录入的场景、失败场景内未决的必要断言。[decideRound](../../src/core/round-decision.ts) 统一处理失败、活动缺陷、必要缺口、人工决定和更正。报告、工作台、续测和导出使用同一份判定，不再各自累加六态计数。
 
 以下摘要按轮次即时计算，不新增结果文件。`failureCount` 仍表示失败场景数，不能当独立缺陷数。
 
@@ -216,15 +216,15 @@
 
 | 模块 | 必须一起改的地方 |
 | --- | --- |
-| [清单](../src/core/charter-linter.ts)及[模板](../templates/charter.md.tmpl) | 核心按风险选取，资源缺失不自动移出。在写入 `caseReqs` 和 `caseMeta` 前全表判重，保留角色、写入和 PRD 约束 |
-| [场景结构](../src/core/case-store.ts)、[录入](../src/commands/report.ts)、[CLI](../src/cli.ts) | 支持场景级和断言级原因、缺陷归因和约束更正历史。局部更新不能覆盖其他断言 |
-| [证据](../src/core/assertion-evidence.ts)、[覆盖](../src/core/core-coverage.ts) | 逐条检查显式引用，精确项先于裸项。先找必要缺口，再做展示归并。失败场景也检查独立未决分支 |
-| [判定](../src/core/round-decision.ts)、[核证](../src/commands/evidence.ts)、[续测](../src/commands/run.ts) | 移除按 `active.length` 一律降级的逻辑，保留失败和 P0/P1 阻断。核证及默认续测按必要缺口处理，保留全量查询 |
-| [报告](../src/commands/report.ts)、[解析器](../src/ui-server/report-parser.ts)、[状态块](../src/core/report-status.ts) | 第 2 节缺陷卡保留受阻分支的复测条件。第 3 节只用「核心验证受阻」，无独立风险时省略。同步明细锚点、跟进解析、历史更正和人工保留区 |
-| [服务端](../src/ui-server/server.ts)、[报告页](../ui/src/pages/ReportsPage.vue)、[概览](../ui/src/components/DecisionOverviewTab.vue) | 更新 API 类型，风险数取展示集合，`pendingCount` 仅供兼容。首屏补清理风险和历史版本标识，[执行明细](../ui/src/components/ExecutionDetailsTab.vue) 保留原始记录 |
-| [导出预览](../ui/src/components/ExportModal.vue)、[HTML 与简报](../src/core/export-overview.ts)、[缺陷包](../src/core/export-bugs.ts)、[导出版本](../src/core/export-delivery.ts) | 共用业务判定，按第 5 节筛选外发字段和附件。新版交付同时核对核证策略、预览版本与该版人审 |
-| [交付记录](../src/core/delivery.ts)、[版本](../src/core/round-revision.ts) | 按第 6.3 节校验当前规则、事实、正文和审阅版本，只读查看不改写历史归档 |
-| [Skill](../skills/selftest/SKILL.md)、[规划](../skills/selftest/stages/01-plan.md)、[接口](../skills/selftest/stages/02-api-db.md)、[页面](../skills/selftest/stages/03-ui.md)、[报告](../skills/selftest/stages/04-report.md) | 同步模板、CLI 帮助与 README。写明 P2/P3 例子、仅观察的记录位置和同因措辞复用。取消逐项补证、派单和回复罗列全部 REQ 的要求，保留两道人工闸门和安全清理 |
+| [清单](../../src/core/charter-linter.ts)及[模板](../../templates/charter.md.tmpl) | 核心按风险选取，资源缺失不自动移出。在写入 `caseReqs` 和 `caseMeta` 前全表判重，保留角色、写入和 PRD 约束 |
+| [场景结构](../../src/core/case-store.ts)、[录入](../../src/commands/report.ts)、[CLI](../../src/cli.ts) | 支持场景级和断言级原因、缺陷归因和约束更正历史。局部更新不能覆盖其他断言 |
+| [证据](../../src/core/assertion-evidence.ts)、[覆盖](../../src/core/core-coverage.ts) | 逐条检查显式引用，精确项先于裸项。先找必要缺口，再做展示归并。失败场景也检查独立未决分支 |
+| [判定](../../src/core/round-decision.ts)、[核证](../../src/commands/evidence.ts)、[续测](../../src/commands/run.ts) | 移除按 `active.length` 一律降级的逻辑，保留失败和 P0/P1 阻断。核证及默认续测按必要缺口处理，保留全量查询 |
+| [报告](../../src/commands/report.ts)、[解析器](../../src/ui-server/report-parser.ts)、[状态块](../../src/core/report-status.ts) | 第 2 节缺陷卡保留受阻分支的复测条件。第 3 节只用「核心验证受阻」，无独立风险时省略。同步明细锚点、跟进解析、历史更正和人工保留区 |
+| [服务端](../../src/ui-server/server.ts)、[报告页](../../ui/src/pages/ReportsPage.vue)、[概览](../../ui/src/components/DecisionOverviewTab.vue) | 更新 API 类型，风险数取展示集合，`pendingCount` 仅供兼容。首屏补清理风险和历史版本标识，[执行明细](../../ui/src/components/ExecutionDetailsTab.vue) 保留原始记录 |
+| [导出预览](../../ui/src/components/ExportModal.vue)、[HTML 与简报](../../src/core/export-overview.ts)、[缺陷包](../../src/core/export-bugs.ts)、[导出版本](../../src/core/export-delivery.ts) | 共用业务判定，按第 5 节筛选外发字段和附件。新版交付同时核对核证策略、预览版本与该版人审 |
+| [交付记录](../../src/core/delivery.ts)、[版本](../../src/core/round-revision.ts) | 按第 6.3 节校验当前规则、事实、正文和审阅版本，只读查看不改写历史归档 |
+| [Skill](../../skills/selftest/SKILL.md)、[规划](../../skills/selftest/stages/01-plan.md)、[接口](../../skills/selftest/stages/02-api-db.md)、[页面](../../skills/selftest/stages/03-ui.md)、[报告](../../skills/selftest/stages/04-report.md) | 同步模板、CLI 帮助与 README。写明 P2/P3 例子、仅观察的记录位置和同因措辞复用。取消逐项补证、派单和回复罗列全部 REQ 的要求，保留两道人工闸门和安全清理 |
 
 ## 7. 用两份真实归档推演
 
@@ -288,7 +288,7 @@
 - [x] **第三批，统一各出口。** 已精简主报告、工作台、外发和 Agent 回复，补齐已验证范围、内部清理预警和外发字段过滤。保留手写说明、重渲染和计时更新，已同步全局 Skill。
 - [x] **第四批，同条件业务复验。** 两轮均完成清单确认、业务实测、严格核证和报告审阅。按相同角色、隔离数据、必要断言和已知缺陷对照，单列历史部署等无法比对的条件。扩大试用条件尚未满足。
 
-按 [P0 基线](p0-baseline.md) 开启详细计时，复用[现有计时](../src/core/timing.ts)。收尾占比用 `reportStageSec / after.netSec`，同时列出秒数。分子取末次业务操作至该段首次严格核证通过的报告阶段净时，分母取确认后各执行段的净时。扣除外部和段间等待，保留未归因时间，不再叠加活动分类耗时。
+按 [P0 基线](p0-baseline.md) 开启详细计时，复用[现有计时](../../src/core/timing.ts)。收尾占比用 `reportStageSec / after.netSec`，同时列出秒数。分子取末次业务操作至该段首次严格核证通过的报告阶段净时，分母取确认后各执行段的净时。扣除外部和段间等待，保留未归因时间，不再叠加活动分类耗时。
 
 按 `start`、`resume` 分段统计首次严格核证通过前的失败次数，首过后的复核不计。若要估计返工，只单列报告阶段内首次失败至首次通过的净时，注明该区间可能含其他工作，不能加回收尾耗时。缺少起止记录或分母为零时标明无法计算，不用零值代替。
 
@@ -310,7 +310,7 @@
 - 主报告与命令行 `9137ed2`，外发字段、附件与版本 `afdf6ec`，工作台及跨入口验证 `db53543`。33 个测试文件共 278 项通过，类型检查及 CLI、工作台构建通过。已执行 `selftest install-skill --global`，安装目录内 14 个文件与仓库一致。
 - 两份原归档只读复算。文件、断言、脱敏检查通过，原报告提示需刷新。350 个文件的清单、内容摘要、大小和修改时间均未变化。仅在临时副本刷新报告与明细，两轮均通过四项核证检查。未写入核证签收或代为人审。
 - 浏览器核对工作台首屏、执行明细、数字跳转与导出预览。每轮均为「不建议提测」、1 个 P1 和 3 项独立核心风险。学生列表提示旧脚本循环依赖，解散定向班提示 5 项未核销例外。两轮均禁止执行清理。
-- 同一副本中对照工作台与 CLI 的建议、缺陷数、风险数、简报和版本。分别实际生成 HTML、群简报、合并及分目录 ZIP，核对版本和预览标识。学生列表 HTML 含 2 张截图、ZIP 含 9 份附件，解散定向班分别为 1 张、3 份。外发内容未带入内部清理警告、SQL 或覆盖统计。检查见[简报回归](../tests/overview-brief.test.ts)和[附件回归](../tests/export-safe-bugs.test.ts)。
+- 同一副本中对照工作台与 CLI 的建议、缺陷数、风险数、简报和版本。分别实际生成 HTML、群简报、合并及分目录 ZIP，核对版本和预览标识。学生列表 HTML 含 2 张截图、ZIP 含 9 份附件，解散定向班分别为 1 张、3 份。外发内容未带入内部清理警告、SQL 或覆盖统计。检查见[简报回归](../../tests/overview-brief.test.ts)和[附件回归](../../tests/export-safe-bugs.test.ts)。
 - 合成回归另含手写观察连续渲染、只有报告时的缺陷状态、调整人工条件、清理配置引发冲突、空选缺陷、同一场景多缺陷、误链内部文件及计时块更新。测试侧核证和人工审阅仍然独立，图片内容需人工复核。
 - 第三批仅用历史材料离线验证，未执行真实业务操作、清理或对外发送。
 
@@ -355,6 +355,6 @@
 | R21 | 多条核心断言通过、部分场景受阻，或全轮没有可靠通过记录 | 已验证范围只写有依据的简短业务行为，不拼断言，不把部分写成全部。无可靠通过时整句省略 |
 | R22 | 已有核心实测，唯一未验核心分支归因于活动 P2，无其他失败或人工条件 | 独立风险行可以为空，缺陷卡须写清影响与解除条件。仍为有条件提测和受限版，默认续测保留该分支 |
 
-优先覆盖 [判定](../tests/round-decision.test.ts)、[证据](../tests/assertion-evidence.test.ts)、[更正历史](../tests/evidence-history.test.ts)、[进度与续测](../tests/pace-and-follow-up.test.ts)、[报告渲染](../tests/efficiency-and-report-render.test.ts)、[工作台](../tests/ui-server.test.ts)、[外发](../tests/export-and-handoff.test.ts) 和 [版本审核](../tests/delivery.test.ts)。现有测试中「普通多页一律退回」「所有未完成项都要填动作」属于本次有意调整的契约，替换时必须同时保留反向保护用例。
+优先覆盖 [判定](../../tests/round-decision.test.ts)、[证据](../../tests/assertion-evidence.test.ts)、[更正历史](../../tests/evidence-history.test.ts)、[进度与续测](../../tests/pace-and-follow-up.test.ts)、[报告渲染](../../tests/efficiency-and-report-render.test.ts)、[工作台](../../tests/ui-server.test.ts)、[外发](../../tests/export-and-handoff.test.ts) 和 [版本审核](../../tests/delivery.test.ts)。现有测试中「普通多页一律退回」「所有未完成项都要填动作」属于本次有意调整的契约，替换时必须同时保留反向保护用例。
 
 **扩大使用的验收标准**　两个已知 P1 都应保留。非核心未执行项产生的强制补测动作应为零。固定必要范围内，实测和缺陷检出不能倒退。若报告变短却遗漏核心风险、实际验证变少或引入额外写入，就停止扩大使用并修正规则。估计执行时间收益需要可比的实测条件。
