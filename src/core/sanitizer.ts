@@ -59,7 +59,7 @@ const SECRET_RULES: SecretRule[] = [
   },
   {
     name: "generation-token",
-    regex: /\bgeneration[_-]?token["']?\s*[:=]\s*["']?(?!\[REDACTED\]|\*{3}|REDACTED|null\b)[\w.-]{6,}/i,
+    regex: /\b(?:generation|expected)[_-]?token["']?\s*[:=]\s*["']?(?!\[REDACTED\]|\*{3}|REDACTED|null\b)[\w.-]{6,}/i,
   },
   {
     name: "cookie-header",

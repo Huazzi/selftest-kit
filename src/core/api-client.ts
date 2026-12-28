@@ -77,7 +77,7 @@ const DIAGNOSTIC_RESPONSE_HEADERS = new Set([
 
 // Mask credentials and opaque generation handles while preserving versionToken for optimistic locking.
 const SENSITIVE_KEY_RE =
-  /^(?:password|passwd|pwd|token|secret|client_?secret|access_?token|refresh_?token|id_?token|auth_?token|generation[_-]?token|jwt|api_?key|private_?key|cookie|set[_-]?cookie|session_?id|authorization)$/i;
+  /^(?:password|passwd|pwd|token|secret|client_?secret|access_?token|refresh_?token|id_?token|auth_?token|(?:generation|expected)[_-]?token|jwt|api_?key|private_?key|cookie|set[_-]?cookie|session_?id|authorization)$/i;
 
 const PHONE_CONTEXT_KEY_RE =
   /^(?:phone|mobile|tel|telephone|username|user_name|account|login_name|loginName|contact)$/i;

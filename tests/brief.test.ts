@@ -9,13 +9,14 @@ import { containsSecret } from "../src/core/sanitizer.js";
 
 it("masks generation handles in both network evidence and projections without hiding business status", () => {
   const data = { generationToken: "private-handle", versionToken: "business-version", status: "FAILED" };
-  const raw = { url: "https://demo.test/practice", postData: { generation_token: "private-handle" },
+  const raw = { url: "https://demo.test/practice", postData: { generation_token: "private-handle", expectedToken: "private-retry" },
     responseBody: JSON.stringify({ data }) };
   const receipt = networkReceipt(raw, { pick: ["data.generationToken"], requestPick: ["generation_token"] });
   expect(JSON.stringify(receipt)).not.toContain("private-handle");
-  expect(receipt.evidence).toMatchObject({ request: { generation_token: "[REDACTED]" },
+  expect(receipt.evidence).toMatchObject({ request: { generation_token: "[REDACTED]", expectedToken: "[REDACTED]" },
     response: { data: { ...data, generationToken: "[REDACTED]" } } });
   expect(containsSecret(raw.responseBody)).toBe(true);
+  expect(containsSecret(JSON.stringify({ expectedToken: "private-retry" }))).toBe(true);
   expect(containsSecret(JSON.stringify(receipt))).toBe(false);
 });
 
