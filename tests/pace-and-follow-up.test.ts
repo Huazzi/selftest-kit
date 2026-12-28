@@ -117,6 +117,7 @@ it("retains a sole P2-linked gap, an explicit retest, and independent ledger rec
   const p = plannedRound();
   runBugCommand({ ...p, id: "BUG-01", title: "无法打开详情", severity: "P2" });
   runBugCommand({ ...p, id: "BUG-02", title: "样式", status: "not_retested" });
+  runBugCommand({ ...p, id: "BUG-03", title: "可增加快捷操作", status: "not_retested", impactKind: "advice" });
   runRecordCaseCommand({ ...p, checks: ["列表=pass", "详情=blocked"], reqs: "REQ-01" });
   runRecordCaseCommand({ ...p, evidence: [], forCheck: "@A02", blockedBy: "BUG-01" });
   const folded = runPaceCommand(p);

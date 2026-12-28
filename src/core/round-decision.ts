@@ -1,6 +1,6 @@
 import { branchLabel, reviewCore, type CoreGap } from "./core-coverage.js";
 import { summarizeDefects } from "./defect-summary.js";
-import { isActiveDefect, type StoredDefect } from "./defect-store.js";
+import { canLinkDefect, isActiveDefect, type StoredDefect } from "./defect-store.js";
 import { hasGeneratedDecision } from "./report-format.js";
 import type { RoundVerdict, RunRound } from "./schemas.js";
 
@@ -120,9 +120,12 @@ interface DecisionInput {
 // Group only for presentation. Recommendation and resume always use the original gaps.
 function summarizeRisks(gaps: CoreGap[], active: StoredDefect[]) {
   const cards = new Map<string, ActiveDefect>();
-  for (const { id, title, severity } of active) {
-    cards.set(id, { id, title, severity, blockedBranches: [] });
-  }
+  const activeDefects = active.map(defect => {
+    const { id, title, severity } = defect;
+    const card: ActiveDefect = { id, title, severity, blockedBranches: [] };
+    if (canLinkDefect(defect)) cards.set(id, card);
+    return card;
+  });
   const coreRisks: CoreRisk[] = [];
   const blockedRisks: CoreRisk[] = [], pendingRisks: CoreRisk[] = [];
   const shared = new Map<string, CoreRisk>();
@@ -147,7 +150,7 @@ function summarizeRisks(gaps: CoreGap[], active: StoredDefect[]) {
       if (key) shared.set(key, risk);
     }
   }
-  return { coreRisks, blockedRisks, pendingRisks, activeDefects: [...cards.values()] };
+  return { coreRisks, blockedRisks, pendingRisks, activeDefects };
 }
 
 /** Pure projection. Only an amendment can supersede the original manual verdict. */

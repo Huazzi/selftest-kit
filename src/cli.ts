@@ -886,7 +886,7 @@ export function buildProgram(): Command {
     .option("--plan <assertions>", "Declare pending assertions, e.g. '来源范围;去重;再次发布' (repeatable)", collectOption, [])
     .option("--check <expr>", "Record '@A01=pass|fail|pending|blocked' or 'pass:断言' (repeatable). Omit --req to keep bindings", collectOption, [])
     .option("--for-check <@id>", "Target one existing assertion (e.g. @A02). With --check use only one matching result", collectOption, [])
-    .option("--blocked-by <id>", "Link a blocked --for-check target to an active defect in this round instead of --reason and --next", collectOption, [])
+    .option("--blocked-by <id>", "Link a blocked --for-check target to an active defect in this round (excludes advice). Omit --reason and --next", collectOption, [])
     .option("--require-evidence <selector=list>", "Set all rules for one assertion, e.g. '@A01=array:data.list,role:student,page:after@student'. Rules: http, json:path, array:path, page[:label[@role]], db:label. Response constraints: role:name, path:/tasks/42, request:id, action:id. Omit to keep existing rules", collectOption, [])
     .option("--rename-check <@id=text>", "Reword an assertion without changing its ID, requirements or bindings")
     .option("--bind <selector=REQs>", "Bind each target once: --bind '日期=REQ-19' --bind '打卡=REQ-28'. Correct with --bind '@A01=REQ-19' --binding-reason <reason>. Preview with --dry-run, save, then run --check separately", collectOption, [])

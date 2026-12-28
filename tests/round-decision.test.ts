@@ -179,6 +179,26 @@ it("folds explicitly blocked branches into the active defect only until it close
   expect(currentDecision()).toMatchObject({ coreRisks: [], recommendation: "pass" });
 });
 
+it("keeps a core branch independent when the linked defect is reclassified as advice", () => {
+  planList();
+  recordList(2);
+  const step = { ...params, id: "SC-01" };
+  const card = { ...params, id: "BUG-01", title: "任务入口不明显", severity: "P3" };
+  runBugCommand(card);
+  runRecordCaseCommand({ ...step, checks: ["列表=pass", "详情=blocked"], reqs: "REQ-01",
+    evidence: ["evidence/R1/list-2.json"] });
+  const link = { ...step, forCheck: "@A02", blockedBy: card.id };
+  runRecordCaseCommand(link);
+  runBugCommand({ ...card, impactKind: "advice" });
+  const report = reportRenderCommand(params);
+  expect(report.decision).toMatchObject({
+    recommendation: "conditional", activeDefects: [{ id: card.id, blockedBranches: [] }],
+    blockedRisks: [], pendingRisks: [{ reason: expect.stringContaining(card.id), branches: [{ assertionId: "A02" }] }],
+  });
+  expect(report.reportMarkdown).not.toContain("修复后复测受阻分支");
+  expect(() => runRecordCaseCommand(link)).toThrow(/--blocked-by.*BUG-01/);
+});
+
 it("groups only identical prerequisites and next steps and drops only the recovered branch", () => {
   planList(true);
   const path = join(runDir, "charter.md");

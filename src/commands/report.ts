@@ -24,7 +24,7 @@ import { decisionHeading, deliveryMarker } from "../core/report-format.js";
 import { decideRound, renderDecision, reportRecommendation } from "../core/round-decision.js";
 import { blockerSection, followUpSection, problemSection, reportDefects } from "../core/report-sections.js";
 import {
-  isActiveDefect,
+  canLinkDefect,
   loadDefectsFile,
   renderDefectsForReport,
 } from "../core/defect-store.js";
@@ -298,8 +298,8 @@ export function runRecordCaseCommand(params: {
     const id = params.blockedBy.trim().toUpperCase();
     const file = loadDefectsFile(runDir, params.round);
     const matches = file?.defects.filter(d => d.id.toUpperCase() === id);
-    if (file?.round !== params.round || !matches?.[0] || !matches.every(isActiveDefect)) {
-      throw new CliError("--blocked-by requires an active defect in this round. Check " + id, 2);
+    if (file?.round !== params.round || !matches?.[0] || !matches.every(canLinkDefect)) {
+      throw new CliError("--blocked-by requires an active defect in this round. Check " + id + ". Advice cannot block a check.", 2);
     }
     target.blockedBy = matches[0].id;
     delete target.followUp;

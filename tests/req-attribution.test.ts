@@ -148,6 +148,23 @@ it("uses only verified retest results even if an unrelated branch of the same ca
   expect(render().decision.businessReason).toBe("本轮核心场景均已验证。");
 });
 
+it("does not infer a complete retest from a pass and a pending branch of the same REQ", () => {
+  runRecordCaseCommand({ ...p, id: "SC-23", status: "阻塞", reason: "缺跨日样例", next: "次日核对打卡" });
+  runRecordCaseCommand({ ...p, bindings: ["日期=REQ-19", "刷新后日期=REQ-19"] });
+  runRecordCaseCommand({ ...p, checks: ["@A01=fail"], evidence, reason: "未刷新", next: "刷新后核对" });
+  const card = { ...p, id: "BUG-01", title: "日期缺失", cases: p.id, reqs: "REQ-19" };
+  runBugCommand(card);
+  runBugCommand({ ...card, status: "fixed" });
+  const proof = ["evidence/R1/retest.txt"];
+  writeFileSync(join(runDir, proof[0]!), "首页及刷新后均显示日期");
+  runRecordCaseCommand({ ...p, checks: ["@A01=pass"], evidence: proof });
+  expect(reportRenderCommand(p).decision).toMatchObject({
+    recommendation: "conditional", businessReason: "本轮仍有 1 项核心场景验证受阻。",
+  });
+  runRecordCaseCommand({ ...p, checks: ["@A02=pass"], evidence: proof });
+  expect(reportRenderCommand(p).decision.businessReason).toBe("本轮已发现的缺陷均已修复并复测通过，仍有 1 项核心场景验证受阻。");
+});
+
 it("keeps a standalone suggestion out of both the product count and required fixes", () => {
   runRecordCaseCommand({ ...p, id: "SC-23", checks: ["打卡=pass"], reqs: "REQ-28", evidence });
   runRecordCaseCommand({ ...p, checks: ["日期=pass"], reqs: "REQ-19", evidence });

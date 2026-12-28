@@ -1,15 +1,14 @@
 import type { CoverageMatrixRow } from "../ui-server/report-parser.js";
-import { isActiveDefect, type StoredDefect } from "./defect-store.js";
+import { canLinkDefect, type StoredDefect } from "./defect-store.js";
 
 // Match observed failures only. A scenario's planned scope says nothing about which assertion failed.
 export function linkFailures(rows: CoverageMatrixRow[], defects: StoredDefect[]) {
-  const active = defects.filter(d => isActiveDefect(d) && d.id !== "ISSUE");
+  const active = defects.filter(d => canLinkDefect(d) && d.id !== "ISSUE");
   return rows.flatMap(row => {
     const caseId = row.caseId.split(/\s+/)[0]!;
     const checks = row.checks?.filter(c => c.status === "fail" || c.recordedStatus === "fail") ?? [];
     if (!checks.length && row.normalizedStatus !== "fail" && !row.unverifiedFailure && !row.failedReqs?.length) return [];
-    const candidates = active.filter(d => d.impactKind !== "advice" &&
-      d.cases.some(id => id.trim().toUpperCase() === caseId.toUpperCase()));
+    const candidates = active.filter(d => d.cases.some(id => id.trim().toUpperCase() === caseId.toUpperCase()));
     return (checks.length ? checks : [undefined]).map(check => {
       const reqs = [...new Set((check ? check.reqs : row.failedReqs)?.map(r => r.trim().toUpperCase()))];
       const cards = candidates.filter(d => !reqs.length || !d.reqs.length || d.reqs.some(r => reqs.includes(r.trim().toUpperCase())));

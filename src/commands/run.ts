@@ -5,6 +5,7 @@ import { describeEvidenceAction } from "../core/assertion-evidence.js";
 import { loadCaseResultsFile } from "../core/case-store.js";
 import { assertReviewedScope } from "../core/charter-review.js";
 import { sortTablesChildFirst } from "../core/cleanup-planner.js";
+import { canLinkDefect } from "../core/defect-store.js";
 import { decideRound, roundHeadline } from "../core/round-decision.js";
 import {
   type LoadedConfig,
@@ -270,6 +271,7 @@ function roundWork(runDir: string, run: RunFile, round: RunRound, cleanupOrder: 
   // Keep each original branch ID. Only an explicit, still active link moves work to a defect.
   const defectRetests = decision.activeDefects.flatMap(card => {
     const defect = review.defects.find(d => d.id === card.id)!;
+    if (!canLinkDefect(defect)) return [];
     return card.blockedBranches.length || defect.status === "not_retested"
       ? [{ ...card, acceptance: defect.acceptance, cases: defect.cases }] : [];
   });

@@ -98,6 +98,11 @@ export function isActiveDefect(defect: StoredDefect): boolean {
   return defect.status === "open" || defect.status === "reopened" || defect.status === "not_retested";
 }
 
+// Suggestions stay visible, but cannot account for a failure or a blocked check.
+export function canLinkDefect(defect: StoredDefect): boolean {
+  return isActiveDefect(defect) && defect.impactKind !== "advice";
+}
+
 export const DefectsFileSchema = z.object({
   schema: z.literal(1).default(1),
   round: z.string().min(1),
