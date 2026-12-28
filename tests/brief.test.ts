@@ -5,6 +5,19 @@ import { expect, it } from "vitest";
 import { apiRequestCommand, formatApiResult } from "../src/commands/api.js";
 import { runInit } from "../src/commands/init.js";
 import { briefBody, networkReceipt } from "../src/core/receipt.js";
+import { containsSecret } from "../src/core/sanitizer.js";
+
+it("masks generation handles in both network evidence and projections without hiding business status", () => {
+  const data = { generationToken: "private-handle", versionToken: "business-version", status: "FAILED" };
+  const raw = { url: "https://demo.test/practice", postData: { generation_token: "private-handle" },
+    responseBody: JSON.stringify({ data }) };
+  const receipt = networkReceipt(raw, { pick: ["data.generationToken"], requestPick: ["generation_token"] });
+  expect(JSON.stringify(receipt)).not.toContain("private-handle");
+  expect(receipt.evidence).toMatchObject({ request: { generation_token: "[REDACTED]" },
+    response: { data: { ...data, generationToken: "[REDACTED]" } } });
+  expect(containsSecret(raw.responseBody)).toBe(true);
+  expect(containsSecret(JSON.stringify(receipt))).toBe(false);
+});
 
 it("keeps full redacted evidence independent of the projected API receipt and assertions", async () => {
   const cwd = mkdtempSync(join(tmpdir(), "brief-"));

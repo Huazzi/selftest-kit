@@ -58,6 +58,10 @@ const SECRET_RULES: SecretRule[] = [
       /(?:password|passwd|db_password|api_key|apikey|secret_key|access_token|refresh_token|client_secret)\s*[:=]\s*["']?(?!\$\{|<|\*{3}|REDACTED|null\b|""|'')[^\s"',;]{6,}/i,
   },
   {
+    name: "generation-token",
+    regex: /\bgeneration[_-]?token["']?\s*[:=]\s*["']?(?!\[REDACTED\]|\*{3}|REDACTED|null\b)[\w.-]{6,}/i,
+  },
+  {
     name: "cookie-header",
     regex: /(?:^|[\s"])(?:Cookie|Set-Cookie)\s*[:=]\s*[^\n]{16,}/i,
   },
