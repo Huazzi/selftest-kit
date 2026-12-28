@@ -22,16 +22,17 @@ export function formatDoctor(
   result: DoctorResult,
   color = process.stdout.isTTY && process.stdout.hasColors(8),
 ): string {
-  const highlight = (text: string, status: "FAIL" | "WARN" | "OK") => {
-    if (!color || status === "OK") return text;
-    return `\x1b[${status === "FAIL" ? 31 : 33}m${text}\x1b[39m`;
-  };
-  const summary = result.ok ? "PASS" : highlight("FAIL", "FAIL");
+  const colors = { FAIL: 31, WARN: 33, OK: 32, PASS: 32 };
+  const highlight = (status: keyof typeof colors, text: string = status) =>
+    color ? `\x1b[${colors[status]}m${text}\x1b[39m` : text;
+  const summary = highlight(result.ok ? "PASS" : "FAIL");
   return [
     `selftest-kit doctor (v${result.packageVersion}): ${summary}`,
     ...result.checks.map(check => {
-      const status = !check.ok ? "FAIL" : check.warning ? "WARN" : "OK";
-      return "  " + highlight(`[${status}] ${check.name}: ${check.detail}`, status);
+      const detail = `${check.name}: ${check.detail}`;
+      if (check.ok && !check.warning) return `  ${highlight("OK", "[OK]")} ${detail}`;
+      const status = check.ok ? "WARN" : "FAIL";
+      return "  " + highlight(status, `[${status}] ${detail}`);
     }),
   ].join("\n");
 }

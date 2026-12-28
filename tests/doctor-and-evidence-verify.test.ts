@@ -222,15 +222,19 @@ describe("formatDoctor", () => {
     ],
   };
 
-  it("colors warnings yellow and failures red without affecting the next line", () => {
+  it("colors the OK label green, warnings yellow and failures red", () => {
     expect(formatDoctor(result, true).split("\n")).toEqual([
       "selftest-kit doctor (v0.1.0): \x1b[31mFAIL\x1b[39m",
       "  \x1b[33m[WARN] runtime.npx: optional\x1b[39m",
       "  \x1b[31m[FAIL] runtime.git: missing\x1b[39m",
-      "  [OK] runtime.node: installed",
+      "  \x1b[32m[OK]\x1b[39m runtime.node: installed",
     ]);
+  });
+
+  it("shows PASS in green even when optional checks warn", () => {
     const warningsOnly = { ...result, ok: true, checks: result.checks.filter(c => c.ok) };
-    expect(formatDoctor(warningsOnly, true).split("\n")[0]).toBe("selftest-kit doctor (v0.1.0): PASS");
+    expect(formatDoctor(warningsOnly, true).split("\n")[0]).toBe("selftest-kit doctor (v0.1.0): \x1b[32mPASS\x1b[39m");
+    expect(formatDoctor(warningsOnly, false).split("\n")[0]).toBe("selftest-kit doctor (v0.1.0): PASS");
   });
 
   it("preserves plain text when color is disabled", () => {
